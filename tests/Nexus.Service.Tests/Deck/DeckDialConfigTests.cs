@@ -162,6 +162,17 @@ public sealed class DeckDialConfigTests
     }
 
     [Fact]
+    public void DeckDials_AMediaDialRunsTheThreeMediaKeyActions_SoThePolicySeesThem()
+    {
+        var config = Read("{\"pages\":[{\"slots\":[],\"dials\":[{\"action\":{\"type\":\"media\"}}]}]}");
+
+        var ops = DeckDials.AllActions(config.Pages[0].Dials).Select(a => a.Type + ":" + a.SystemAction?.Op).ToArray();
+
+        Assert.Equal(new[] { "system:mediaNext", "system:mediaPrev", "system:mediaPlayPause" }, ops);
+        Assert.All(DeckDials.AllActions(config.Pages[0].Dials), a => Assert.True(DeckActionPolicy.TouchesOs(a)));
+    }
+
+    [Fact]
     public void LayoutPolicy_SeesPrivilegedActionsHiddenInDials()
     {
         var plain = Read("{\"pages\":[{\"slots\":[]}]}");
@@ -190,6 +201,19 @@ public sealed class DeckDialConfigTests
     }
 
     [Theory]
+    [InlineData("gallery", "Images")]
+    [InlineData("presets", "LayoutGrid")]
+    [InlineData("toggle", "ArrowLeftRight")]
+    [InlineData(null, "Images")]
+    public void TryxSource_GetsAnIconPerMode_ThatHasAKeyPng(string? mode, string icon)
+    {
+        var action = new DeckAction { Type = "nexus", NexusAction = new DeckNexusAction { Op = "tryxSource", Mode = mode } };
+
+        Assert.Equal(icon, DeckIconDefaults.AutoIconName(action));
+        Assert.Contains($"deck-icon-{icon}.png", typeof(DeckIconDefaults).Assembly.GetManifestResourceNames());
+    }
+
+    [Theory]
     [InlineData("screenshot", "Camera")]
     [InlineData("screenRecord", "Video")]
     [InlineData("taskManager", "Activity")]
@@ -201,5 +225,17 @@ public sealed class DeckDialConfigTests
         Assert.Equal(op, action.SystemAction!.Op);
         Assert.Equal(icon, DeckIconDefaults.AutoIconName(action));
         Assert.Equal(DeckCategory.Open, DeckIconDefaults.Category(action));
+    }
+
+    [Fact]
+    public void DisplayPreset_RoundTripsItsDeviceIdAndGetsTheMonitorIcon()
+    {
+        var action = JsonSerializer.Deserialize(
+            "{\"type\":\"nexus\",\"action\":{\"op\":\"displayPreset\",\"deviceId\":\"rec-2\",\"presetId\":\"p1\"}}",
+            AppJsonContext.Default.DeckAction)!;
+
+        Assert.Equal("rec-2", action.NexusAction!.DeviceId);
+        Assert.Equal("p1", action.NexusAction.PresetId);
+        Assert.Equal("Monitor", DeckIconDefaults.AutoIconName(action));
     }
 }

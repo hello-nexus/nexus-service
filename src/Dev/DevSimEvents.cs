@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using Nexus.Service.Conflicts;
 using Nexus.Service.Cooling;
 using Nexus.Service.Diagnostics;
@@ -21,7 +22,7 @@ public sealed record DevSimCatalogEntry(string Id, string Category, string Label
 /// read paths. It never writes a fan or a curve, never mutates settings, and holds its state in memory
 /// only (cleared on restart).
 /// </summary>
-public sealed class DevSimEvents
+public sealed class DevSimEvents : IDisposable
 {
     public const string GuardLimitTrip = "guard.limitTrip";
     public const string GuardCoolingLossTrip = "guard.coolingLossTrip";
@@ -32,7 +33,6 @@ public sealed class DevSimEvents
     public const string GuardGpuHandback = "guard.gpuHandback";
     public const string HealthFanStall = "health.fanStall";
     public const string HealthPumpStall = "health.pumpStall";
-    public const string HealthSustainedHighTemp = "health.sustainedHighTemp";
     public const string HealthGpuThrottle = "health.gpuThrottle";
     public const string HealthGpuTdr = "health.gpuTdr";
     public const string HealthSmartWarning = "health.smartWarning";
@@ -60,7 +60,6 @@ public sealed class DevSimEvents
         new(GuardGpuHandback, "guard", "Thermal guard: GPU fan handed back"),
         new(HealthFanStall, "health", "Health: fan stall"),
         new(HealthPumpStall, "health", "Health: pump stall"),
-        new(HealthSustainedHighTemp, "health", "Health: sustained high temperature"),
         new(HealthGpuThrottle, "health", "Health: GPU throttling"),
         new(HealthGpuTdr, "health", "Health: GPU driver reset (TDR)"),
         new(HealthSmartWarning, "health", "Health: SMART warning"),
@@ -78,7 +77,8 @@ public sealed class DevSimEvents
     private static readonly HashSet<string> Ids = Catalog.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
 
     // The singleton instance the read-path overlays consult; null in tests that build their own.
-    public static DevSimEvents? Current { get; private set; }
+    private static DevSimEvents? _current;
+    public static DevSimEvents? Current => Volatile.Read(ref _current);
 
     /// <summary>Supplies the real effective CPU limit (null when the guard reports none), so every simulated trip uses it.</summary>
     public Func<double?>? EffectiveLimit { get; set; }
@@ -97,9 +97,17 @@ public sealed class DevSimEvents
         _nowMs = nowMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         if (registerAsCurrent)
         {
-            Current = this;
+            Volatile.Write(ref _current, this);
         }
     }
+
+    public void Dispose()
+    {
+        EffectiveLimit = null;
+        Interlocked.CompareExchange(ref _current, null, this);
+    }
+
+    internal static void RestoreCurrentForTest(DevSimEvents? previous) => Volatile.Write(ref _current, previous);
 
     public static bool IsKnown(string id) => Ids.Contains(id);
 
@@ -280,13 +288,13 @@ public sealed class DevSimEvents
 
     // ── Diagnostics health ──
 
-    private static HealthComponent Component(string id, string kind, string name, string status, string code, string summary, string detail) => new()
+    private static HealthComponent Component(string id, string kind, string name, string status, string code, string summary, string detail, Dictionary<string, string>? reasonParams = null) => new()
     {
         Id = id,
         Kind = kind,
         Name = name,
         Status = status,
-        Reasons = new List<HealthComponentReason> { new(code, status, summary, detail) },
+        Reasons = new List<HealthComponentReason> { new(code, status, summary, detail, reasonParams) },
     };
 
     /// <summary>The extra health components the active health sims contribute, with the real reason codes.</summary>
@@ -296,17 +304,14 @@ public sealed class DevSimEvents
         if (IsActive(HealthFanStall))
         {
             list.Add(Component("cooling:sim-fan", "cooling", "Simulated Fan #1", HealthStatuses.Act, "cooling.fanStall",
-                "Simulated Fan #1 reports 0 RPM while driven", "rpm=0 targetDuty=60% (simulated)"));
+                "Simulated Fan #1 reports 0 RPM while driven", "rpm=0 targetDuty=60% (simulated)",
+                new Dictionary<string, string> { ["rpm"] = "0", ["targetDuty"] = "60" }));
         }
         if (IsActive(HealthPumpStall))
         {
             list.Add(Component("cooling:sim-pump", "cooling", "Simulated AIO pump", HealthStatuses.Act, "cooling.pumpStall",
-                "Simulated AIO pump reports 0 RPM while driven", "rpm=0 targetDuty=70% (simulated)"));
-        }
-        if (IsActive(HealthSustainedHighTemp))
-        {
-            list.Add(Component("cooling", "cooling", "Cooling", HealthStatuses.Watch, "cooling.sustainedHighTemp",
-                "Simulated CPU recently ran above 90 C", "componentId=sim peakC=94.0 (simulated)"));
+                "Simulated AIO pump reports 0 RPM while driven", "rpm=0 targetDuty=70% (simulated)",
+                new Dictionary<string, string> { ["rpm"] = "0", ["targetDuty"] = "70" }));
         }
         if (IsActive(HealthGpuThrottle))
         {
@@ -395,7 +400,6 @@ public sealed class DevSimEvents
         {
             HealthFanStall => "cooling:sim-fan",
             HealthPumpStall => "cooling:sim-pump",
-            HealthSustainedHighTemp => "cooling",
             HealthGpuThrottle => "gpu:sim-throttle",
             HealthGpuTdr => "gpu:sim-tdr",
             HealthSmartWarning => "storage:sim-smart",

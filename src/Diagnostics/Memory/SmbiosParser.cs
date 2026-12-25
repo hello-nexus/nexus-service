@@ -12,7 +12,11 @@ public sealed record MemoryModuleInfo(
     int? MaxSpeedMts,
     int? ConfiguredSpeedMts,
     string? Manufacturer,
-    string? PartNumber);
+    string? PartNumber)
+{
+    /// <summary>SMBIOS Module Manufacturer ID (the Type 17 field dmidecode prints under that name) as the JEDEC continuation-count byte then id byte in hex; null when the table predates the field or leaves it zero.</summary>
+    public string? ModuleManufacturerId { get; init; }
+}
 
 /// <summary>
 /// Pure SMBIOS Type 17 (Memory Device) parser over the raw buffer returned by
@@ -25,16 +29,29 @@ public static class SmbiosParser
 {
     private const byte MemoryDeviceType = 17;
     private const byte EndOfTableType = 127;
+    private const byte BaseboardType = 2;
+    private const byte BiosType = 0;
+
+    // SMBIOS Type 0 offsets.
+    private const int OffsetBiosVendor = 0x04;
+    private const int OffsetBiosVersion = 0x05;
+    private const int OffsetBiosReleaseDate = 0x08;
+
+    // SMBIOS Type 2 offsets. The serial number field after these is deliberately not read.
+    private const int OffsetBoardManufacturer = 0x04;
+    private const int OffsetBoardProduct = 0x05;
 
     // SMBIOS Type 17 field offsets, relative to the structure start (spec 3.x).
     private const int OffsetSize = 0x0C;
     private const int OffsetDeviceLocator = 0x10;
+    private const int OffsetBankLabel = 0x11;
     private const int OffsetMemoryType = 0x12;
     private const int OffsetSpeed = 0x15;
     private const int OffsetManufacturer = 0x17;
     private const int OffsetPartNumber = 0x1A;
     private const int OffsetExtendedSize = 0x1C;
     private const int OffsetConfiguredSpeed = 0x20;
+    private const int OffsetModuleManufacturerId = 0x2C;
 
     private const ushort SizeWordUnknown = 0xFFFF;
     private const ushort SizeWordExtended = 0x7FFF;
@@ -48,6 +65,7 @@ public static class SmbiosParser
     {
         public MemoryModuleInfo Info = null!;
         public byte? MemoryType;
+        public string BankLabel = "";
     }
 
     /// <summary>Parses every populated Type 17 structure plus an XMP-likely
@@ -58,11 +76,97 @@ public static class SmbiosParser
     {
         var parsed = ParseDevices(rawFirmwareTableBuffer);
         var modules = new List<MemoryModuleInfo>(parsed.Count);
-        foreach (var p in parsed) modules.Add(p.Info);
+        var duplicateSlots = parsed.GroupBy(p => p.Info.Slot).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+        foreach (var p in parsed)
+        {
+            var info = p.Info;
+            // Boards that reuse one DeviceLocator across channels (e.g. "DIMM 1") only differ by BankLabel.
+            if (info.Slot.Length > 0 && duplicateSlots.Contains(info.Slot) && p.BankLabel.Length > 0 && p.BankLabel != info.Slot)
+            {
+                info = info with { Slot = $"{p.BankLabel} / {info.Slot}" };
+            }
+
+            var (name, _) = Sensors.HardwareInventoryParsers.ResolveManufacturer(info.Manufacturer, info.ModuleManufacturerId);
+            modules.Add(info with { Manufacturer = name });
+        }
+
         return (modules, ComputeXmpLikelyActive(parsed));
     }
 
-    /// <summary>Each populated module with its raw SMBIOS memory-type byte (Win32_PhysicalMemory.SMBIOSMemoryType).</summary>
+    private const byte SystemEnclosureType = 3;
+    private const int OffsetChassisType = 0x05;
+    private const byte ChassisTypeMask = 0x7F;
+
+    /// <summary>The chassis type of the first System Enclosure (Type 3) structure, without its chassis-lock bit; null when absent.</summary>
+    internal static int? ParseChassisType(byte[]? rawFirmwareTableBuffer)
+    {
+        if (rawFirmwareTableBuffer is null || rawFirmwareTableBuffer.Length < 8)
+        {
+            return null;
+        }
+
+        var end = Math.Min(8 + (int)BitConverter.ToUInt32(rawFirmwareTableBuffer, 4), rawFirmwareTableBuffer.Length);
+        var offset = 8;
+        while (offset + 4 <= end)
+        {
+            var type = rawFirmwareTableBuffer[offset];
+            var length = rawFirmwareTableBuffer[offset + 1];
+            if (length < 4 || offset + length > end || type == EndOfTableType)
+            {
+                return null;
+            }
+
+            if (type == SystemEnclosureType)
+            {
+                return ReadByte(rawFirmwareTableBuffer, offset, length, OffsetChassisType) is { } value ? value & ChassisTypeMask : null;
+            }
+
+            offset = SkipStringSet(rawFirmwareTableBuffer, offset + length, end, out _);
+        }
+
+        return null;
+    }
+
+    /// <summary>The manufacturer and product name of the first Baseboard (Type 2) structure; null when absent. The serial number is never read.</summary>
+    internal static (string? Manufacturer, string? Product)? ParseBaseboard(byte[]? rawFirmwareTableBuffer) =>
+        ReadFirstStrings(rawFirmwareTableBuffer, BaseboardType, OffsetBoardManufacturer, OffsetBoardProduct) is { } s ? (s[0], s[1]) : null;
+
+    /// <summary>The vendor, version and release date (as the firmware writes it, normally mm/dd/yyyy) of the BIOS Information (Type 0) structure; null when absent.</summary>
+    internal static (string? Vendor, string? Version, string? ReleaseDate)? ParseBios(byte[]? rawFirmwareTableBuffer) =>
+        ReadFirstStrings(rawFirmwareTableBuffer, BiosType, OffsetBiosVendor, OffsetBiosVersion, OffsetBiosReleaseDate) is { } s ? (s[0], s[1], s[2]) : null;
+
+    private static string?[]? ReadFirstStrings(byte[]? rawFirmwareTableBuffer, byte wantedType, params int[] stringOffsets)
+    {
+        if (rawFirmwareTableBuffer is null || rawFirmwareTableBuffer.Length < 8)
+        {
+            return null;
+        }
+
+        var end = Math.Min(8 + (int)BitConverter.ToUInt32(rawFirmwareTableBuffer, 4), rawFirmwareTableBuffer.Length);
+        var offset = 8;
+        while (offset + 4 <= end)
+        {
+            var type = rawFirmwareTableBuffer[offset];
+            var length = rawFirmwareTableBuffer[offset + 1];
+            if (length < 4 || offset + length > end || type == EndOfTableType)
+            {
+                return null;
+            }
+
+            var next = SkipStringSet(rawFirmwareTableBuffer, offset + length, end, out var strings);
+            if (type == wantedType)
+            {
+                var start = offset;
+                return Array.ConvertAll(stringOffsets, field => NullIfEmpty(ReadString(rawFirmwareTableBuffer, start, length, field, strings)));
+            }
+
+            offset = next;
+        }
+
+        return null;
+    }
+
+    /// <summary>Each populated module with its raw SMBIOS memory-type byte (Win32_PhysicalMemory.SMBIOSMemoryType). Intentionally returns raw slot and manufacturer strings, unlike <see cref="Parse"/>.</summary>
     internal static IReadOnlyList<(MemoryModuleInfo Info, byte? MemoryType)> ParseModules(byte[]? rawFirmwareTableBuffer)
     {
         var result = new List<(MemoryModuleInfo, byte?)>();
@@ -177,12 +281,24 @@ public static class SmbiosParser
             if (cfg is ushort c and not 0 and not SizeWordUnknown) configuredSpeedMts = c;
         }
 
+        string? moduleManufacturerId = null;
+        if (ReadByte(b, offset, length, OffsetModuleManufacturerId) is byte bankByte
+            && ReadByte(b, offset, length, OffsetModuleManufacturerId + 1) is byte idByte
+            && (bankByte | idByte) != 0)
+        {
+            moduleManufacturerId = $"{bankByte:X2}{idByte:X2}";
+        }
+
         byte? memoryType = ReadByte(b, offset, length, OffsetMemoryType);
 
         return new ParsedModule
         {
             MemoryType = memoryType,
-            Info = new MemoryModuleInfo(slot, sizeBytes, maxSpeedMts, configuredSpeedMts, manufacturer, partNumber),
+            BankLabel = ReadString(b, offset, length, OffsetBankLabel, strings),
+            Info = new MemoryModuleInfo(slot, sizeBytes, maxSpeedMts, configuredSpeedMts, manufacturer, partNumber)
+            {
+                ModuleManufacturerId = moduleManufacturerId,
+            },
         };
     }
 

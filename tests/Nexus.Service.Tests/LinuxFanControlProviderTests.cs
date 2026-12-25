@@ -38,6 +38,47 @@ public class LinuxFanControlProviderTests
         Assert.Equal(FanModes.Manual, ch.Mode); // enable=1
     }
 
+    [Theory]
+    [InlineData("kraken2024elite", 0)]
+    [InlineData("z53", 1)]
+    [InlineData(null, 1)]
+    public void NativeKrakenClaimsChip_HidesOnlyThatChipFanAndTemp(string? hidden, int expected)
+    {
+        using var t = new TempDir();
+        t.Write("hwmon/hwmon0/name", "kraken2024elite\n");
+        t.Write("hwmon/hwmon0/pwm1", "128\n");
+        t.Write("hwmon/hwmon0/pwm1_enable", "1\n");
+        t.Write("hwmon/hwmon0/temp1_input", "30000\n");
+        var p = new LinuxFanControlProvider(t.At("hwmon"), TimeSpan.FromMilliseconds(1), nativeHwmon: () => hidden);
+        Assert.Equal(expected, p.GetFanChannels().Count);
+        Assert.Equal(expected, p.GetTemperatureSources().Count);
+    }
+
+    [Theory]
+    [InlineData(0x2007, "x53")]
+    [InlineData(0x2014, "x53")]
+    [InlineData(0x3008, "z53")]
+    [InlineData(0x300E, "kraken2023")]
+    [InlineData(0x300C, "kraken2023elite")]
+    [InlineData(0x3012, "kraken2024elite")]
+    [InlineData(0x3014, null)]
+    public void KernelHwmonName_FollowsTheKernelDriverPerProductId(int productId, string? expected)
+        => Assert.Equal(expected, Nexus.Service.Peripherals.Nzxt.KrakenModel.KernelHwmonName(productId));
+
+    [Fact]
+    public void KrakenHubClaim_SurvivesDetachAndClearsOnRelease()
+    {
+        var hub = new Nexus.Service.Peripherals.Nzxt.KrakenHub(null);
+        Assert.Null(hub.ClaimedHidPath);
+        hub.Claim("/dev/hidraw12", Nexus.Service.Peripherals.Nzxt.KrakenModel.Find(0x3012)!);
+        hub.Detach();
+        Assert.Equal("/dev/hidraw12", hub.ClaimedHidPath);
+        Assert.Equal("kraken2024elite", hub.ClaimedHwmonName);
+        hub.ReleaseClaim();
+        Assert.Null(hub.ClaimedHidPath);
+        Assert.Null(hub.ClaimedHwmonName);
+    }
+
     [Fact]
     public void GetFanChannels_SkipsFanWithoutEnableKnob()
     {
@@ -66,6 +107,42 @@ public class LinuxFanControlProviderTests
         p.GetFanChannels();
         p.ReleaseFan("linux-fan-nct6779-2");
         Assert.Equal("2", File.ReadAllText(t.At("hwmon/hwmon0/pwm2_enable")));
+    }
+
+    [Fact]
+    public void ReleaseFan_RestoresTheBoardsPriorModeAndDuty_NotGenericAutomatic()
+    {
+        using var t = new TempDir();
+        var p = WithControllableFan(t, pwm: 90, enable: 5, rpm: 600);
+        p.GetFanChannels();
+        Assert.True(p.ReleaseRestoresHardwareControl("linux-fan-nct6779-2"));
+
+        p.DriveFanSpeed("linux-fan-nct6779-2", 100);
+        Assert.Equal("1", File.ReadAllText(t.At("hwmon/hwmon0/pwm2_enable")));
+        Assert.True(p.ReleaseRestoresHardwareControl("linux-fan-nct6779-2"));
+
+        p.ReleaseFan("linux-fan-nct6779-2");
+        Assert.Equal("5", File.ReadAllText(t.At("hwmon/hwmon0/pwm2_enable")).Trim());
+    }
+
+    [Fact]
+    public void ChannelAlreadyInManualMode_CannotBeTakenOverByTheGuard()
+    {
+        using var t = new TempDir();
+        var p = WithControllableFan(t, pwm: 90, enable: 1, rpm: 600);
+        p.GetFanChannels();
+        Assert.False(p.ReleaseRestoresHardwareControl("linux-fan-nct6779-2"));
+    }
+
+    [Fact]
+    public void GpuHwmonFans_AreFlaggedAsGpu()
+    {
+        using var t = new TempDir();
+        t.Write("hwmon/hwmon0/name", "amdgpu\n");
+        t.Write("hwmon/hwmon0/pwm1", "100\n");
+        t.Write("hwmon/hwmon0/pwm1_enable", "2\n");
+        var p = new LinuxFanControlProvider(t.At("hwmon"), TimeSpan.FromMilliseconds(1));
+        Assert.True(Assert.Single(p.GetFanChannels()).IsGpu);
     }
 
     [Fact]

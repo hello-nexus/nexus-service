@@ -60,9 +60,48 @@ public static class AnimateTemplateDefaults
         if (templates is not null && templates.TryGetValue(effect, out var bundle) && bundle is not null
             && bundle.Slots is { } slots && slot < slots.Count && slots[slot] is { } stored)
         {
-            return stored;
+            return WithPresetParams(stored, Slot(effect, slot));
         }
         return Slot(effect, slot);
+    }
+
+    /// <summary>Whether a replay of <paramref name="effect"/> keeps the stored simple-mode flag: only the effect that flag was stored for, so the start does not overwrite it.</summary>
+    public static bool RunsAsSimple(LightingSettings lighting, string effect) =>
+        lighting.Animate.Simple && string.Equals(lighting.Animate.Effect, effect, System.StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A start that replays what the effect last ran: its saved state, else its selected preset slot, else plain defaults. For callers that name only the effect, whose shader defaults are not any preset.</summary>
+    public static Nexus.Service.Models.Lighting.AnimateHeadlessStart SavedStart(LightingSettings lighting, string effect)
+    {
+        var states = StaticEffectCatalog.Contains(effect) ? lighting.Static.States : lighting.Animate.States;
+        if (!states.TryGetValue(effect, out var look) || look is null)
+        {
+            look = ResolveSelected(lighting.Animate.Templates, effect) ?? new AnimateEffectState();
+        }
+        else
+        {
+            look = WithPresetParams(look, ResolveSelected(lighting.Animate.Templates, effect));
+        }
+        var start = new Nexus.Service.Models.Lighting.AnimateHeadlessStart
+        {
+            Effect = effect,
+            Speed = look.Speed,
+            Intensity = look.Intensity,
+            Hue = look.Hue,
+            Colorize = look.Colorize,
+            Saturation = look.Saturation,
+            Contrast = look.Contrast,
+            Sensors = look.Sensors,
+            Filter = "none",
+            Simple = RunsAsSimple(lighting, effect),
+        };
+        if (look.Params is not null)
+        {
+            foreach (var (name, value) in look.Params)
+            {
+                start.Params.Add(new Nexus.Service.Models.Lighting.ShaderParam { Name = name, Value = value });
+            }
+        }
+        return start;
     }
 
     /// <summary>The effect's currently-selected preset slot look, resolved through the sparse store.</summary>
@@ -92,7 +131,7 @@ public static class AnimateTemplateDefaults
         foreach (var (effect, state) in animate.States)
         {
             if (state is null
-                || (ResolveSelected(animate.Templates, effect) is { } look && StateEquals(state, look)))
+                || (ResolveSelected(animate.Templates, effect) is { } look && StateEquals(WithPresetParams(state, look), look)))
             {
                 redundant.Add(effect);
             }
@@ -151,7 +190,7 @@ public static class AnimateTemplateDefaults
                 var def = defaults.Slots.Count == 0
                     ? null
                     : defaults.Slots[Math.Clamp(i, 0, defaults.Slots.Count - 1)];
-                isDefault[i] = def is not null && (slot is null || StateEquals(slot, def));
+                isDefault[i] = def is not null && (slot is null || StateEquals(WithPresetParams(slot, def), def));
                 allDefault &= isDefault[i];
             }
             if (allDefault && bundle.Selected == 0)
@@ -181,7 +220,7 @@ public static class AnimateTemplateDefaults
             {
                 slots.RemoveAt(slots.Count - 1);
             }
-            result[effect] = new AnimateEffectTemplates { Selected = bundle.Selected, Slots = slots };
+            result[effect] = new AnimateEffectTemplates { Selected = bundle.Selected, Slots = slots, ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(bundle.ExtensionData) };
         }
         return result;
     }
@@ -210,6 +249,28 @@ public static class AnimateTemplateDefaults
         return SensorBinding.MapEquals(a.Sensors, b.Sensors);
     }
 
+    /// <summary>Params the shipped presets gained after slots were stored; a stored state lacking one takes the preset's value, as nexus-web's mergeTemplates does.</summary>
+    private static readonly string[] BackfilledParams = { "u_fill_bgHue", "u_fill_bgSat", "u_fill_bgVal" };
+
+    /// <summary><paramref name="state"/> with each backfilled param it lacks taken from <paramref name="preset"/>; the same instance when none is missing.</summary>
+    public static AnimateEffectState WithPresetParams(AnimateEffectState state, AnimateEffectState? preset)
+    {
+        if (preset?.Params is not { } presetParams
+            || !BackfilledParams.Any(n => presetParams.ContainsKey(n) && state.Params?.ContainsKey(n) != true))
+        {
+            return state;
+        }
+        var filled = CloneState(state);
+        foreach (var name in BackfilledParams)
+        {
+            if (presetParams.TryGetValue(name, out var value))
+            {
+                filled.Params.TryAdd(name, value);
+            }
+        }
+        return filled;
+    }
+
     private static AnimateEffectState CloneState(AnimateEffectState s) => new()
     {
         Speed = s.Speed,
@@ -220,6 +281,7 @@ public static class AnimateTemplateDefaults
         Contrast = s.Contrast,
         Params = s.Params is not null ? new Dictionary<string, float>(s.Params) : new(),
         Sensors = SensorBinding.CopyMap(s.Sensors),
+        ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(s.ExtensionData),
     };
 
     private static (Dictionary<string, AnimateEffectTemplates>, byte[], string) Load()

@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using Nexus.Service.Peripherals.Hid;
 
 namespace Nexus.Service.Peripherals.BulkPanels;
@@ -15,11 +16,14 @@ public sealed class BulkPanelHub : IDisposable
 
     private IBulkUsbPipe? _pipe;
     private IHidDevice? _hid;
+    private volatile string? _serial;
     private volatile bool _attached;
+    private int _attachGeneration;
     private int _width;
     private int _height;
     private bool _disposed;
     private volatile bool _openAccessDenied;
+    private volatile bool _openFailed;
 
     public BulkPanelHub(IBulkPanelDriver driver)
     {
@@ -28,12 +32,48 @@ public sealed class BulkPanelHub : IDisposable
 
     public IBulkPanelDriver Driver => _driver;
 
+    /// <summary>Held by the one thread reading the IN pipe; a second reader would split reports.</summary>
+    internal SemaphoreSlim InputReaderGate { get; } = new(1, 1);
+
+    private int _inputReadersWaiting;
+
+    /// <summary>Readers blocked at <see cref="InputReaderGate"/>.</summary>
+    internal int InputReadersWaiting => Volatile.Read(ref _inputReadersWaiting);
+
+    internal void WaitForInputReader(CancellationToken ct)
+    {
+        Interlocked.Increment(ref _inputReadersWaiting);
+        try
+        {
+            InputReaderGate.Wait(ct);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _inputReadersWaiting);
+        }
+    }
+
     public bool IsConnected => _attached;
+
+    /// <summary>Monotonically incremented on each successful attach so loops can detect a detach/re-attach that completes between ticks.</summary>
+    public int AttachGeneration => Volatile.Read(ref _attachGeneration);
 
     /// <summary>True while the last open of a present panel failed because the OS denied access.</summary>
     public bool OpenAccessDenied => _openAccessDenied;
 
     public void SetOpenAccessDenied(bool denied) => _openAccessDenied = denied;
+
+    private volatile string? _openAccessHolder;
+
+    /// <summary>Conflict app id likely holding the device after a denied open; diagnostic only, null when unknown.</summary>
+    public string? OpenAccessHolder => _openAccessHolder;
+
+    public void SetOpenAccessHolder(string? appId) => _openAccessHolder = appId;
+
+    /// <summary>True once an open of the present panel was attempted and failed, until it opens or Nexus Control or the panel goes away.</summary>
+    public bool OpenFailed => _openFailed;
+
+    public void SetOpenFailed(bool failed) => _openFailed = failed;
 
     /// <summary>Panel width the driver negotiated, or 0 while nothing is attached.</summary>
     public int Width { get { lock (_lock) { return _width; } } }
@@ -43,7 +83,23 @@ public sealed class BulkPanelHub : IDisposable
     /// <summary>Bytes in one captured BGRA frame at the attached panel's size.</summary>
     public int FrameBytes { get { lock (_lock) { return _width * _height * 4; } } }
 
+    /// <summary>USB product id of the attached panel, or 0 while nothing is attached or the transport does not report one.</summary>
+    public int ProductId
+    {
+        get
+        {
+            lock (_lock)
+            {
+                var pid = _pipe?.ProductId ?? 0;
+                return pid != 0 ? pid : _hid?.ProductId ?? 0;
+            }
+        }
+    }
+
     public string? Serial { get { lock (_lock) { return _hid?.Serial; } } }
+
+    /// <summary>The key the streamed panel is stored under: fixed for a one-per-PC panel, else its USB serial. Lock-free so RF ticks do not block on USB I/O.</summary>
+    public string StreamSerial => _driver.SingleUnitPerPc ? _driver.HandlerId : _serial ?? _driver.HandlerId;
 
     public bool PipeGone { get { lock (_lock) { return _pipe?.IsGone ?? false; } } }
 
@@ -58,6 +114,7 @@ public sealed class BulkPanelHub : IDisposable
             DetachLocked();
             _pipe = pipe;
             _hid = hid;
+            _serial = hid?.Serial;
 
             var geometry = _driver.Connect(pipe, hid);
             if (geometry is null)
@@ -70,6 +127,10 @@ public sealed class BulkPanelHub : IDisposable
             if (!_attached)
             {
                 DetachLocked();
+            }
+            else
+            {
+                Interlocked.Increment(ref _attachGeneration);
             }
             return _attached;
         }
@@ -179,6 +240,7 @@ public sealed class BulkPanelHub : IDisposable
         _pipe = null;
         _hid?.Dispose();
         _hid = null;
+        _serial = null;
     }
 
     public void Dispose()

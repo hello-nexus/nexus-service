@@ -188,6 +188,7 @@ internal static class AppBootstrap
         BootTimer.Mark("InitializeProfiles: ProfileManager resolved");
         try
         {
+            using var cause = CoolingChangeCause.Begin(CoolingChangeCause.StartupRestore);
             profileManager.Initialize();
         }
         catch (Exception ex)
@@ -339,6 +340,11 @@ internal static class AppBootstrap
                     Spectrum = new List<float>(AudioState.Spectrum),
                     Spectrum64 = new List<float>(AudioState.Spectrum64),
                 };
+                if (AudioState.StereoWanted)
+                {
+                    snap.SpectrumLeft64 = new List<float>(AudioState.SpectrumLeft64);
+                    snap.SpectrumRight64 = new List<float>(AudioState.SpectrumRight64);
+                }
                 var audioEnv = WsEnvelope.Build(PanelTopics.Audio, snap, AppJsonContext.Default.AudioStateSnapshot);
                 _ = muxHub.BroadcastTopicAsync(PanelTopics.Audio, audioEnv);
             }
@@ -369,6 +375,10 @@ internal static class AppBootstrap
         app.Services.GetRequiredService<Nexus.Service.Peripherals.LianLiTl.TlFanHub>().TopologyChanged +=
             () => PanelTopics.BroadcastLighting(muxHub);
 
+        // The keyboard's saved-colors card reason (foreign host, write cap, failed writes) has no engine frame either.
+        app.Services.GetRequiredService<Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdHub>().SavedBlockedChanged +=
+            () => PanelTopics.BroadcastLighting(muxHub);
+
         // A lighting device appearing or dropping (boot, OpenRGB restart, hot-plug)
         // refreshes every lighting view, so one that loaded earlier recounts.
         if (app.Services.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>() is { } rgbBridge)
@@ -377,10 +387,18 @@ internal static class AppBootstrap
             rgbBridge.ZoneResizeApplied += () => PanelTopics.BroadcastLighting(muxHub);
         }
 
+        Nexus.Service.Persistence.LoadProblems.Changed += () => PanelTopics.BroadcastLoadProblems(muxHub);
+
         // The recovery poll loop can sign in after its dialog closed, so account changes are pushed.
         var cloudAccounts = app.Services.GetRequiredService<Nexus.Service.Cloud.CloudAccountService>();
-        cloudAccounts.OnAccountActivated += _ => PanelTopics.BroadcastCloudAccounts(muxHub);
-        cloudAccounts.OnAccountLoggedOut += _ => PanelTopics.BroadcastCloudAccounts(muxHub);
+        // Fires for every activation, logout and keep-or-replace answer; an answer or a discarded hold changes the running profile, so those refetch too.
+        app.Services.GetRequiredService<Nexus.Service.Cloud.CloudProfileSyncService>().OnLibraryDecisionChanged += () =>
+        {
+            PanelTopics.BroadcastCloudAccounts(muxHub);
+            PanelTopics.BroadcastPrefs(muxHub);
+            PanelTopics.BroadcastLighting(muxHub);
+            PanelTopics.BroadcastCooling(muxHub);
+        };
         // Graceful stops; an SCM stop skips ApplicationStopping, so FastServiceShutdown calls it directly.
         app.Lifetime.ApplicationStopping.Register(cloudAccounts.QuiesceForShutdown);
 

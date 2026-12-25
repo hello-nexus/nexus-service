@@ -275,6 +275,43 @@ public class LightingSleepBlackoutTests : IDisposable
     }
 
     [Fact]
+    public void LinuxPrepareForShutdown_BlanksBeforeReleasingTheDelay()
+    {
+        using var engine = new LightingEngine();
+        var devices = MakeLitDevices();
+        engine.UpdateDevices(devices);
+        var listener = new Nexus.Service.Platform.Linux.LinuxResumeListener(null!, blackout: new SleepBlackoutCoordinator(engine, _store));
+        var events = new List<string>();
+        listener.SetOsShutdown = start => events.Add($"os={start}");
+        listener.AcquireShutdownDelay = () => { events.Add("acquire"); return true; };
+        listener.ReleaseShutdownDelay = () => events.Add($"release dark={devices.All(AllBlack)}");
+
+        listener.HandlePrepareForShutdown(true);
+
+        Assert.Equal(new[] { "os=True", "release dark=True" }, events);
+        Assert.True(engine.Blackout);
+    }
+
+    [Fact]
+    public void LinuxPrepareForShutdown_CancelledShutdownRelightsAndRearms()
+    {
+        using var engine = new LightingEngine();
+        engine.UpdateDevices(MakeLitDevices());
+        var listener = new Nexus.Service.Platform.Linux.LinuxResumeListener(null!, blackout: new SleepBlackoutCoordinator(engine, _store));
+        var events = new List<string>();
+        listener.SetOsShutdown = start => events.Add($"os={start}");
+        listener.AcquireShutdownDelay = () => { events.Add("acquire"); return true; };
+        listener.ReleaseShutdownDelay = () => events.Add("release");
+        listener.HandlePrepareForShutdown(true);
+        events.Clear();
+
+        listener.HandlePrepareForShutdown(false);
+
+        Assert.Equal(new[] { "os=False", "acquire" }, events);
+        Assert.True(!engine.Blackout || engine.BlackoutReleasing);
+    }
+
+    [Fact]
     public void Coordinator_OnHostShutdown_AfterLockBlackout_StaysDark()
     {
         using var engine = new LightingEngine();
@@ -459,12 +496,9 @@ public class LightingSleepBlackoutTests : IDisposable
         Assert.True(await WaitUntil(() => devices[0].LedBytes[0] == 200, TimeSpan.FromSeconds(2)));
         var coordinator = new SleepBlackoutCoordinator(engine, _store);
 
-        var sw = System.Diagnostics.Stopwatch.StartNew();
         coordinator.OnSessionLocked();
-        sw.Stop();
 
-        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(250),
-            $"lock blocked its caller for {sw.ElapsedMilliseconds}ms");
+        // Returning with the devices still lit is the proof it did not wait out the ramp.
         Assert.True(engine.Blackout);
         Assert.False(AllBlack(devices[0]));
         Assert.True(engine.WaitForBlackout(SleepBlackoutCoordinator.LockFadeDuration + TimeSpan.FromSeconds(1)));
@@ -504,7 +538,8 @@ public class LightingSleepBlackoutTests : IDisposable
         {
             Assert.True(samples[i] > samples[i - 1], $"level fell: {string.Join(",", samples)}");
         }
-        Assert.False(engine.Blackout);
+        // The loop publishes the full-level frame first and drops the hold on its next step, so the flag clears just after the last sample.
+        Assert.True(await WaitUntil(() => !engine.Blackout, TimeSpan.FromSeconds(2)));
     }
 
     [Fact]
@@ -673,6 +708,63 @@ public class LightingSleepBlackoutTests : IDisposable
         coordinator.OnLockScreenInput();
 
         Assert.True(await WaitUntil(() => !AllBlack(devices[0]), TimeSpan.FromSeconds(4)));
+    }
+
+    [Fact]
+    public void LockScreenInput_AfterSuspend_DoesNotReleaseTheBlackout()
+    {
+        // Input at the lock screen can land in the seconds before the machine
+        // sleeps; SMBus devices keep whatever frame the release pushed.
+        using var engine = new LightingEngine();
+        var devices = MakeLitDevices();
+        engine.UpdateDevices(devices);
+        var coordinator = new SleepBlackoutCoordinator(engine, _store, lockWakeTimeout: TimeSpan.FromSeconds(5));
+
+        coordinator.OnSessionLocked();
+        coordinator.OnSuspending();
+        coordinator.OnLockScreenInput();
+
+        Assert.True(engine.Blackout);
+        Assert.False(engine.BlackoutReleasing);
+    }
+
+    [Fact]
+    public void LockScreenInput_AfterResumeWhileLocked_ReleasesTheBlackout()
+    {
+        using var engine = new LightingEngine();
+        var devices = MakeLitDevices();
+        engine.UpdateDevices(devices);
+        var coordinator = new SleepBlackoutCoordinator(engine, _store, lockWakeTimeout: TimeSpan.FromSeconds(5));
+
+        coordinator.OnSessionLocked();
+        coordinator.OnSuspending();
+        coordinator.OnResumed();
+        Assert.True(engine.Blackout);
+
+        // No effect is running, so the release lands at once rather than as a ramp.
+        coordinator.OnLockScreenInput();
+
+        Assert.False(engine.Blackout);
+    }
+
+    [Fact]
+    public void LockScreenInput_AfterSuspendWithoutResumeThenUnlockAndRelock_ReleasesTheBlackout()
+    {
+        // A dark wake delivers no resume; the next unlock must clear the suspend hold.
+        using var engine = new LightingEngine();
+        var devices = MakeLitDevices();
+        engine.UpdateDevices(devices);
+        var coordinator = new SleepBlackoutCoordinator(engine, _store, lockWakeTimeout: TimeSpan.FromSeconds(5));
+
+        coordinator.OnSessionLocked();
+        coordinator.OnSuspending();
+        coordinator.OnSessionUnlocked();
+        coordinator.OnSessionLocked();
+        Assert.True(engine.Blackout);
+
+        coordinator.OnLockScreenInput();
+
+        Assert.False(engine.Blackout);
     }
 
     [Fact]

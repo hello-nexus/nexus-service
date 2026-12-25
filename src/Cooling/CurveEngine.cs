@@ -44,6 +44,7 @@ public sealed class CurveEngine : BackgroundService
     // current temperature.
     private readonly Dictionary<string, TriggerCurveState> _triggerStates = new();
     private readonly Dictionary<string, AutoCurveState> _autoStates = new();
+    private readonly RamReadFloor _ramFloor = new();
 
     // Last duty written per channel + timestamp. Skips a write when the duty
     // is unchanged, and gates the minimum interval between hardware writes per
@@ -92,7 +93,8 @@ public sealed class CurveEngine : BackgroundService
 
     // Set per tick while the watchdog has latched after repeated stalls: no fan is written.
     private bool _noWrites;
-    private bool _latchReleased;
+    private long? _escalatedReassertMs;
+    private const long EscalatedReassertIntervalMs = 5000;
 
     /// <summary>Millisecond clock for write gating and the guard; tests substitute it.</summary>
     internal Func<long> Clock { get; set; } = () => Environment.TickCount64;
@@ -102,6 +104,11 @@ public sealed class CurveEngine : BackgroundService
     // put back once the guard stops overriding them.
     private readonly HashSet<string> _guardOverriddenManual = new(StringComparer.Ordinal);
     private readonly HashSet<string> _guardDrivenOrphans = new(StringComparer.Ordinal);
+    // Hardware-control channels (no curve, no manual duty) the guard is driving; released when it clears.
+    private readonly HashSet<string> _guardDrivenHardware = new(StringComparer.Ordinal);
+    // Hardware channels that left mid-trip: released when they re-enumerate, or forgotten after a while.
+    private readonly Dictionary<string, long> _guardPendingRelease = new(StringComparer.Ordinal);
+    private const long PendingReleaseTtlMs = 10 * 60_000;
 
     public CurveEngine(
         IFanControlProvider fans,
@@ -162,6 +169,7 @@ public sealed class CurveEngine : BackgroundService
     {
         lock (_lastSpeed) { _lastSpeed.Clear(); }
         lock (_lastRaw) { _lastRaw.Clear(); }
+        ClearMissingSourceState();
         lock (_triggerStates) { _triggerStates.Clear(); }
         lock (_autoStates) { _autoStates.Clear(); }
         lock (_lastWrite) { _lastWrite.Clear(); }
@@ -209,8 +217,9 @@ public sealed class CurveEngine : BackgroundService
         }
         try
         {
-            _fans.ReleaseAll();
-            Console.Error.WriteLine("[curve-engine] shutdown - all fans released to BIOS");
+            // Each device returns to its own control mode, or takes a safe duty where it has none.
+            _fans.HandBackForShutdown(ShutdownHandBack.HostStopBudget);
+            Console.Error.WriteLine("[curve-engine] shutdown - fans and pumps handed back (hardware control, or a safe duty where a device has none)");
         }
         catch { /* swallow */ }
     }
@@ -225,53 +234,121 @@ public sealed class CurveEngine : BackgroundService
         lock (_manualReplayed) { _manualReplayed.Clear(); }
     }
 
+    // Walk sequence recorded at resume; negative when no re-drive is pending.
+    private long _resumeWalkSeq = -1;
+
+    /// <summary>Firmware or the driver can hand a fan back to its own control across sleep, and the write
+    /// dedup would then hold the duty back forever. Arms a one-shot re-drive that the tick performs once an
+    /// LHM walk begun after the resume has completed: readings cached from before sleep look fresh, and a
+    /// write before the chip settles would be reverted again.</summary>
+    public void OnSystemResumed()
+    {
+        var seq = _guard.WalkBeginSeq();
+        Interlocked.Exchange(ref _resumeWalkSeq, seq);
+        ServiceLog.Info($"[curve-engine] resume: re-drive armed, waiting for a sensor walk begun after walk {seq}");
+    }
+
+    private void ConsumeResumeRedrive()
+    {
+        var pending = Interlocked.Read(ref _resumeWalkSeq);
+        if (pending < 0 || _guard.WalkCompletedSeq() <= pending)
+        {
+            return;
+        }
+        // Idempotent steps first; the pending mark is cleared only once the retake succeeded, so a throw retries on the next tick.
+        lock (_lastWrite) { _lastWrite.Clear(); }
+        ClearManualReplayed();
+        _fans.RetakeControlAfterResume();
+        if (Interlocked.CompareExchange(ref _resumeWalkSeq, -1, pending) == pending)
+        {
+            ServiceLog.Info($"[curve-engine] resume: re-drive fired after sensor walk {_guard.WalkCompletedSeq()}, every curve and manual duty is written again");
+        }
+    }
+
     internal void Tick()
+    {
+        try
+        {
+            TickCore();
+        }
+        finally
+        {
+            _guard.CommitFloorApplied();
+        }
+    }
+
+    private void TickCore()
     {
         if (!_gates.Cooling)
         {
             _guard.NotifyCoolingOff();
             ReleaseIfPending();
+            _ramFloor.Clear();
             ForgetWritesNotOwned(null);
             ClearManualReplayed();
             _guardOverriddenManual.Clear();
             _guardDrivenOrphans.Clear();
+            _guardDrivenHardware.Clear();
+            _guardPendingRelease.Clear();
             return;
         }
 
-        // The watchdog released every fan from its own thread while this loop was stalled:
+        // Cached temperatures are not a basis for curve writes: the watchdog's full-speed cooling mode stays in place until the walk delivers fresh readings.
+        if (!_guard.ReadingsFresh())
+        {
+            _step = "waiting for fresh readings";
+            return;
+        }
+        Isolated("resume retake", ConsumeResumeRedrive);
+
+        // The watchdog drove cooling mode from its own thread while this loop was stalled:
         // forget what was written so every duty, unchanged ones included, is written again.
-        // After repeated stalls it latches instead and the BIOS keeps the fans.
+        // After repeated stalls it latches instead and cooling mode holds the fans until it clears.
         // Limit detection runs whether or not the guard is enabled, so the settings route can
         // trust what it reports.
         Isolated("guard limit detection", () => _guard.RefreshDetection(Clock()));
         _noWrites = _guard.WatchdogLatched;
-        if (_noWrites && !_latchReleased)
-        {
-            // The single writer hands the fans over once itself: a stalled tick may have
-            // written after the watchdog timer's release, leaving a stale Nexus duty.
-            Isolated("latch release", () => _fans.ReleaseAll());
-            _latchReleased = true;
-        }
-        else if (!_noWrites)
-        {
-            _latchReleased = false;
-        }
-        if (_guard.ConsumeWatchdogRelease() || _noWrites)
+        var (watchdogDrove, restoredTrip, driven) = _guard.ConsumeWatchdogOutcome();
+        // A user restore ended a trip: the hardware channels the guard was driving go back to hardware once.
+        var guardHeld = restoredTrip ? _guardDrivenHardware.ToList() : new List<string>();
+        if (watchdogDrove || _noWrites)
         {
             lock (_lastWrite) { _lastWrite.Clear(); }
             ClearManualReplayed();
             _guardOverriddenManual.Clear();
             _guardDrivenOrphans.Clear();
+            _guardDrivenHardware.Clear();
+            _guardPendingRelease.Clear();
         }
 
         _step = "loading settings";
         var settings = _store.Load();
+        // Channels the user left on hardware control went to full speed with the rest; once the engine runs they go back.
+        var watchdogHardware = driven.Union(guardHeld).ToList();
+        void ReleaseWatchdogHardware()
+        {
+            if (watchdogHardware.Count == 0)
+            {
+                return;
+            }
+            Isolated("watchdog hardware release", () =>
+            {
+                var heldOwned = CurveOwnedIds(CoolingSnapshots.Curves(settings.Cooling));
+                var heldManual = CoolingSnapshots.ManualSpeeds(settings.Cooling);
+                foreach (var id in watchdogHardware)
+                {
+                    ReleaseGuardHardware(id, heldOwned, heldManual);
+                }
+            });
+        }
         if (settings.Cooling.Curves.Count == 0
             && settings.Cooling.ManualSpeeds.Count == 0
-            && settings.Cooling.UncontrolledFanChannels.Count == 0)
+            && settings.Cooling.UncontrolledFanChannels.Count == 0
+            && !IdleGuardWake(settings))
         {
             // Idle cooling config: skip the per-tick channel enumeration
             // (on Windows it costs an LHM update + re-discovery).
+            ReleaseWatchdogHardware();
             _guard.NotifyIdle();
             ForgetWritesNotOwned(null);
             return;
@@ -320,6 +397,11 @@ public sealed class CurveEngine : BackgroundService
         {
             Console.Error.WriteLine($"[thermal-guard] evaluation failed: {ex.Message}");
         }
+        // A guard that is driving takes these channels itself and hands them back when its trip ends.
+        if (plan.Output.State is not (ThermalGuardStates.Tripped or ThermalGuardStates.Escalated))
+        {
+            ReleaseWatchdogHardware();
+        }
         var activePlan = plan;
         Isolated("guard side effects", () => ApplyPlanSideEffects(activePlan));
 
@@ -332,8 +414,15 @@ public sealed class CurveEngine : BackgroundService
         // and a restore from the stale copy would undo it.
         Isolated("guard manual pass", () => ApplyGuardToUnownedChannels(activePlan, CoolingSnapshots.ManualSpeeds(settings.Cooling), present, owned));
 
+        if (!_noWrites)
+        {
+            Isolated("guard hardware pass", () => ApplyGuardToHardwareChannels(
+                activePlan, present, owned, CoolingSnapshots.ManualSpeeds(settings.Cooling)));
+        }
+
         if (curves.Count == 0)
         {
+            ClearMissingSourceState();
             return;
         }
 
@@ -352,6 +441,8 @@ public sealed class CurveEngine : BackgroundService
         // Mixed reads other curves' output and Sync reads a channel another
         // curve may drive, so evaluate in dependency order.
         var rawByCurve = new Dictionary<string, double>(StringComparer.Ordinal);
+        var fellBack = new HashSet<string>(StringComparer.Ordinal);
+        var ramLosses = new Dictionary<string, RamLoss>(StringComparer.Ordinal);
 
         foreach (var curveDoc in CurveOrdering.Sort(snapshot))
         {
@@ -362,22 +453,56 @@ public sealed class CurveEngine : BackgroundService
                 // Flat curves do not need a reading to evaluate, but they still
                 // carry a sensor binding that the curve stream reports.
                 float? temp = null;
+                var ramBlocked = false;
+                // A route or MCP edit can reshape the live Outputs list mid-tick.
+                var curveOutputs = CoolingSnapshots.Outputs(curveDoc);
                 if (curveDoc.Input.Id.Length > 0)
                 {
-                    temp = _fans.ReadTemperature(curveDoc.Input.Id);
+                    temp = _fans.ReadTemperature(curveDoc.Input.Id, out ramBlocked);
                 }
-                if (temp is null && NeedsTemperature(curveDoc.Type))
+                // A source that reads nothing (hub unplugged, not detected yet) holds the curve's fans at the
+                // last duty for a few ticks, which covers a stalled read, a start-up gap and a one-tick null.
+                // After that they are floored at a safe duty: never below it, never cut below what they already
+                // run at. A mix is unreadable when none of its members evaluated (missing or dangling). The
+                // guard still owns the final duty below, so it wins over this.
+                var unreadable = (temp is null && NeedsTemperature(curveDoc.Type))
+                    || (curveDoc.Type == "Mixed" && NoMemberEvaluated(curveDoc.Mixed, rawByCurve));
+                var ramLoss = ObserveRamLoss(curveDoc, temp is not null, ramBlocked, ramLosses, rawByCurve);
+                if (ramLoss != RamLoss.None || _ramFloor.Tracks(curveDoc.Id))
                 {
-                    continue;
+                    TrackRamFloor(curveDoc, ramLoss, unreadable, curveOutputs, channelDuty);
+                }
+                var missingSource = false;
+                if (unreadable)
+                {
+                    int misses;
+                    lock (_missingTicks)
+                    {
+                        misses = _missingTicks.GetValueOrDefault(curveDoc.Id) + 1;
+                        _missingTicks[curveDoc.Id] = misses;
+                    }
+                    if (misses < MissingSourceGraceTicks && ramLoss != RamLoss.Floored)
+                    {
+                        continue;
+                    }
+                    missingSource = true;
+                    if (ramLoss != RamLoss.Floored)
+                    {
+                        fellBack.Add(curveDoc.Id);
+                    }
+                }
+                else
+                {
+                    lock (_missingTicks) { _missingTicks.Remove(curveDoc.Id); }
                 }
 
-                double? rawSpeed = curveDoc.Type switch
+                double? rawSpeed = missingSource ? MissingSourceDuty : curveDoc.Type switch
                 {
                     "Flat" => EvaluateFlat(curveDoc.Flat),
                     "Linear" => EvaluateLinear(curveDoc.Linear, temp!.Value),
                     "Graph" => EvaluateGraph(curveDoc.Graph, temp!.Value),
                     "Mixed" => EvaluateMix(curveDoc.Mixed, MixView(rawByCurve, exemptFromGlobal, globalMod)),
-                    "Sync" => EvaluateSync(curveDoc.Sync, channelDuty, curveDoc.Outputs),
+                    "Sync" => EvaluateSync(curveDoc.Sync, channelDuty, curveOutputs),
                     "Trigger" => EvaluateTrigger(curveDoc, temp!.Value),
                     "Auto" => EvaluateAuto(curveDoc, temp!.Value),
                     _ => null,
@@ -387,28 +512,49 @@ public sealed class CurveEngine : BackgroundService
                     continue;
                 }
 
-                rawByCurve[curveDoc.Id] = rawSpeed.Value;
-                lock (_lastRaw) { _lastRaw[curveDoc.Id] = rawSpeed.Value; }
+                // A fallback duty is not a reading: mixes skip it as a missing member, and the scale
+                // and smoothing that shape a curve's output would only delay the safe duty.
+                if (!missingSource)
+                {
+                    rawByCurve[curveDoc.Id] = rawSpeed.Value;
+                    lock (_lastRaw) { _lastRaw[curveDoc.Id] = rawSpeed.Value; }
+                }
 
                 // Sync mirrors a channel whose duty already carries the global
                 // boost; applying it again would compound it. The guard curve is a
                 // safety curve and is never scaled.
-                var modifiedSpeed = CoolingConfigLint.IsGlobalModifierExempt(curveDoc)
+                var modifiedSpeed = missingSource || CoolingConfigLint.IsGlobalModifierExempt(curveDoc)
                     ? Math.Clamp(rawSpeed.Value, 0, 100)
                     : Math.Clamp(rawSpeed.Value * globalMod, 0, 100);
 
                 var responseTime = GetResponseTime(curveDoc);
-                var smoothedSpeed = ApplySmoothing(curveDoc.Id, modifiedSpeed, responseTime);
+                double smoothedSpeed;
+                if (missingSource)
+                {
+                    // A blocked RAM read keeps a faster speed, so alternating reads do not restart the smoothing from the safe duty.
+                    smoothedSpeed = ramLoss == RamLoss.Floored
+                        ? Math.Max(modifiedSpeed, _lastSpeed.GetValueOrDefault(curveDoc.Id))
+                        : modifiedSpeed;
+                    _lastSpeed[curveDoc.Id] = smoothedSpeed;
+                }
+                else
+                {
+                    smoothedSpeed = ApplySmoothing(curveDoc.Id, modifiedSpeed, responseTime);
+                }
 
                 // Apply to all output channels. Dedup against the last duty we
                 // wrote to that channel and rate-limit per-channel writes so we
                 // don't push redundant PWM commands at the firmware.
                 var outputStates = new List<CurveOutputState>();
                 var nowMs = Clock();
-                foreach (var output in curveDoc.Outputs)
+                var ramReleaseStep = responseTime <= 0 ? double.PositiveInfinity : 100.0 / responseTime * (_intervalMs / 1000.0);
+                foreach (var output in curveOutputs)
                 {
                     var offset = offsets.TryGetValue(output.Id, out var off) ? off : 0;
-                    var appliedSpeed = CoolingSafety.ClampDuty((int)Math.Round(smoothedSpeed) + offset);
+                    var appliedSpeed = missingSource
+                        ? CoolingSafety.ClampDuty((int)Math.Round(Math.Max(MissingSourceDuty, channelDuty.GetValueOrDefault(output.Id))))
+                        : CoolingSafety.ClampDuty((int)Math.Round(smoothedSpeed) + offset);
+                    appliedSpeed = _ramFloor.Apply(curveDoc.Id, output.Id, appliedSpeed, ramReleaseStep);
                     // The guard's floor / override is the last word on a guarded channel's
                     // duty; null means it forbids writing the channel this tick.
                     var guarded = plan.Apply(output.Id, appliedSpeed);
@@ -441,6 +587,11 @@ public sealed class CurveEngine : BackgroundService
                     });
                 }
 
+                if (missingSource)
+                {
+                    continue;
+                }
+
                 calculations.Add(new CurveCalculation
                 {
                     CurveId = curveDoc.Id,
@@ -456,6 +607,8 @@ public sealed class CurveEngine : BackgroundService
                 Console.Error.WriteLine($"[curve-engine] curve '{curveDoc.Id}' failed: {ex.Message}");
             }
         }
+
+        LogFallbackTransitions(fellBack);
 
         Isolated("guard orphan pass", () => ApplyGuardToOrphanOutputs(activePlan, manualSnapshot, present, owned, drivenChannels));
 
@@ -512,6 +665,37 @@ public sealed class CurveEngine : BackgroundService
 
     // ── Thermal guard ──
 
+    // An idle config still needs the guard when the CPU runs hot: every channel may be on
+    // hardware control. The temperature probe is rate limited so an idle, cool machine pays
+    // one read per interval and writes nothing.
+    private const long IdleProbeIntervalMs = 5000;
+    private long _idleProbeAtMs = long.MinValue / 2;
+
+    private bool IdleGuardWake(NexusSettings settings)
+    {
+        // Anything the guard still holds must be released, whatever the switch says now.
+        if (_guardDrivenHardware.Count > 0 || _guardPendingRelease.Count > 0)
+        {
+            return true;
+        }
+        if (!settings.Cooling.ThermalGuardEnabled || _noWrites)
+        {
+            return false;
+        }
+        var now = Clock();
+        var active = _guard.IdleNeedsGuard(Array.Empty<TemperatureSource>());
+        if (active)
+        {
+            return true;
+        }
+        if (now - _idleProbeAtMs < IdleProbeIntervalMs)
+        {
+            return false;
+        }
+        _idleProbeAtMs = now;
+        return _guard.IdleNeedsGuard(_fans.GetTemperatureSources());
+    }
+
     private void Isolated(string what, Action action)
     {
         _step = what;
@@ -522,9 +706,9 @@ public sealed class CurveEngine : BackgroundService
     // A failed write leaves no dedup record, so the next tick retries it.
     private void SafeDrive(string channelId, int duty)
     {
-        if (_noWrites)
+        if (_noWrites || _guard.WatchdogLatched)
         {
-            // Nothing was written, so no record may claim it was.
+            // Cooling mode holds the fans; nothing was written, so no record may claim it was.
             ForgetWrite(channelId);
             return;
         }
@@ -585,10 +769,21 @@ public sealed class CurveEngine : BackgroundService
         }
         if (plan.Output.ReleaseAllNow)
         {
-            // Writes may not be landing: hand every fan to the BIOS and forget what we wrote.
-            _fans.ReleaseAll();
-            lock (_lastWrite) { _lastWrite.Clear(); }
-            Console.Error.WriteLine("[thermal-guard] still heating after the override: all fans released to BIOS");
+            Console.Error.WriteLine("[thermal-guard] still heating after the override: cooling mode, every fan driven to full speed again");
+        }
+        if (plan.Output.State == ThermalGuardStates.Escalated)
+        {
+            // Writes may not be landing: forget them so every fan is driven again, spaced for per-write USB hubs.
+            var now = Clock();
+            if (_escalatedReassertMs is not { } last || now - last >= EscalatedReassertIntervalMs)
+            {
+                _escalatedReassertMs = now;
+                lock (_lastWrite) { _lastWrite.Clear(); }
+            }
+        }
+        else
+        {
+            _escalatedReassertMs = null;
         }
         if (plan.Output.TripEnded)
         {
@@ -703,6 +898,79 @@ public sealed class CurveEngine : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Channels left on hardware control (no curve, no manual duty) whose provider genuinely hands
+    /// them back: while the guard is Tripped they are driven to full speed, and released once it
+    /// clears. The Floor ramp never touches them (a board curve may already be above the floor).
+    /// </summary>
+    private void ApplyGuardToHardwareChannels(
+        GuardPlan plan, HashSet<string> present, HashSet<string> owned, IReadOnlyDictionary<string, int> manual)
+    {
+        var nowMs = Clock();
+        var take = plan.Output.State is ThermalGuardStates.Tripped or ThermalGuardStates.Escalated;
+        if (take)
+        {
+            foreach (var id in plan.Hardware)
+            {
+                if (!present.Contains(id) || owned.Contains(id) || manual.ContainsKey(id))
+                {
+                    continue;
+                }
+                _guardPendingRelease.Remove(id);
+                _guardDrivenHardware.Add(id);
+                if (TryReserveWrite(id, 100, nowMs))
+                {
+                    SafeDrive(id, 100);
+                }
+            }
+        }
+        foreach (var id in _guardDrivenHardware.ToList())
+        {
+            if (!present.Contains(id))
+            {
+                // Gone mid-trip: clear the provider's held duty now (a wireless hub would re-send it on
+                // rebind), and release again on return in case the hardware kept the last write.
+                _guardDrivenHardware.Remove(id);
+                ForgetWrite(id);
+                if (!owned.Contains(id) && !manual.ContainsKey(id))
+                {
+                    _fans.ReleaseFan(id);
+                }
+                _guardPendingRelease[id] = nowMs + PendingReleaseTtlMs;
+                continue;
+            }
+            if (take && plan.Hardware.Contains(id) && !owned.Contains(id) && !manual.ContainsKey(id))
+            {
+                continue;
+            }
+            _guardDrivenHardware.Remove(id);
+            ReleaseGuardHardware(id, owned, manual);
+        }
+        foreach (var (id, expiry) in _guardPendingRelease.ToList())
+        {
+            if (present.Contains(id))
+            {
+                _guardPendingRelease.Remove(id);
+                ReleaseGuardHardware(id, owned, manual);
+            }
+            else if (nowMs >= expiry)
+            {
+                _guardPendingRelease.Remove(id);
+            }
+        }
+    }
+
+    // A channel the user gave a manual duty or a curve in the meantime is theirs now: the release
+    // would also delete that manual duty on some providers, so only the dedup record is dropped.
+    private void ReleaseGuardHardware(string id, HashSet<string> owned, IReadOnlyDictionary<string, int> manual)
+    {
+        ForgetWrite(id);
+        if (!owned.Contains(id) && !manual.ContainsKey(id))
+        {
+            _fans.ReleaseFan(id);
+        }
+    }
+
     // ── Curve evaluation ──
 
     internal static double? EvaluateFlat(FlatCurveData? flat)
@@ -731,6 +999,26 @@ public sealed class CurveEngine : BackgroundService
         return linear.MinSpeed + ratio * (linear.MaxSpeed - linear.MinSpeed);
     }
 
+    private static bool IsSortedByTemp(List<Nexus.Service.Persistence.GraphPoint> points)
+    {
+        for (var i = 1; i < points.Count; i++)
+        {
+            if (points[i].Temp < points[i - 1].Temp)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Separate method so the closure is only allocated on this rare path.
+    private static List<Nexus.Service.Persistence.GraphPoint> SortedPointsCopy(GraphCurveData graph)
+    {
+        var copy = CoolingSnapshots.Retry(() => graph.Points.ToList());
+        copy.Sort((a, b) => a.Temp.CompareTo(b.Temp));
+        return copy;
+    }
+
     internal static double? EvaluateGraph(GraphCurveData? graph, float temp)
     {
         if (graph is null || graph.Points.Count == 0)
@@ -738,8 +1026,16 @@ public sealed class CurveEngine : BackgroundService
             return null;
         }
 
+        // The live list is never sorted in place: another thread may be editing it. Points are normally stored in order, so the common path reads them as they are and allocates nothing.
         var points = graph.Points;
-        points.Sort((a, b) => a.Temp.CompareTo(b.Temp));
+        if (!IsSortedByTemp(points))
+        {
+            points = SortedPointsCopy(graph);
+            if (points.Count == 0)
+            {
+                return null;
+            }
+        }
 
         if (temp <= points[0].Temp)
         {
@@ -773,6 +1069,155 @@ public sealed class CurveEngine : BackgroundService
     /// <summary>Curve types driven by a temperature sensor. Flat, Mixed and Sync have no input of their own.</summary>
     internal static bool NeedsTemperature(string type) =>
         type is "Linear" or "Graph" or "Trigger" or "Auto";
+
+    /// <summary>The duty a temperature-driven curve holds while its source reads nothing.</summary>
+    internal const double MissingSourceDuty = 70;
+
+    /// <summary>Consecutive ticks a source must read nothing before the fallback duty applies.</summary>
+    internal const int MissingSourceGraceTicks = 3;
+
+    /// <summary>True when a mix has members and none of them produced a value this tick (missing or dangling).</summary>
+    internal static bool NoMemberEvaluated(MixedCurveData? mixed, IReadOnlyDictionary<string, double> rawByCurve)
+    {
+        if (mixed is null || mixed.CurveIds.Count == 0)
+        {
+            return false;
+        }
+        foreach (var id in mixed.CurveIds)
+        {
+            if (rawByCurve.ContainsKey(id))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Consecutive ticks each curve's source has read nothing.
+    private readonly Dictionary<string, int> _missingTicks = new(StringComparer.Ordinal);
+
+    // Curves currently on the fallback duty, so entering and leaving log once rather than every tick.
+    private readonly HashSet<string> _fallbackActive = new(StringComparer.Ordinal);
+
+    private void ClearMissingSourceState()
+    {
+        lock (_missingTicks)
+        {
+            _missingTicks.Clear();
+            _fallbackActive.Clear();
+        }
+        _ramFloor.Clear();
+    }
+
+    /// <summary>
+    /// This curve's share of a blocked RAM read: its own source, or for a mix the worst of its members, so a mix inside a mix counts too.
+    /// A curve still holding its last output passes it on to the mixes that read it; with none to pass on, they take the floor at once.
+    /// </summary>
+    private RamLoss ObserveRamLoss(CurveDocument doc, bool read, bool blocked, Dictionary<string, RamLoss> losses, Dictionary<string, double> rawByCurve)
+    {
+        var loss = RamLoss.None;
+        if (doc.Type == "Mixed" && doc.Mixed is not null)
+        {
+            foreach (var id in doc.Mixed.CurveIds)
+            {
+                if (losses.TryGetValue(id, out var member) && member > loss)
+                {
+                    loss = member;
+                }
+            }
+        }
+        else if (NeedsTemperature(doc.Type))
+        {
+            bool readLastTick;
+            lock (_missingTicks) { readLastTick = !_missingTicks.ContainsKey(doc.Id); }
+            // Trigger and Auto need a response time of good reads to speed up, and Auto a tick per step to climb; the floor must not end first.
+            var recoveryTicks = Math.Max(ToTicks(RamReadFloor.RecoverySeconds), doc.Type switch
+            {
+                "Trigger" => ToTicks(doc.Trigger?.ResponseTime ?? 0),
+                "Auto" when doc.Auto is { } auto => ToTicks(auto.ResponseTime)
+                    + (auto.Step > 0 ? (int)Math.Min(100, Math.Ceiling(Math.Abs(auto.MaxSpeed - auto.MinSpeed) / auto.Step)) : 0),
+                _ => 0,
+            });
+            loss = _ramFloor.Observe(doc.Id, doc.Input.Id, read, blocked, readLastTick, MissingSourceGraceTicks,
+                holdTicks: ToTicks(RamReadFloor.RecoverySeconds), recoveryTicks, out var holdLast);
+            if (holdLast && PreviousRaw(doc.Id) is { } last)
+            {
+                rawByCurve[doc.Id] = last;
+            }
+            else if (loss == RamLoss.Held)
+            {
+                losses[doc.Id] = RamLoss.Floored;
+                return loss;
+            }
+        }
+        if (loss != RamLoss.None)
+        {
+            losses[doc.Id] = loss;
+        }
+        return loss;
+    }
+
+    private void TrackRamFloor(CurveDocument doc, RamLoss loss, bool unreadable, List<CurveOutputDocument> outputs, Dictionary<string, double> channelDuty)
+    {
+        var changed = _ramFloor.Track(doc.Id, loss, unreadable, outputs.Select(o => o.Id), id =>
+        {
+            // The channel's reported duty can come from a walk that began before the last write.
+            lock (_lastWrite)
+            {
+                return Math.Max(channelDuty.GetValueOrDefault(id), _lastWrite.TryGetValue(id, out var write) ? write.Duty : 0);
+            }
+        });
+        if (changed is null)
+        {
+            return;
+        }
+        if (outputs.Count > 0)
+        {
+            Console.Error.WriteLine($"[curve-engine] curve '{doc.Name}' ({doc.Id}): RAM temperature reads are " + (changed == true
+                ? $"blocked, keeping its fans at {MissingSourceDuty:0}% or more"
+                : "no longer blocked, resuming the curve"));
+        }
+        if (changed == false)
+        {
+            return;
+        }
+        // A slowdown counted before the gap must not finish on the first readings after it.
+        lock (_triggerStates)
+        {
+            if (_triggerStates.TryGetValue(doc.Id, out var trigger)) { trigger.ForgetProgressDown(); }
+        }
+        lock (_autoStates)
+        {
+            if (_autoStates.TryGetValue(doc.Id, out var auto)) { auto.ForgetProgressDown(); }
+        }
+    }
+
+    private void LogFallbackTransitions(HashSet<string> fellBack)
+    {
+        lock (_missingTicks)
+        {
+            foreach (var id in fellBack)
+            {
+                if (_fallbackActive.Add(id))
+                {
+                    Console.Error.WriteLine($"[curve-engine] curve '{id}' source has no reading, flooring its fans at {MissingSourceDuty:0}%");
+                }
+            }
+            _fallbackActive.RemoveWhere(id =>
+            {
+                if (fellBack.Contains(id))
+                {
+                    return false;
+                }
+                if (_ramFloor.IsActive(id))
+                {
+                    return true;
+                }
+                Console.Error.WriteLine($"[curve-engine] curve '{id}' source reading is back, resuming the curve");
+                return true;
+            });
+        }
+    }
 
     /// <summary>
     /// Combine member curves' raw output. A member that did not evaluate this
@@ -894,9 +1339,34 @@ public sealed class CurveEngine : BackgroundService
     private void ForgetStateNotIn(IReadOnlyList<CurveDocument> curves)
     {
         var live = new HashSet<string>(StringComparer.Ordinal);
+        var liveTrigger = new HashSet<string>(StringComparer.Ordinal);
+        var liveAuto = new HashSet<string>(StringComparer.Ordinal);
+        var liveTemperature = new HashSet<string>(StringComparer.Ordinal);
         foreach (var c in curves)
         {
             live.Add(c.Id);
+            if (NeedsTemperature(c.Type))
+            {
+                liveTemperature.Add(c.Id);
+            }
+            if (c.Type == "Trigger")
+            {
+                liveTrigger.Add(c.Id);
+            }
+            else if (c.Type == "Auto")
+            {
+                liveAuto.Add(c.Id);
+            }
+        }
+
+        _ramFloor.Retain(live, liveTemperature);
+
+        lock (_missingTicks)
+        {
+            foreach (var id in _missingTicks.Keys.Where(id => !live.Contains(id)).ToList())
+            {
+                _missingTicks.Remove(id);
+            }
         }
 
         lock (_lastRaw)
@@ -908,14 +1378,14 @@ public sealed class CurveEngine : BackgroundService
         }
         lock (_triggerStates)
         {
-            foreach (var id in _triggerStates.Keys.Where(id => !live.Contains(id)).ToList())
+            foreach (var id in _triggerStates.Keys.Where(id => !liveTrigger.Contains(id)).ToList())
             {
                 _triggerStates.Remove(id);
             }
         }
         lock (_autoStates)
         {
-            foreach (var id in _autoStates.Keys.Where(id => !live.Contains(id)).ToList())
+            foreach (var id in _autoStates.Keys.Where(id => !liveAuto.Contains(id)).ToList())
             {
                 _autoStates.Remove(id);
             }
@@ -1071,7 +1541,7 @@ public sealed class CurveEngine : BackgroundService
         var owned = new HashSet<string>(StringComparer.Ordinal);
         foreach (var curve in curves)
         {
-            foreach (var o in curve.Outputs)
+            foreach (var o in CoolingSnapshots.Outputs(curve))
             {
                 owned.Add(o.Id);
             }
@@ -1105,7 +1575,7 @@ public sealed class CurveEngine : BackgroundService
             {
                 // A manual channel the guard is overriding keeps its record, or the
                 // override would be rewritten every tick.
-                if (!owned.Contains(id) && !_guardOverriddenManual.Contains(id))
+                if (!owned.Contains(id) && !_guardOverriddenManual.Contains(id) && !_guardDrivenHardware.Contains(id))
                 {
                     (stale ??= new()).Add(id);
                 }

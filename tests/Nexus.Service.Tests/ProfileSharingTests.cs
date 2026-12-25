@@ -22,6 +22,36 @@ public class ProfileSharingTests
     }
 
     [Fact]
+    public void WriteCategory_Theme_never_touches_the_live_hosts_theme()
+    {
+        var live = new NexusSettings();
+        live.Theme.ResolvedThemeMode = "light";
+        var file = new NexusSettings();
+
+        ProfileSharing.WriteCategory(file, live, ProfileSharing.Theme);
+
+        Assert.Equal("light", live.Theme.ResolvedThemeMode);
+    }
+
+    [Fact]
+    public void Theme_apply_and_reset_keep_the_targets_host_theme()
+    {
+        var source = new NexusSettings();
+        source.Theme.ThemeMode = "dark";
+        source.Theme.ResolvedThemeMode = "dark";
+        var target = new NexusSettings();
+        target.Theme.ResolvedThemeMode = "light";
+
+        ProfileSharing.ApplyCategory(target, source, ProfileSharing.Theme);
+        Assert.Equal("dark", target.Theme.ThemeMode);
+        Assert.Equal("light", target.Theme.ResolvedThemeMode);
+
+        ProfileSharing.ResetCategory(target, ProfileSharing.Theme);
+        Assert.Equal("system", target.Theme.ThemeMode);
+        Assert.Equal("light", target.Theme.ResolvedThemeMode);
+    }
+
+    [Fact]
     public void ApplyCategory_Dashboard_CarriesAndResetsTheDashboardGaugeGradient()
     {
         var source = new NexusSettings();
@@ -67,6 +97,21 @@ public class ProfileSharingTests
 
         ProfileSharing.ResetCategory(target, ProfileSharing.Dashboard);
         Assert.Equal(new[] { "curated:keeb" }, target.Ui.HiddenSidebarDevices);
+    }
+
+    [Fact]
+    public void Dashboard_LeavesTheRecentLightingListsAlone()
+    {
+        var source = new NexusSettings();
+        var target = new NexusSettings();
+        target.Ui.RecentStaticColors = new List<string> { "#FF8800" };
+        target.Ui.RecentAnimations = new List<string> { "fire" };
+
+        ProfileSharing.ApplyCategory(target, source, ProfileSharing.Dashboard);
+        ProfileSharing.ResetCategory(target, ProfileSharing.Dashboard);
+
+        Assert.Equal(new[] { "#FF8800" }, target.Ui.RecentStaticColors);
+        Assert.Equal(new[] { "fire" }, target.Ui.RecentAnimations);
     }
 
     [Fact]
@@ -169,5 +214,155 @@ public class ProfileSharingTests
 
         Assert.Equal(new KeebSettings().RotaryLeft, target.Keeb.RotaryLeft);
         Assert.False(target.Keeb.GameMode.AltF4);
+    }
+
+    private static NexusSettings WithDashboardFields(string tag)
+    {
+        var s = new NexusSettings();
+        s.Cooling.FanChannelOrder = new List<string> { "order-" + tag };
+        s.Cooling.PreferredCpuTempSensorId = "cpu-" + tag;
+        s.Cooling.PreferredGpuTempSensorId = "gputemp-" + tag;
+        s.Cooling.PreferredGpuId = "gpu-" + tag;
+        return s;
+    }
+
+    private static void AssertDashboardFields(NexusSettings s, string tag)
+    {
+        Assert.Equal(new[] { "order-" + tag }, s.Cooling.FanChannelOrder);
+        Assert.Equal("cpu-" + tag, s.Cooling.PreferredCpuTempSensorId);
+        Assert.Equal("gputemp-" + tag, s.Cooling.PreferredGpuTempSensorId);
+        Assert.Equal("gpu-" + tag, s.Cooling.PreferredGpuId);
+    }
+
+    [Fact]
+    public void ApplyCategory_Cooling_KeepsTheTargetsFourDashboardFields()
+    {
+        var source = WithDashboardFields("source");
+        source.Cooling.GlobalSpeedModifier = 0.5;
+        var target = WithDashboardFields("target");
+
+        ProfileSharing.ApplyCategory(target, source, ProfileSharing.Cooling);
+
+        AssertDashboardFields(target, "target");
+        Assert.Equal(0.5, target.Cooling.GlobalSpeedModifier);
+        AssertDashboardFields(source, "source");
+    }
+
+    [Fact]
+    public void ApplyCategory_Cooling_DoesNotAliasTheSourceObject()
+    {
+        var source = WithDashboardFields("source");
+        var target = WithDashboardFields("target");
+
+        ProfileSharing.ApplyCategory(target, source, ProfileSharing.Cooling);
+        target.Cooling.PreferredGpuId = "changed";
+
+        Assert.NotSame(source.Cooling, target.Cooling);
+        Assert.Equal("gpu-source", source.Cooling.PreferredGpuId);
+    }
+
+    [Fact]
+    public void ResetCategory_Cooling_KeepsTheTargetsFourDashboardFields()
+    {
+        var target = WithDashboardFields("target");
+        target.Cooling.GlobalSpeedModifier = 0.5;
+
+        ProfileSharing.ResetCategory(target, ProfileSharing.Cooling);
+
+        AssertDashboardFields(target, "target");
+        Assert.Equal(new CoolingSettings().GlobalSpeedModifier, target.Cooling.GlobalSpeedModifier);
+    }
+
+    [Fact]
+    public void Cooling_shared_and_Dashboard_per_profile_keeps_each_files_fields_through_a_propagation()
+    {
+        var live = WithDashboardFields("live");
+        live.Cooling.GlobalSpeedModifier = 0.7;
+        var file = WithDashboardFields("file");
+
+        ProfileSharing.ApplyCategory(file, live, ProfileSharing.Cooling);
+
+        AssertDashboardFields(file, "file");
+        Assert.Equal(0.7, file.Cooling.GlobalSpeedModifier);
+    }
+
+    [Fact]
+    public void Cooling_per_profile_and_Dashboard_shared_carries_the_fields_with_Dashboard()
+    {
+        var source = WithDashboardFields("source");
+        var target = WithDashboardFields("target");
+
+        ProfileSharing.ApplyCategory(target, source, ProfileSharing.Dashboard);
+        AssertDashboardFields(target, "source");
+
+        ProfileSharing.ResetCategory(target, ProfileSharing.Dashboard);
+        Assert.Null(target.Cooling.FanChannelOrder);
+        Assert.Null(target.Cooling.PreferredGpuId);
+    }
+
+    [Fact]
+    public void Cooling_then_Dashboard_order_leaves_the_sources_dashboard_fields()
+    {
+        var source = WithDashboardFields("source");
+        var target = WithDashboardFields("target");
+
+        ProfileSharing.ApplyCategory(target, source, ProfileSharing.Cooling);
+        ProfileSharing.ApplyCategory(target, source, ProfileSharing.Dashboard);
+
+        AssertDashboardFields(target, "source");
+    }
+
+    private static NexusSettings WithMachineMonitoring(bool flag, int seconds)
+    {
+        var s = new NexusSettings();
+        s.Monitoring.ShowWindowsTrayIcon = flag;
+        s.Monitoring.ShowMacStatusBarIcon = flag;
+        s.Monitoring.SmartPollDefaultSeconds = seconds;
+        s.Monitoring.SmartPollPerDrive = flag;
+        s.Monitoring.SmartPollSeconds = new Dictionary<string, int> { ["/nvme/0"] = seconds };
+        s.Monitoring.LiveDriveActivity = flag;
+        return s;
+    }
+
+    [Fact]
+    public void Dashboard_apply_keeps_the_targets_machine_level_monitoring_and_copies_view_state()
+    {
+        var source = WithMachineMonitoring(false, 99);
+        source.Monitoring.DetailedCollapsed = new List<string> { "cpu" };
+        source.Monitoring.EventsEnabled = false;
+        source.Monitoring.FpsOverlayEnabled = false;
+        source.Monitoring.EventKindsHidden = new List<string> { "temp" };
+        var target = WithMachineMonitoring(true, 7);
+
+        ProfileSharing.ApplyCategory(target, source, ProfileSharing.Dashboard);
+
+        Assert.True(target.Monitoring.ShowWindowsTrayIcon);
+        Assert.True(target.Monitoring.ShowMacStatusBarIcon);
+        Assert.Equal(7, target.Monitoring.SmartPollDefaultSeconds);
+        Assert.True(target.Monitoring.SmartPollPerDrive);
+        Assert.Equal(7, target.Monitoring.SmartPollSeconds["/nvme/0"]);
+        Assert.True(target.Monitoring.LiveDriveActivity);
+        Assert.Equal(new[] { "cpu" }, target.Monitoring.DetailedCollapsed);
+        Assert.False(target.Monitoring.EventsEnabled);
+        Assert.False(target.Monitoring.FpsOverlayEnabled);
+        Assert.Equal(new[] { "temp" }, target.Monitoring.EventKindsHidden);
+        Assert.False(source.Monitoring.ShowWindowsTrayIcon);
+        Assert.NotSame(source.Monitoring, target.Monitoring);
+    }
+
+    [Fact]
+    public void Dashboard_reset_keeps_the_targets_machine_level_monitoring_and_resets_view_state()
+    {
+        var target = WithMachineMonitoring(false, 99);
+        target.Monitoring.DetailedCollapsed = new List<string> { "cpu" };
+        target.Monitoring.EventsEnabled = false;
+
+        ProfileSharing.ResetCategory(target, ProfileSharing.Dashboard);
+
+        Assert.False(target.Monitoring.ShowWindowsTrayIcon);
+        Assert.Equal(99, target.Monitoring.SmartPollDefaultSeconds);
+        Assert.False(target.Monitoring.LiveDriveActivity);
+        Assert.Empty(target.Monitoring.DetailedCollapsed);
+        Assert.True(target.Monitoring.EventsEnabled);
     }
 }

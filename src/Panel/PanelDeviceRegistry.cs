@@ -4,6 +4,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Persistence;
+using Nexus.Service.Peripherals.Nzxt;
 using Nexus.Service.Platform;
 
 namespace Nexus.Service.Panel;
@@ -23,12 +24,15 @@ public sealed class PanelDeviceRegistry
 {
     private readonly IConfigStore _store;
 
-    /// <summary>Only the Windows overlay can host a see-through kiosk; the macOS and Linux kiosks are opaque.</summary>
-    internal bool SeeThroughHost { get; init; } = OperatingSystem.IsWindows();
+    /// <summary>The Windows overlay and the macOS helper can host a see-through kiosk; the Linux kiosk is opaque.</summary>
+    internal bool SeeThroughHost { get; init; } = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
 
-    public PanelDeviceRegistry(IConfigStore store)
+    private readonly Streams.IFirmwareRotationSource? _firmwareRotation;
+
+    public PanelDeviceRegistry(IConfigStore store, Streams.IFirmwareRotationSource? firmwareRotation = null)
     {
         _store = store;
+        _firmwareRotation = firmwareRotation;
     }
 
     /// <summary>
@@ -45,6 +49,37 @@ public sealed class PanelDeviceRegistry
 
     /// <summary>Raised (record ids) after a record's display fingerprint was first recorded or changed, so profile files can pick up its match key.</summary>
     public event Action<IReadOnlyList<string>>? FingerprintsChanged;
+
+    /// <summary>The family a record reuses under: a Kraken record stored without one is still the Kraken's.</summary>
+    internal static string? ReuseFamily(PanelDeviceCapabilities? caps) =>
+        caps?.Family ?? (string.Equals(caps?.Surface, PanelSurfaces.LegacyKraken, StringComparison.Ordinal) ? KrakenHub.DeviceId : null);
+
+    /// <summary>
+    /// The Kraken shares the lcd-round reuse pool with other round coolers but never swaps records with
+    /// them. Every other pairing of families reuses as it always has.
+    /// </summary>
+    internal static bool CanShareRecord(PanelDeviceCapabilities? record, string? family)
+    {
+        var recordFamily = ReuseFamily(record);
+        var krakenId = KrakenHub.DeviceId;
+        return (recordFamily != krakenId && family != krakenId)
+            || string.Equals(recordFamily, family, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Single-instance pool match: same canonical surface, or any single-instance Kraken-family pair (0x300E moved
+    /// from legacy round to square, and a round Kraken report may also reuse a square Kraken record).
+    /// </summary>
+    internal static bool SameSurfacePool(PanelDeviceCapabilities? record, PanelDeviceCapabilities? incoming)
+    {
+        if (string.Equals(PanelSurfaces.Canonical(record?.Surface), PanelSurfaces.Canonical(incoming?.Surface), StringComparison.Ordinal))
+        {
+            return true;
+        }
+        return string.Equals(incoming?.Family, KrakenHub.DeviceId, StringComparison.Ordinal)
+            && string.Equals(ReuseFamily(record), KrakenHub.DeviceId, StringComparison.Ordinal)
+            && PanelSurfaces.IsSingleInstance(record?.Surface);
+    }
 
     /// <param name="canReuse">Narrows which record a single-instance surface may reuse; null allows any.</param>
     public PanelDeviceRecord Allocate(string? displayName, PanelDeviceCapabilities? capabilities, Func<PanelDeviceRecord, bool>? canReuse = null)
@@ -66,19 +101,20 @@ public sealed class PanelDeviceRegistry
             {
                 var existing = s.PanelDevices.Values
                     .Where(d => string.IsNullOrEmpty(d.DisplayId)
-                        && string.Equals(d.Capabilities?.Surface, surface, StringComparison.Ordinal)
+                        && SameSurfacePool(d.Capabilities, capabilities)
+                        && CanShareRecord(d.Capabilities, capabilities?.Family)
                         && (canReuse is null || canReuse(d)))
                     .OrderByDescending(d => d.LastSeenAt)
                     .FirstOrDefault();
                 if (existing is not null)
                 {
                     existing.LastSeenAt = now;
-                    // A Y70 kiosk not yet on its panel sends the surface alone. Streamed
-                    // panels encode "unsupported" as null, so a merge would keep a swapped-out
-                    // model's flags: they replace.
+                    // A Y70 kiosk not yet on its panel, or a Q60 page re-allocating after its record vanished, sends
+                    // the surface alone. Streamed panels encode "unsupported" as null, so a merge would keep a
+                    // swapped-out model's flags: they replace.
                     existing.Capabilities = capabilities is null
                         ? existing.Capabilities
-                        : surface == PanelSurfaces.Y70
+                        : surface is PanelSurfaces.Y70 or PanelSurfaces.Q60
                             ? MergeCapabilities(existing.Capabilities, capabilities)
                             : capabilities;
                     result = Clone(existing);
@@ -93,6 +129,7 @@ public sealed class PanelDeviceRegistry
                 FirstSeenAt = now,
                 LastSeenAt = now,
                 Capabilities = capabilities,
+                LayoutSlots = capabilities?.SupportsPortrait == true ? true : null,
             };
             s.PanelDevices[record.Id] = record;
             result = Clone(record);
@@ -113,19 +150,11 @@ public sealed class PanelDeviceRegistry
     /// monitor and orphan a record on demote. Returns
     /// <c>Created == false</c> with the existing record when already bound.
     /// </summary>
-    public (PanelDeviceRecord Record, bool Activated) AllocateForDisplay(string displayId, string? displayName, PanelDeviceCapabilities? capabilities, Nexus.Service.Models.Displays.DisplayFingerprint? fingerprint = null)
+    public (PanelDeviceRecord Record, bool Activated) AllocateForDisplay(string displayId, string? displayName, PanelDeviceCapabilities? capabilities, Nexus.Service.Models.Displays.DisplayFingerprint? fingerprint = null, bool primary = false)
     {
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var record = new PanelDeviceRecord
-        {
-            Id = NewId(),
-            DisplayName = NormalizeName(displayName) ?? DefaultName(now),
-            FirstSeenAt = now,
-            LastSeenAt = now,
-            Capabilities = capabilities,
-            DisplayId = displayId,
-            DisplayFingerprint = fingerprint,
-        };
+        var record = NewDisplayRecord(displayId, displayName, capabilities, fingerprint);
+        if (primary) ApplyPrimaryDefaults(record);
+        var now = record.FirstSeenAt;
 
         PanelDeviceRecord? result = null;
         var activated = false;
@@ -134,13 +163,15 @@ public sealed class PanelDeviceRegistry
             foreach (var candidate in s.PanelDevices.Values)
             {
                 if (!string.Equals(candidate.DisplayId, displayId, StringComparison.Ordinal)) continue;
-                if (candidate.Enabled == false)
+                if (!PanelHosting.IsOn(candidate))
                 {
                     // Turning the panel back on: same record, so layout,
-                    // theme, name, and reserve persist through off/on
-                    // cycles. Viewport hints refresh from the current OS
+                    // theme, name, and options persist through off/on
+                    // cycles (a primary display fills only unset options with
+                    // its defaults). Viewport hints refresh from the current OS
                     // facts (resolution/scale/touch may have changed).
-                    candidate.Enabled = true;
+                    if (primary) ApplyPrimaryDefaults(candidate);
+                    else PanelHosting.Set(candidate, true);
                     candidate.Capabilities = capabilities ?? candidate.Capabilities;
                     candidate.LastSeenAt = now;
                     candidate.DisplayFingerprint ??= fingerprint;
@@ -160,6 +191,48 @@ public sealed class PanelDeviceRegistry
         if (activated) DisplayRecordReady?.Invoke(result!);
         return (result!, activated);
     }
+
+    // The primary display is the one the user works on: a panel there behaves like the desktop
+    // (see-through, click-through, under windows, no guards) rather than a dedicated screen. A saved option
+    // wins over the default. Hosting goes through Hosted so a build without it never sees a fullscreen kiosk
+    // on the primary display.
+    private void ApplyPrimaryDefaults(PanelDeviceRecord record)
+    {
+        if (SeeThroughHost)
+        {
+            record.Backdrop ??= "desktop";
+            record.ClickThrough ??= true;
+        }
+        record.AlwaysOnTop ??= false;
+        record.ReserveMonitor ??= false;
+        record.KeepCursorOff ??= false;
+        record.Hosted = true;
+        record.Enabled = false;
+    }
+
+    private static bool ValidViewport(KioskViewportDto v) =>
+        v.CssWidth is >= 1 and <= 32768 && v.CssHeight is >= 1 and <= 32768 && double.IsFinite(v.Dpr) && v.Dpr is >= 0.25 and <= 8;
+
+    public const int MinGridSlots = 2;
+    public const int MaxGridSlots = 64;
+
+    internal static PanelDeviceRecord NewDisplayRecord(string displayId, string? displayName, PanelDeviceCapabilities? capabilities, Nexus.Service.Models.Displays.DisplayFingerprint? fingerprint)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        return new PanelDeviceRecord
+        {
+            Id = NewId(),
+            DisplayName = NormalizeName(displayName) ?? DefaultName(now),
+            FirstSeenAt = now,
+            LastSeenAt = now,
+            Capabilities = capabilities,
+            DisplayId = displayId,
+            DisplayFingerprint = fingerprint,
+        };
+    }
+
+    /// <summary>Widget card opacity a migrated desktop overlay gets when it never set one.</summary>
+    public const double FullWidgetOpacity = 1.0;
 
     /// <summary>Minimum gap between two identical weak plans before the second applies.</summary>
     internal const long WeakRelinkConfirmMs = 5000;
@@ -244,6 +317,8 @@ public sealed class PanelDeviceRegistry
                 if (!s.PanelDevices.TryGetValue(move.RecordId, out var record)) continue;
                 record.DisplayId = move.NewDisplayId;
                 record.DisplayFingerprint = move.Fingerprint;
+                // The reported viewport belongs to the old display's kiosk.
+                record.KioskViewport = null;
                 fingerprinted.Add(move.RecordId);
                 applied.Add((move.RecordId, move.OldDisplayId, move.NewDisplayId));
                 ServiceLog.Info($"[panel-relink] record {move.RecordId} display '{move.OldDisplayId}' -> '{move.NewDisplayId}' "
@@ -270,8 +345,8 @@ public sealed class PanelDeviceRegistry
             foreach (var record in s.PanelDevices.Values)
             {
                 if (!string.Equals(record.DisplayId, displayId, StringComparison.Ordinal)) continue;
-                if (record.Enabled == false) return;
-                record.Enabled = false;
+                if (!PanelHosting.IsOn(record)) return;
+                PanelHosting.Set(record, false);
                 snapshot = Clone(record);
                 return;
             }
@@ -282,6 +357,9 @@ public sealed class PanelDeviceRegistry
         return snapshot;
     }
 
+    /// <summary>Raised after a display's orientation was persisted, with its display id.</summary>
+    internal event Action<string>? DisplayOrientationUpdated;
+
     /// <summary>
     /// Persist the last orientation applied through Nexus on the display's
     /// record (settings permanence, same model as the Y70's persisted
@@ -291,6 +369,12 @@ public sealed class PanelDeviceRegistry
     public void UpdateDisplayOrientation(string displayId, string orientation)
     {
         if (string.IsNullOrWhiteSpace(displayId)) return;
+        try { PersistDisplayOrientation(displayId, orientation); }
+        finally { DisplayOrientationUpdated?.Invoke(displayId); }
+    }
+
+    private void PersistDisplayOrientation(string displayId, string orientation)
+    {
         _store.Update(s =>
         {
             foreach (var record in s.PanelDevices.Values)
@@ -376,8 +460,7 @@ public sealed class PanelDeviceRegistry
             && string.Equals(a.Family, b.Family, StringComparison.Ordinal)
             && a.SupportsBrightness == b.SupportsBrightness
             && a.SupportsSecondaryMonitor == b.SupportsSecondaryMonitor
-            && a.SupportsPortrait == b.SupportsPortrait
-            && a.SupportsRenderScale == b.SupportsRenderScale;
+            && a.SupportsPortrait == b.SupportsPortrait;
     }
 
     public PanelDeviceRecord? FindByDisplayId(string displayId)
@@ -387,6 +470,17 @@ public sealed class PanelDeviceRegistry
         foreach (var record in _store.Load().PanelDevices.Values)
         {
             if (string.Equals(record.DisplayId, displayId, StringComparison.Ordinal))
+                return Clone(record);
+        }
+        return null;
+    }
+
+    /// <summary>The hosted panel on the primary display (per <paramref name="isPrimary"/>), or null when there is none.</summary>
+    public PanelDeviceRecord? FindPrimaryPanel(Func<string, bool> isPrimary)
+    {
+        foreach (var record in _store.Load().PanelDevices.Values)
+        {
+            if (!string.IsNullOrEmpty(record.DisplayId) && PanelHosting.IsOn(record) && isPrimary(record.DisplayId))
                 return Clone(record);
         }
         return null;
@@ -412,13 +506,31 @@ public sealed class PanelDeviceRegistry
 
     /// <summary>Active displayId -> panelDeviceId bindings (kiosk reconcile
     /// input). Disabled panels keep their record but host no kiosk.</summary>
-    public IReadOnlyList<(string DisplayId, string PanelDeviceId, bool ReserveMonitor, string Backdrop, bool KeepCursorOff)> ListAssignments()
+    /// <remarks>
+    /// <paramref name="isPrimary"/> names the OS primary display. There the keep-off guards read false whatever the
+    /// record stores: a panel on the display the user works on never evicts windows or fences the mouse.
+    /// ClickThrough only reads true with a "desktop" backdrop, where a generic display (no curated family) always passes
+    /// empty-space clicks. A generic display is on top only with that backdrop; the stored choices are kept.
+    /// </remarks>
+    public IReadOnlyList<(string DisplayId, string PanelDeviceId, bool ReserveMonitor, string Backdrop, bool KeepCursorOff, bool AlwaysOnTop, bool ClickThrough, bool IsPrimary)> ListAssignments(Func<string, bool>? isPrimary = null)
     {
-        var assignments = new List<(string, string, bool, string, bool)>();
+        var assignments = new List<(string, string, bool, string, bool, bool, bool, bool)>();
         foreach (var record in _store.Load().PanelDevices.Values)
         {
-            if (!string.IsNullOrEmpty(record.DisplayId) && record.Enabled != false)
-                assignments.Add((record.DisplayId, record.Id, record.ReserveMonitor ?? true, record.Backdrop ?? "", record.KeepCursorOff ?? false));
+            if (string.IsNullOrEmpty(record.DisplayId) || !PanelHosting.IsOn(record)) continue;
+            var primary = isPrimary?.Invoke(record.DisplayId) ?? false;
+            var backdrop = record.Backdrop ?? "";
+            var seeThrough = backdrop == "desktop";
+            var generic = string.IsNullOrEmpty(record.Capabilities?.Family);
+            assignments.Add((
+                record.DisplayId,
+                record.Id,
+                !primary && (record.ReserveMonitor ?? true),
+                backdrop,
+                !primary && (record.KeepCursorOff ?? false),
+                (record.AlwaysOnTop ?? true) && (seeThrough || !generic),
+                seeThrough && (generic || (record.ClickThrough ?? false)),
+                primary));
         }
         return assignments;
     }
@@ -470,14 +582,10 @@ public sealed class PanelDeviceRegistry
 
             var layout = newest.Layout
                 ?? PanelLayoutDefaults.WithStableIds(PanelLayoutDefaults.ForSurface(PanelSurfaces.Y70), newest.Id);
-            foreach (var page in layout.Pages)
+            if (layout.AllWidgets().Any(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal)))
             {
-                foreach (var widget in page.Widgets)
-                {
-                    if (!string.Equals(widget.Type, widgetType, StringComparison.Ordinal)) continue;
-                    result = Y70WidgetPlacement.AlreadyPresent;
-                    return;
-                }
+                result = Y70WidgetPlacement.AlreadyPresent;
+                return;
             }
 
             if (layout.Pages.Count == 0)
@@ -493,7 +601,7 @@ public sealed class PanelDeviceRegistry
                 Type = widgetType,
                 Size = size,
             };
-            if (!Y70LayoutPlacement.Append(layout.Pages, placing, size))
+            if (!Y70LayoutPlacement.Append(layout.Pages, placing, size, layout.Docked))
             {
                 result = Y70WidgetPlacement.NoRoom;
                 return;
@@ -524,17 +632,27 @@ public sealed class PanelDeviceRegistry
             changed.Clear();
             foreach (var record in s.PanelDevices.Values)
             {
-                if (record.Layout is null) continue;
                 var removed = 0;
-                foreach (var page in record.Layout.Pages)
-                    removed += page.Widgets.RemoveAll(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal));
-                if (removed == 0) continue;
-                var mark = record.Layout.ImmersiveOnLoadWidgetId;
-                if (!string.IsNullOrEmpty(mark)
-                    && !record.Layout.Pages.Any(p => p.Widgets.Any(w => string.Equals(w.Id, mark, StringComparison.Ordinal))))
+                foreach (var layout in PanelLayoutSlots.All(record))
                 {
-                    record.Layout.ImmersiveOnLoadWidgetId = null;
+                    var removedHere = 0;
+                    foreach (var page in layout.Pages)
+                        removedHere += page.Widgets.RemoveAll(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal));
+                    if (string.Equals(layout.Docked?.Type, widgetType, StringComparison.Ordinal))
+                    {
+                        layout.Docked = null;
+                        removedHere++;
+                    }
+                    if (removedHere == 0) continue;
+                    removed += removedHere;
+                    var mark = layout.ImmersiveOnLoadWidgetId;
+                    if (!string.IsNullOrEmpty(mark)
+                        && !layout.AllWidgets().Any(w => string.Equals(w.Id, mark, StringComparison.Ordinal)))
+                    {
+                        layout.ImmersiveOnLoadWidgetId = null;
+                    }
                 }
+                if (removed == 0) continue;
                 changed.Add(record.Id);
             }
         });
@@ -542,10 +660,58 @@ public sealed class PanelDeviceRegistry
     }
 
     private static bool HasWidgetType(PanelDeviceRecord record, string widgetType)
-        => record.Layout is not null
-           && record.Layout.Pages.Any(p => p.Widgets.Any(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal)));
+        => PanelLayoutSlots.All(record).Any(layout =>
+            layout.AllWidgets().Any(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal)));
 
-    private static PanelDeviceRecord? FindNewestY70(NexusSettings settings)
+    /// <summary>The web client's active page id for its trailing blank page, which is never stored.</summary>
+    private const string BlankPageId = "blank-page";
+
+    /// <summary>
+    /// Switches the active page of <paramref name="id"/> by stable page id (<c>goto</c>) or step (<c>next</c> / <c>prev</c>).
+    /// A <c>goto</c> naming a deleted or unknown page id is a no-op. Returns true when <see cref="PanelLayoutDto.ActivePageId"/> changed.
+    /// </summary>
+    public bool SetActivePage(string id, string? op, string? pageId)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        var changed = false;
+        _store.Update(s =>
+        {
+            if (!s.PanelDevices.TryGetValue(id, out var record)) return;
+            var layout = PanelLayoutSlots.Active(record);
+            if (layout is null || layout.Pages.Count == 0) return;
+
+            string? targetId = null;
+            switch (op)
+            {
+                case "goto":
+                    if (!string.IsNullOrEmpty(pageId)
+                        && layout.Pages.Exists(p => string.Equals(p.Id, pageId, StringComparison.Ordinal)))
+                    {
+                        targetId = pageId;
+                    }
+                    break;
+                case "next":
+                case "prev":
+                {
+                    // The blank page sits after the last stored one.
+                    var currentIndex = string.Equals(layout.ActivePageId, BlankPageId, StringComparison.Ordinal)
+                        ? layout.Pages.Count
+                        : Math.Max(0, layout.Pages.FindIndex(p => string.Equals(p.Id, layout.ActivePageId, StringComparison.Ordinal)));
+                    var delta = op == "next" ? 1 : -1;
+                    var nextIndex = Math.Clamp(currentIndex + delta, 0, layout.Pages.Count - 1);
+                    targetId = layout.Pages[nextIndex].Id;
+                    break;
+                }
+            }
+
+            if (targetId is null || string.Equals(layout.ActivePageId, targetId, StringComparison.Ordinal)) return;
+            layout.ActivePageId = targetId;
+            changed = true;
+        });
+        return changed;
+    }
+
+    internal static PanelDeviceRecord? FindNewestY70(NexusSettings settings)
     {
         PanelDeviceRecord? newest = null;
         foreach (var record in settings.PanelDevices.Values)
@@ -567,6 +733,14 @@ public sealed class PanelDeviceRegistry
             .ToList();
     }
 
+    /// <summary>Both stored layouts of a record as they are now, for a caller that compares across a patch that may turn it.</summary>
+    public (PanelLayoutDto? Landscape, PanelLayoutDto? Portrait)? StoredLayouts(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id) || !_store.Load().PanelDevices.TryGetValue(id, out var record))
+            return null;
+        return (PanelPresets.CloneLayout(record.Layout), PanelPresets.CloneLayout(record.PortraitLayout));
+    }
+
     public PanelDeviceRecord? Get(string id)
     {
         if (string.IsNullOrWhiteSpace(id))
@@ -577,7 +751,25 @@ public sealed class PanelDeviceRegistry
         return Clone(record);
     }
 
+    /// <summary>
+    /// The software orientation a frame transport applies: the stored rotation and mirror. A firmware-rotated screen's
+    /// rotation lives on the screen, so it reads 0 here and the frame path never takes the screen lookup.
+    /// </summary>
+    public bool TryGetOrientation(string id, out int rotation, out bool mirror)
+    {
+        rotation = 0;
+        mirror = false;
+        if (string.IsNullOrWhiteSpace(id) || !_store.Load().PanelDevices.TryGetValue(id, out var record))
+            return false;
+        rotation = PanelRotation.IsFirmwareRotatedFamily(record.Capabilities?.Family) ? 0 : PanelRotation.Effective(record);
+        mirror = record.Mirror ?? false;
+        return true;
+    }
+
     private const long TouchIntervalMs = 30_000;
+
+    /// <summary>Highest frame cap a patch stores.</summary>
+    public const int MaxFpsCap = 240;
 
     // A single-instance surface is the record's identity, not a viewport sample:
     // a Y70 kiosk that first maps on the desktop monitor would rename itself
@@ -599,7 +791,7 @@ public sealed class PanelDeviceRegistry
             SupportsBrightness = patch.SupportsBrightness ?? existing?.SupportsBrightness,
             SupportsSecondaryMonitor = patch.SupportsSecondaryMonitor ?? existing?.SupportsSecondaryMonitor,
             SupportsPortrait = patch.SupportsPortrait ?? existing?.SupportsPortrait,
-            SupportsRenderScale = patch.SupportsRenderScale ?? existing?.SupportsRenderScale,
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(existing?.ExtensionData),
         };
     }
 
@@ -653,8 +845,18 @@ public sealed class PanelDeviceRegistry
                 if (!string.IsNullOrEmpty(name))
                     record.DisplayName = name;
             }
+            // Resolved before the layout writes: a patch that turns the glass and saves a layout means the
+            // layout for the new rotation.
+            // A firmware-rotated screen keeps its rotation on the screen's own settings (FanLcdPanelRotation), not on the record.
+            if (!PanelRotation.IsFirmwareRotatedFamily(record.Capabilities?.Family)
+                && PanelRotation.TryResolve(record, patch, out var rotation) && rotation is { } turn)
+            {
+                record.Rotation = turn == 0 ? null : turn;
+                record.Flip180 = null;
+                record.Portrait = null;
+            }
             if (patch.Layout is not null)
-                record.Layout = patch.Layout;
+                PanelLayoutSlots.SetActiveLayout(record, patch.Layout);
             if (patch.ThemeMode is not null)
                 record.ThemeMode = NullIfEmpty(patch.ThemeMode);
             if (patch.AccentColor is not null)
@@ -666,7 +868,7 @@ public sealed class PanelDeviceRegistry
             if (patch.BackgroundMode is not null)
                 record.BackgroundMode = NullIfEmpty(patch.BackgroundMode);
             if (patch.BackgroundEffect is not null)
-                record.BackgroundEffect = NullIfEmpty(patch.BackgroundEffect);
+                record.BackgroundEffect = NullIfEmpty(Nexus.Service.Lighting.SimplePatternMigration.Normalize(patch.BackgroundEffect));
             if (patch.BackgroundTemplate.HasValue)
                 record.BackgroundTemplate = patch.BackgroundTemplate.Value;
             if (patch.BackgroundTemplates is not null)
@@ -709,12 +911,18 @@ public sealed class PanelDeviceRegistry
                 record.WidgetLabels = patch.WidgetLabels.Value;
             if (patch.WidgetPadding.HasValue)
                 record.WidgetPadding = patch.WidgetPadding.Value;
+            if (patch.FitToSpace.HasValue)
+                record.FitToSpace = patch.FitToSpace.Value;
             if (patch.TextColorMode is not null)
                 record.TextColorMode = patch.TextColorMode;
             if (patch.TextColor is not null)
                 record.TextColor = patch.TextColor;
-            if (patch.Font is not null)
-                record.Font = NullIfEmpty(patch.Font);
+            if (patch.Font is not null && PanelFontValue.TryNormalize(patch.Font, out var font))
+                record.Font = font;
+            if (patch.Skin is not null && PanelSkinValue.TryNormalize(patch.Skin, out var skin))
+                record.Skin = skin;
+            if (patch.SkinOverrides is not null && PanelSkinOverrides.TryNormalize(patch.SkinOverrides, out var skinOverrides))
+                record.SkinOverrides = skinOverrides;
             if (patch.ThemeSyncWithDesktop.HasValue)
                 record.ThemeSyncWithDesktop = patch.ThemeSyncWithDesktop.Value;
             if (patch.AccentSyncWithDesktop.HasValue)
@@ -729,10 +937,25 @@ public sealed class PanelDeviceRegistry
                 record.AutoOrient = patch.AutoOrient.Value;
             if (patch.KeepCursorOff.HasValue && !string.IsNullOrEmpty(record.DisplayId))
                 record.KeepCursorOff = patch.KeepCursorOff.Value;
+            if (patch.AlwaysOnTop.HasValue && !string.IsNullOrEmpty(record.DisplayId))
+                record.AlwaysOnTop = patch.AlwaysOnTop.Value;
+            if (patch.ClickThrough.HasValue && !string.IsNullOrEmpty(record.DisplayId))
+                record.ClickThrough = patch.ClickThrough.Value;
+            if (patch.WidgetsLocked.HasValue && !string.IsNullOrEmpty(record.DisplayId))
+                record.WidgetsLocked = patch.WidgetsLocked.Value;
+            if (patch.RestrictedMode.HasValue)
+                record.RestrictedMode = patch.RestrictedMode.Value ? true : null;
+            // Zero or less clears the override (a null in a patch means "leave it"); other invalid counts are ignored.
+            if (patch.GridSlots is <= 0)
+                PanelLayoutSlots.SetActiveGridSlots(record, null);
+            else if (patch.GridSlots is { } slots && slots is >= MinGridSlots and <= MaxGridSlots && slots % 2 == 0)
+                PanelLayoutSlots.SetActiveGridSlots(record, slots);
+            if (patch.ClearDesktopImport == true)
+                record.DesktopImport = null;
             // Orientation is a property of how the glass is physically mounted, so it
             // applies to any record; the transport ignores it on surfaces it cannot turn.
-            if (patch.Flip180.HasValue)
-                record.Flip180 = patch.Flip180.Value;
+            // The route has already answered 400 for an unsupported request, so one that reaches here
+            // from another caller is dropped like any other invalid value. Applied above, ahead of the layout.
             if (patch.Mirror.HasValue)
                 record.Mirror = patch.Mirror.Value;
             // Same reasoning: a backlight belongs to the glass, and transports that
@@ -743,17 +966,24 @@ public sealed class PanelDeviceRegistry
                 record.SleepWhenLocked = patch.SleepWhenLocked.Value;
             if (patch.SecondaryMonitor.HasValue)
                 record.SecondaryMonitor = patch.SecondaryMonitor.Value;
-            if (patch.Portrait.HasValue)
-                record.Portrait = patch.Portrait.Value;
-            if (patch.HighResolution.HasValue)
-                record.HighResolution = patch.HighResolution.Value;
-            if (patch.WidgetSize is PanelWidgetSizes.Large or PanelWidgetSizes.Small)
-                record.WidgetSize = patch.WidgetSize;
+            if (patch.FpsCap is { } fpsCap)
+                record.FpsCap = fpsCap <= 0 ? null : Math.Min(fpsCap, MaxFpsCap);
+            if (patch.WidgetSize is PanelWidgetSizes.Large or PanelWidgetSizes.MidLarge or PanelWidgetSizes.Small or PanelWidgetSizes.Medium or PanelWidgetSizes.XSmall or PanelWidgetSizes.Compact)
+                PanelLayoutSlots.SetActiveWidgetSize(record, patch.WidgetSize);
+            if (patch.KioskViewport is { } viewport && !string.IsNullOrEmpty(record.DisplayId) && ValidViewport(viewport))
+                record.KioskViewport = new KioskViewportDto { CssWidth = viewport.CssWidth, CssHeight = viewport.CssHeight, Dpr = viewport.Dpr };
             // Capabilities on display-bound records are owned by the topology
             // sync (rebuilt from OS facts); a client value would ping-pong
             // with the next sync pass.
             if (patch.Capabilities is not null && string.IsNullOrEmpty(record.DisplayId))
+            {
                 record.Capabilities = MergeCapabilities(record.Capabilities, patch.Capabilities);
+                // A record seen with a portrait mode after the schema 32 migration ran stores its layouts per orientation from the start.
+                if (record.Capabilities.SupportsPortrait == true)
+                {
+                    record.LayoutSlots ??= true;
+                }
+            }
 
             record.LastSeenAt = now;
             snapshot = Clone(record);
@@ -779,7 +1009,7 @@ public sealed class PanelDeviceRegistry
     /// theme, background, and widget fields all clear, so defaults reseed on
     /// the next read; a streamed strip stores its strip seed instead. Identity and hardware-scoped state survive - id, name,
     /// display binding, capabilities, enabled state, monitor behavior
-    /// (ReserveMonitor/AutoOrient/KeepCursorOff - see <see cref="ResetHardwareSettings"/>),
+    /// (ReserveMonitor/AutoOrient/KeepCursorOff/AlwaysOnTop - see <see cref="ResetHardwareSettings"/>),
     /// and the persisted orientation / Xeneon DDC record. Uploaded media is
     /// the caller's to delete (PanelBgLibrary); the cleared BackgroundMediaId
     /// is what unreferences it here. Returns null when the id is unknown.
@@ -796,6 +1026,7 @@ public sealed class PanelDeviceRegistry
             if (!s.PanelDevices.TryGetValue(id, out var record))
                 return;
             record.Layout = PanelLayoutDefaults.StripSeedFor(record);
+            PanelLayoutSlots.ClearPortraitSlot(record);
             record.ThemeMode = null;
             record.AccentColor = null;
             record.BackgroundColor = null;
@@ -822,16 +1053,21 @@ public sealed class PanelDeviceRegistry
             record.WidgetOpacity = null;
             record.WidgetLabels = null;
             record.WidgetPadding = null;
+            record.FitToSpace = null;
             record.TextColorMode = null;
             record.TextColor = null;
             record.Font = null;
+            record.Skin = null;
+            record.SkinOverrides = null;
             record.ThemeSyncWithDesktop = null;
             record.AccentSyncWithDesktop = null;
             record.WidgetSize = null;
+            record.GridSlots = null;
             // Presets are personalization too, and they reference the media
             // the caller deletes.
             record.Presets = null;
             record.ActivePresetId = null;
+            record.WidgetsLocked = null;
             record.LastSeenAt = now;
             snapshot = Clone(record);
         });
@@ -844,7 +1080,8 @@ public sealed class PanelDeviceRegistry
     /// <summary>
     /// Hardware-scoped counterpart of <see cref="ResetToDefaults"/>: clears
     /// the record's monitor-behavior fields (ReserveMonitor / AutoOrient,
-    /// null = default on; KeepCursorOff, null = default off) and the recorded
+    /// null = default on; KeepCursorOff, null = default off; AlwaysOnTop,
+    /// null = default on) and the recorded
     /// Xeneon DDC values. The route owns
     /// applying family defaults to the actual hardware; this only resets what
     /// the record stores. Returns null when the id is unknown.
@@ -863,6 +1100,9 @@ public sealed class PanelDeviceRegistry
             record.ReserveMonitor = null;
             record.AutoOrient = null;
             record.KeepCursorOff = null;
+            record.AlwaysOnTop = null;
+            record.ClickThrough = null;
+            record.Rotation = null;
             record.Flip180 = null;
             record.Mirror = null;
             record.LcdBrightness = null;
@@ -870,7 +1110,7 @@ public sealed class PanelDeviceRegistry
             record.LockRestoreBrightness = null;
             record.SecondaryMonitor = null;
             record.Portrait = null;
-            record.HighResolution = null;
+            record.FpsCap = null;
             record.XeneonEdgeSettings = null;
             record.LastSeenAt = now;
             snapshot = Clone(record);
@@ -891,7 +1131,7 @@ public sealed class PanelDeviceRegistry
     /// the id is unknown, or when the panel already holds
     /// <see cref="PanelPresets.Cap"/> presets (<paramref name="capped"/>).
     /// </summary>
-    public PanelPresetsResponse? CreatePreset(string id, string name, out bool capped)
+    public PanelPresetsResponse? CreatePreset(string id, string name, out bool capped, bool fresh = false)
     {
         PanelPresetsResponse? result = null;
         var hitCap = false;
@@ -905,9 +1145,21 @@ public sealed class PanelDeviceRegistry
                 hitCap = true;
                 return;
             }
+            // With no preset active, fresh would discard the only copy of the live layout.
+            var useStarter = fresh && record.Presets.Exists(p => p.Id == record.ActivePresetId);
             PanelPresets.CaptureActive(record);
+            // A fresh preset takes the starter layout a new panel of this surface gets and keeps the rest of the personalization; the live record follows so the next switch-away capture does not write the old layout back.
+            if (useStarter)
+            {
+                record.Layout = PanelLayoutDefaults.WithStableIds(
+                    PanelLayoutDefaults.StripSeedFor(record)
+                        ?? PanelLayoutDefaults.ForSurface(record.Capabilities?.Surface ?? PanelSurfaces.Y70),
+                    record.Id);
+                PanelLayoutSlots.ClearPortraitSlot(record);
+            }
             var preset = new PanelPreset { Id = Guid.NewGuid().ToString("n"), Name = name };
             PanelPresets.Copy(record, preset);
+            PanelPresets.Stamp(record, preset);
             record.Presets.Add(preset);
             record.ActivePresetId = preset.Id;
             result = PanelPresets.ToResponse(record);
@@ -966,10 +1218,67 @@ public sealed class PanelDeviceRegistry
             if (target is null)
                 return;
             PanelPresets.CaptureActive(record);
-            PanelPresets.Copy(target, record);
+            PanelPresets.Copy(target, record, toLive: true);
             record.ActivePresetId = target.Id;
             result = PanelPresets.ToResponse(record);
         });
+        return result;
+    }
+
+    /// <summary>Returns a deep copy of <paramref name="presetId"/> for export (capturing live edits when it is active), plus the panel's surface.</summary>
+    public PanelPreset? GetPresetForExport(string id, string presetId, out string? surface)
+    {
+        var record = _store.Load().PanelDevices.GetValueOrDefault(id);
+        surface = record?.Capabilities?.Surface;
+        var preset = record?.Presets?.Find(p => p.Id == presetId);
+        if (record is null || preset is null)
+        {
+            return null;
+        }
+        var snapshot = new PanelPreset { Id = preset.Id, Name = preset.Name };
+        if (record.ActivePresetId == presetId)
+        {
+            PanelPresets.Copy(record, snapshot);
+            PanelPresets.Stamp(record, snapshot);
+        }
+        else
+        {
+            PanelPresets.Copy(preset, snapshot);
+        }
+        return snapshot;
+    }
+
+    /// <summary>Adds an imported preset (deduping its name on clash), activates it, and returns the updated list.</summary>
+    public PanelPresetsResponse? ImportPreset(string id, PanelPreset imported, string name, out bool capped)
+    {
+        PanelPresetsResponse? result = null;
+        var hitCap = false;
+        _store.Update(s =>
+        {
+            if (!s.PanelDevices.TryGetValue(id, out var record))
+            {
+                return;
+            }
+            record.Presets ??= new List<PanelPreset>();
+            if (record.Presets.Count >= PanelPresets.Cap)
+            {
+                hitCap = true;
+                return;
+            }
+            PanelPresets.CaptureActive(record);
+            var uniqueName = Nexus.Service.Profiles.PresetPackage.DedupeName(
+                name,
+                record.Presets.Select(p => p.Name),
+                maxLength: 20);
+            var created = new PanelPreset { Id = Guid.NewGuid().ToString("n"), Name = uniqueName };
+            PanelPresets.Copy(imported, created);
+            created.Apps = null;
+            record.Presets.Add(created);
+            PanelPresets.Copy(created, record, toLive: true);
+            record.ActivePresetId = created.Id;
+            result = PanelPresets.ToResponse(record);
+        });
+        capped = hitCap;
         return result;
     }
 
@@ -1103,14 +1412,60 @@ public sealed class PanelDeviceRegistry
         return copy;
     }
 
+    /// <summary>
+    /// True when the record holds anything beyond what a freshly minted one with the same
+    /// identity and capabilities does: a layout, a theme, a background, a flag the user set.
+    /// Compared as stored JSON, so a field added to the record later is covered without a list.
+    /// </summary>
+    public static bool IsCustomized(PanelDeviceRecord r)
+    {
+        var fresh = new PanelDeviceRecord
+        {
+            Id = r.Id,
+            DisplayName = r.DisplayName,
+            FirstSeenAt = r.FirstSeenAt,
+            LastSeenAt = r.LastSeenAt,
+            Capabilities = r.Capabilities,
+            LayoutSlots = r.LayoutSlots,
+            // A response clone always carries a number and what the glass supports; neither is a user's choice.
+            Rotation = r.Rotation == 0 ? 0 : null,
+            SupportedRotations = r.SupportedRotations,
+            RenderWidth = r.RenderWidth,
+            RenderHeight = r.RenderHeight,
+        };
+        return System.Text.Json.JsonSerializer.Serialize(r, Serialization.AppJsonContext.Default.PanelDeviceRecord)
+            != System.Text.Json.JsonSerializer.Serialize(fresh, Serialization.AppJsonContext.Default.PanelDeviceRecord);
+    }
+
+    /// <summary>
+    /// <see cref="IsCustomized(PanelDeviceRecord)"/> on the stored instance, not a response clone,
+    /// which leaves out presets, the active preset and the display fields.
+    /// </summary>
+    public bool IsCustomized(string id)
+    {
+        var customized = false;
+        _store.Read(s =>
+        {
+            if (s.PanelDevices.TryGetValue(id, out var stored))
+            {
+                customized = IsCustomized(stored);
+            }
+        });
+        return customized;
+    }
+
     // The response clone: DisplayFingerprint and SiblingDisplayIds stay in the store, off the wire.
-    private static PanelDeviceRecord Clone(PanelDeviceRecord r)
+    // A firmware-rotated screen keeps its rotation on its own settings, so a clone reads it from there.
+    private int? FirmwareRotationOf(PanelDeviceRecord r) => _firmwareRotation?.DegreesOf(r.Id);
+
+    private PanelDeviceRecord Clone(PanelDeviceRecord r)
     {
         return new PanelDeviceRecord
         {
             Id = r.Id,
             DisplayName = r.DisplayName,
-            Layout = r.Layout,
+            // The slot for the record's rotation travels as THE layout; the web never sees the other one.
+            Layout = PanelLayoutSlots.Active(r),
             ThemeMode = r.ThemeMode,
             AccentColor = r.AccentColor,
             BackgroundColor = r.BackgroundColor,
@@ -1139,9 +1494,12 @@ public sealed class PanelDeviceRegistry
             WidgetOpacity = r.WidgetOpacity,
             WidgetLabels = r.WidgetLabels,
             WidgetPadding = r.WidgetPadding,
+            FitToSpace = r.FitToSpace,
             TextColorMode = r.TextColorMode,
             TextColor = r.TextColor,
             Font = r.Font,
+            Skin = r.Skin,
+            SkinOverrides = PanelSkinOverrides.Clone(r.SkinOverrides),
             ThemeSyncWithDesktop = r.ThemeSyncWithDesktop,
             AccentSyncWithDesktop = r.AccentSyncWithDesktop,
             FirstSeenAt = r.FirstSeenAt,
@@ -1151,15 +1509,20 @@ public sealed class PanelDeviceRegistry
             ReserveMonitor = r.ReserveMonitor,
             AutoOrient = r.AutoOrient,
             KeepCursorOff = r.KeepCursorOff,
-            Flip180 = r.Flip180,
+            AlwaysOnTop = r.AlwaysOnTop,
+            // These screens never report a stored rotation: it is the screen's degrees, or 0 while the screen is unknown.
+            Rotation = PanelRotation.IsFirmwareRotatedFamily(r.Capabilities?.Family) ? FirmwareRotationOf(r) ?? 0 : PanelRotation.Effective(r),
+            SupportedRotations = PanelRotation.SupportedFor(r.Capabilities),
             Mirror = r.Mirror,
             LcdBrightness = r.LcdBrightness,
             SleepWhenLocked = r.SleepWhenLocked,
             LockRestoreBrightness = r.LockRestoreBrightness,
             SecondaryMonitor = r.SecondaryMonitor,
-            Portrait = r.Portrait,
-            HighResolution = r.HighResolution,
-            WidgetSize = r.WidgetSize,
+            FpsCap = r.FpsCap,
+            WidgetSize = PanelLayoutSlots.ActiveWidgetSize(r),
+            RenderWidth = PanelLayoutSlots.RenderSize(r)?.Width,
+            RenderHeight = PanelLayoutSlots.RenderSize(r)?.Height,
+            KioskViewport = r.KioskViewport,
             XeneonEdgeSettings = r.XeneonEdgeSettings is null
                 ? null
                 : new XeneonEdgeSettingsDto
@@ -1171,7 +1534,13 @@ public sealed class PanelDeviceRegistry
                     Green = r.XeneonEdgeSettings.Green,
                     Blue = r.XeneonEdgeSettings.Blue,
                 },
-            Enabled = r.Enabled,
+            // Hosted wins when set; otherwise Enabled passes through, so an untouched record still reads as uncustomized.
+            Enabled = r.Hosted ?? r.Enabled,
+            ClickThrough = r.ClickThrough,
+            WidgetsLocked = r.WidgetsLocked,
+            RestrictedMode = r.RestrictedMode,
+            GridSlots = PanelLayoutSlots.ActiveGridSlots(r) is > 0 ? PanelLayoutSlots.ActiveGridSlots(r) : null,
+            DesktopImport = r.DesktopImport,
         };
     }
 }

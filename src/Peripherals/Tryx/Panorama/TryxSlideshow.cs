@@ -37,11 +37,15 @@ public sealed class TryxSlideshow
     private readonly object _lock = new();
     private TryxSlideshowConfig _config = new();
     private long _deadlineMs = long.MaxValue;
+    private long _startMs;
     private string _current = "";
     // Shuffle walks one lap of every clip once, rebuilt when the library changes or
     // the lap runs out; a lap never opens on the clip just shown.
     private List<string> _lap = new();
     private int _lapPos = -1;
+    // Split areas that both cycle phase-align their deadlines to whole multiples of their own interval, so
+    // equal intervals fall due together and one select moves both. Off, timing is exactly the plain hold.
+    private bool _aligned;
 
     public TryxSlideshow(Func<string, double> durationSec, Func<double>? random = null)
     {
@@ -68,8 +72,43 @@ public sealed class TryxSlideshow
             _lap.Clear();
             _lapPos = -1;
             var foreign = IndexOf(library, current) < 0;
-            _deadlineMs = _config.Enabled && !wasEnabled && foreign ? nowMs : nowMs + HoldMsLocked(current);
+            _startMs = nowMs;
+            _deadlineMs = _config.Enabled && !wasEnabled && foreign ? nowMs : AlignLocked(nowMs + HoldMsLocked(current));
         }
+    }
+
+    /// <summary>Turns phase alignment on or off; switching it on moves a pending deadline onto the grid.</summary>
+    public void SetAligned(bool on)
+    {
+        lock (_lock)
+        {
+            if (_aligned == on) return;
+            _aligned = on;
+            if (on && _deadlineMs != long.MaxValue) _deadlineMs = AlignLocked(_deadlineMs);
+        }
+    }
+
+    /// <summary>True when the hold has run out (the slideshow is on and its deadline passed).</summary>
+    public bool IsDue(long nowMs)
+    {
+        lock (_lock) return _config.Enabled && nowMs >= _deadlineMs;
+    }
+
+    /// <summary>True when the clip on screen has been shown for at least half the interval.</summary>
+    public bool HeldHalfInterval(long nowMs)
+    {
+        lock (_lock) return _config.Enabled && nowMs - _startMs >= _config.IntervalSec * 500L;
+    }
+
+    // The first grid point at or after the deadline, less half an interval of slack unless a clip plays
+    // whole (cutting a video short is worse than a late switch).
+    private long AlignLocked(long deadline)
+    {
+        if (!_aligned || !_config.Enabled) return deadline;
+        var interval = _config.IntervalSec * 1000L;
+        var slack = _config.FinishVideos ? 0 : interval / 2;
+        var t = deadline - slack;
+        return (t + interval - 1) / interval * interval;
     }
 
     /// <summary>A clip (or preset) was just put on screen: hold it for a full interval.</summary>
@@ -78,26 +117,54 @@ public sealed class TryxSlideshow
         lock (_lock)
         {
             _current = current;
-            _deadlineMs = nowMs + HoldMsLocked(current);
+            _startMs = nowMs;
+            _deadlineMs = AlignLocked(nowMs + HoldMsLocked(current));
+        }
+    }
+
+    /// <summary>A duration became known for <paramref name="name"/>. If it is on screen, its
+    /// hold (measured from when it began) is recomputed with it so a clip longer than the
+    /// interval plays out; a hold that was already due is left to the next tick.</summary>
+    public void DurationLearned(string name, long nowMs)
+    {
+        lock (_lock)
+        {
+            if (!string.Equals(_current, name, StringComparison.Ordinal) || _deadlineMs == long.MaxValue) return;
+            var deadline = AlignLocked(_startMs + HoldMsLocked(name));
+            if (deadline > _deadlineMs && nowMs < _deadlineMs) _deadlineMs = deadline;
         }
     }
 
     /// <summary>The clip to switch to now, or null while the current one still holds, the
     /// slideshow is off, or the library has fewer than two clips. The caller selects it and
     /// re-arms through <see cref="Rearm"/>. <paramref name="library"/> is only read once due.</summary>
-    public string? Tick(Func<IReadOnlyList<string>> library, long nowMs)
+    public string? Tick(Func<IReadOnlyList<string>> library, long nowMs, string? avoid = null, bool force = false)
     {
         lock (_lock)
         {
-            if (!_config.Enabled || nowMs < _deadlineMs) return null;
+            if (!_config.Enabled || (!force && nowMs < _deadlineMs)) return null;
             // Push the deadline out first so a failed select, or a library with nothing to
             // cycle, is re-checked at the interval cadence rather than every heartbeat.
-            _deadlineMs = nowMs + _config.IntervalSec * 1000L;
+            _startMs = nowMs;
+            _deadlineMs = AlignLocked(nowMs + _config.IntervalSec * 1000L);
             var clips = library();
             if (clips.Count < 2) return null;
-            return _config.Shuffle ? NextShuffledLocked(clips) : NextInOrderLocked(clips);
+            var next = _config.Shuffle ? NextShuffledLocked(clips) : NextInOrderLocked(clips);
+            if (avoid is null) return next;
+            // <paramref name="avoid"/> (the clip another screen area shows) is stepped over while another
+            // choice exists; the walk itself still covers the whole set, so a shuffle lap stays whole.
+            for (var hops = 0; hops < clips.Count && string.Equals(next, avoid, StringComparison.Ordinal); hops++)
+            {
+                next = _config.Shuffle ? NextShuffledLocked(clips) : FollowingOf(clips, next);
+            }
+            return string.Equals(next, avoid, StringComparison.Ordinal) || string.Equals(next, _current, StringComparison.Ordinal)
+                ? null
+                : next;
         }
     }
+
+    private static string FollowingOf(IReadOnlyList<string> library, string after)
+        => library[(IndexOf(library, after) + 1) % library.Count];
 
     private string NextInOrderLocked(IReadOnlyList<string> library)
     {
@@ -141,8 +208,8 @@ public sealed class TryxSlideshow
     }
 
     // Whole plays until the interval has passed: a 3 s clip on a 10 s interval holds for
-    // four plays (12 s), a 20 s clip on a 5 s interval for one. An unknown duration (a clip
-    // Nexus did not upload, or a preset) holds for the plain interval.
+    // four plays (12 s), a 20 s clip on a 5 s interval for one. An unknown duration (not yet
+    // read off the panel, or a preset) holds for the plain interval.
     private long HoldMsLocked(string name)
     {
         var intervalMs = _config.IntervalSec * 1000L;

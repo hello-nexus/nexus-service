@@ -10,6 +10,8 @@ public enum TouchMappingOutcome
     NoDigitizer,
     AlreadyCorrect,
     NeedsRepair,
+    /// <summary>Several distinct physical digitizers match one panel and none is on it; no safe pick.</summary>
+    Ambiguous,
 }
 
 /// <summary>Which tier of the decision matrix produced a repair plan.</summary>
@@ -18,6 +20,9 @@ public enum TouchMappingTier
     Catalog,
     Generic,
 }
+
+/// <summary>One catalog family's digitizer presence, its attached panel display identities, and those its present digitizer belongs to.</summary>
+public sealed record PanelTouchPresence(bool? Present, IReadOnlyList<string> Displays, IReadOnlyList<string> DigitizerDisplays);
 
 public sealed record TouchMappingRepairPlan(
     string DigitizerInterfacePath,
@@ -62,13 +67,15 @@ public static class TouchMappingDecision
         var plans = new List<TouchMappingRepairPlan>();
         var matchedPanel = false;
         var matchedDigitizer = false;
+        var ambiguous = false;
 
         foreach (var display in snapshot.Displays)
         {
-            var entry = TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath);
+            var entry = TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath, display.Width, display.Height);
             if (entry is null) continue;
             matchedPanel = true;
 
+            var candidates = new List<TouchMapDigitizerInfo>();
             foreach (var candidate in snapshot.Digitizers)
             {
                 if (!TouchPanelCatalog.MatchesDigitizer(entry, candidate)) continue;
@@ -78,9 +85,38 @@ public static class TouchMappingDecision
                 // even though their VID/PIDs collide (descriptor-identical
                 // digitizer chips on different panels).
                 if (!entry.IsCompanionScoped && TouchPanelCatalog.IsClaimedByCompanionScopedEntry(candidate)) continue;
-                matchedDigitizer = true;
+                candidates.Add(candidate);
+            }
+            if (candidates.Count == 0) continue;
+            matchedDigitizer = true;
 
+            // A third-party digitizer can share the catalog VID/PID. When
+            // several distinct physical devices match, only those sharing a
+            // physical device with one already on this panel are ours; with
+            // none on the panel there is no safe pick.
+            var onPanelDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var allDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // Mixed key sources would split one device silently: use USB ids
+            // only when every candidate has one, else the path fallback for all.
+            var useUsbIds = candidates.TrueForAll(c => !string.IsNullOrEmpty(c.UsbDeviceInstanceId));
+            foreach (var candidate in candidates)
+            {
+                var key = PhysicalDeviceKey(candidate, useUsbIds);
+                allDevices.Add(key);
+                if (string.Equals(candidate.AssociatedDisplayId, display.Id, StringComparison.Ordinal))
+                    onPanelDevices.Add(key);
+            }
+            var multipleDevices = allDevices.Count > 1;
+            if (multipleDevices && onPanelDevices.Count == 0)
+            {
+                ambiguous = true;
+                continue;
+            }
+
+            foreach (var candidate in candidates)
+            {
                 if (string.Equals(candidate.AssociatedDisplayId, display.Id, StringComparison.Ordinal)) continue;
+                if (multipleDevices && !onPanelDevices.Contains(PhysicalDeviceKey(candidate, useUsbIds))) continue;
 
                 plans.Add(new TouchMappingRepairPlan(
                     candidate.InterfacePath, display.Id, display.MonitorInterfacePath, TouchMappingTier.Catalog));
@@ -96,7 +132,82 @@ public static class TouchMappingDecision
         if (plans.Count > 0) return (TouchMappingOutcome.NeedsRepair, plans);
         if (!matchedPanel) return (TouchMappingOutcome.NoPanel, plans);
         if (!matchedDigitizer) return (TouchMappingOutcome.NoDigitizer, plans);
+        if (ambiguous) return (TouchMappingOutcome.Ambiguous, plans);
         return (TouchMappingOutcome.AlreadyCorrect, plans);
+    }
+
+    /// <summary>
+    /// Per catalog family whose panel display is attached: true when a
+    /// matching digitizer is enumerated, false when it is absent, null when
+    /// absence cannot be judged (pointer query failed, an unnamed touch
+    /// pointer, or touch input switched off, all of which empty the digitizer
+    /// list without a drop). Same candidate rules as <see cref="Decide"/>.
+    /// Also names the attached display identities ("family:EDID fragment")
+    /// and those a present digitizer belongs to: those it is associated with,
+    /// or, with one identity attached, that one while it is unassociated.
+    /// </summary>
+    public static Dictionary<string, PanelTouchPresence> PanelDigitizerPresence(TouchMapSnapshot snapshot)
+    {
+        var judgeable = snapshot.PointerQueryOk && snapshot.UnnamedTouchPointers == 0 && snapshot.TouchInputEnabled;
+        var present = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var displays = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var associated = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var unassociated = new Dictionary<string, bool>(StringComparer.Ordinal);
+        foreach (var display in snapshot.Displays)
+        {
+            if (TouchPanelCatalog.MatchDisplayFragment(display.MonitorInterfacePath, display.Width, display.Height) is not { } match) continue;
+            var family = match.Entry.Family;
+            var identity = family + ":" + match.Fragment;
+            if (!displays.TryGetValue(family, out var ids))
+            {
+                displays[family] = ids = new List<string>();
+                associated[family] = new List<string>();
+                unassociated[family] = false;
+                present[family] = false;
+            }
+            if (!ids.Contains(identity)) ids.Add(identity);
+            foreach (var candidate in snapshot.Digitizers)
+            {
+                if (!TouchPanelCatalog.MatchesDigitizer(match.Entry, candidate)) continue;
+                if (!match.Entry.IsCompanionScoped && TouchPanelCatalog.IsClaimedByCompanionScopedEntry(candidate)) continue;
+                present[family] = true;
+                if (string.IsNullOrEmpty(candidate.AssociatedDisplayId)) unassociated[family] = true;
+                else if (string.Equals(candidate.AssociatedDisplayId, display.Id, StringComparison.Ordinal) && !associated[family].Contains(identity))
+                    associated[family].Add(identity);
+            }
+        }
+        var result = new Dictionary<string, PanelTouchPresence>(StringComparer.Ordinal);
+        foreach (var (family, ids) in displays)
+        {
+            var isPresent = present[family];
+            // A digitizer associated with another display (a third-party monitor sharing a generic id) credits nothing.
+            var seenOn = !isPresent ? new List<string>() : ids.Count == 1 && unassociated[family] ? ids : associated[family];
+            result[family] = new PanelTouchPresence(isPresent ? true : (judgeable ? false : null), ids, seenOn);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Identity of the physical device behind a digitizer: its USB device
+    /// instance id when useUsbId is set, otherwise the HID path with the
+    /// interface/collection suffix cut and the trailing instance segment
+    /// dropped, so all collections of one device share a key and a second
+    /// device with the same VID/PID does not. The fallback does not merge a
+    /// composite device's MI_00/MI_01 interfaces (their parent hashes differ):
+    /// that yields Ambiguous, never a wrong remap.
+    /// </summary>
+    private static string PhysicalDeviceKey(TouchMapDigitizerInfo digitizer, bool useUsbId)
+    {
+        if (useUsbId) return digitizer.UsbDeviceInstanceId;
+        var parts = digitizer.InterfacePath.Split('#');
+        if (parts.Length < 3) return digitizer.InterfacePath;
+        var instance = parts[2];
+        var cut = instance.LastIndexOf('&');
+        if (cut > 0) instance = instance.Substring(0, cut);
+        var hardwareId = parts[1];
+        var suffix = hardwareId.IndexOf('&', hardwareId.IndexOf("PID_", StringComparison.OrdinalIgnoreCase) + 1);
+        if (suffix > 0) hardwareId = hardwareId.Substring(0, suffix);
+        return hardwareId + "#" + instance;
     }
 
     private static TouchMappingRepairPlan? DecideGenericTier(TouchMapSnapshot snapshot)
@@ -154,6 +265,6 @@ public static class TouchMappingDecision
     /// re-parsing MonitorInterfacePath.
     /// </summary>
     private static bool IsTouchExpected(TouchMapDisplayInfo display) =>
-        TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath) is not null
-        || KnownPanelDisplays.Match(display.Manufacturer, display.Model, name: null)?.Touch == true;
+        TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath, display.Width, display.Height) is not null
+        || KnownPanelDisplays.Match(display.Manufacturer, display.Model, name: null, display.Width, display.Height)?.Touch == true;
 }

@@ -40,8 +40,8 @@ public enum DriveStatus
 /// <summary>One SMART attribute row, mirroring DiskInfoToolkit.Smart.SmartAttributeEntry's field shapes.</summary>
 public sealed record SmartAttributeSample(byte Id, string Name, byte Current, byte Worst, byte Threshold, ulong Raw);
 
-/// <summary>One classification finding. Code is the stable machine key (web maps to i18n); Summary/Detail are plain English, supplemental only.</summary>
-public sealed record SmartReason(string Code, ReasonSeverity Severity, string Summary, string Detail);
+/// <summary>One classification finding. Code is the stable machine key (web maps to i18n); Summary/Detail are plain English, supplemental only. Params carries the numbers and names the Summary embeds, invariant-culture, so a notice can be composed in the user's language.</summary>
+public sealed record SmartReason(string Code, ReasonSeverity Severity, string Summary, string Detail, System.Collections.Generic.Dictionary<string, string>? Params = null);
 
 public sealed record SmartClassifierInput(
     StorageBusKind Bus,
@@ -72,6 +72,13 @@ public static class SmartClassifier
     // Ids whose raw count escalates watch -> act above 100 (5, 197, 198 per the Backblaze study).
     private static readonly HashSet<byte> EscalatingIds = new() { 5, 197, 198 };
 
+    // Any attribute 188 raw above 0xFFFF is read as three packed 16-bit counters; the largest word never undercounts any of them.
+    private static ulong DecodeCount(SmartAttributeSample att)
+    {
+        if (att.Id != 188 || att.Raw <= 0xFFFF) return att.Raw;
+        return Math.Max(att.Raw & 0xFFFF, Math.Max((att.Raw >> 16) & 0xFFFF, (att.Raw >> 32) & 0xFFFF));
+    }
+
     public static SmartClassification Classify(SmartClassifierInput input)
     {
         var reasons = new List<SmartReason>();
@@ -80,41 +87,48 @@ public static class SmartClassifier
         var hasCriticalWarning = false;
 
         // ATA rules only apply to attribute ids that are an ATA/SATA SMART convention;
-        // an NVMe drive's SmartAttributes list should be empty, but guard explicitly.
+        // guard explicitly so a synthesized NVMe attribute never matches an ATA convention.
         if (input.Bus != StorageBusKind.Nvme)
         {
             foreach (var att in input.Attributes)
             {
                 if (!BackblazeAttributes.TryGetValue(att.Id, out var meta)) continue;
-                if (att.Raw == 0) continue;
+                var count = DecodeCount(att);
+                if (count == 0) continue;
 
-                var severity = EscalatingIds.Contains(att.Id) && att.Raw > 100 ? ReasonSeverity.Act : ReasonSeverity.Watch;
-                var plural = att.Raw == 1 ? meta.Noun : meta.Noun + "s";
+                var severity = EscalatingIds.Contains(att.Id) && count > 100 ? ReasonSeverity.Act : ReasonSeverity.Watch;
+                var plural = count == 1 ? meta.Noun : meta.Noun + "s";
                 reasons.Add(new SmartReason(meta.Code, severity,
-                    $"{att.Raw} {plural}",
-                    $"SMART attribute {att.Id:D2} ({att.Name}) raw value is {att.Raw}."));
+                    $"{count} {plural}",
+                    $"SMART attribute {att.Id:D2} ({att.Name}) raw value is {att.Raw}{(count != att.Raw ? $", counted as {count}" : "")}.",
+                    new Dictionary<string, string> { ["count"] = count.ToString(System.Globalization.CultureInfo.InvariantCulture) }));
                 flagged.Add(att.Id);
             }
         }
 
-        // Vendor-computed threshold breach applies to any attribute on any bus.
-        foreach (var att in input.Attributes)
+        // NVMe attributes are synthesized from the health log (spare is Current, its threshold Threshold), so the health-log block judges them instead.
+        if (input.Bus != StorageBusKind.Nvme)
         {
-            if (att.Threshold == 0) continue;
-            if (att.Current > att.Threshold) continue;
+            foreach (var att in input.Attributes)
+            {
+                if (att.Threshold == 0) continue;
+                if (att.Current > att.Threshold) continue;
 
-            reasons.Add(new SmartReason("smart.vendorHealth", ReasonSeverity.Act,
-                $"{att.Name} at or below its vendor threshold",
-                $"Attribute {att.Id} ({att.Name}) current value {att.Current} is at or below its threshold {att.Threshold}."));
-            flagged.Add(att.Id);
-            vendorHealthAdded = true;
+                reasons.Add(new SmartReason("smart.vendorHealth", ReasonSeverity.Act,
+                    $"{att.Name} at or below its vendor threshold",
+                    $"Attribute {att.Id} ({att.Name}) current value {att.Current} is at or below its threshold {att.Threshold}.",
+                    new Dictionary<string, string> { ["kind"] = "attribute", ["name"] = att.Name }));
+                flagged.Add(att.Id);
+                vendorHealthAdded = true;
+            }
         }
 
         if (input.PredictsFailure == true)
         {
             reasons.Add(new SmartReason("smart.vendorHealth", ReasonSeverity.Act,
                 "Drive firmware predicts imminent failure",
-                "The drive's SMART PredictsFailure flag is set."));
+                "The drive's SMART PredictsFailure flag is set.",
+                new Dictionary<string, string> { ["kind"] = "predicts" }));
             vendorHealthAdded = true;
         }
 
@@ -152,7 +166,8 @@ public static class SmartClassifier
             {
                 reasons.Add(new SmartReason("nvme.mediaErrors", ReasonSeverity.Watch,
                     $"{nvme.MediaErrors} media error(s) reported",
-                    $"NVMe media and data integrity error count is {nvme.MediaErrors}."));
+                    $"NVMe media and data integrity error count is {nvme.MediaErrors}.",
+                    new Dictionary<string, string> { ["count"] = nvme.MediaErrors.ToString(System.Globalization.CultureInfo.InvariantCulture) }));
             }
         }
 
@@ -164,7 +179,8 @@ public static class SmartClassifier
             var severity = vh == VendorHealthStatus.Caution ? ReasonSeverity.Watch : ReasonSeverity.Act;
             reasons.Add(new SmartReason("smart.vendorHealth", severity,
                 "Vendor SMART health summary reports a problem",
-                $"Vendor-summarized health status is {vh}."));
+                $"Vendor-summarized health status is {vh}.",
+                new Dictionary<string, string> { ["kind"] = "summary" }));
         }
 
         var hasAct = reasons.Any(r => r.Severity == ReasonSeverity.Act);

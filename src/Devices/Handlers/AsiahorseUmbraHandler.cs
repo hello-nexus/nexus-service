@@ -11,18 +11,18 @@ public sealed class AsiahorseUmbraHandler : IDeviceHandler
     public AsiahorseUmbraHandler(UmbraHub hub)
     {
         _hub = hub;
-        Identifiers = new[] { new UsbId(UmbraProtocol.VendorId, UmbraProtocol.ProductId) };
+        Identifiers = UmbraProtocol.ProductIds.Select(pid => new UsbId(UmbraProtocol.VendorId, pid)).ToArray();
     }
 
     public string Id => UmbraConnectionWorker.HandlerId;
-    public string Name => "Asiahorse Umbra V2";
+    public string Name => _hub.IsConnected ? _hub.ModelName : UmbraProtocol.ModelNameFor(0);
     public string Category => "controller";
 
     public IReadOnlyList<UsbId> Identifiers { get; }
 
     public bool IsConnected(IReadOnlyList<UsbDeviceEntry> detectedDevices) =>
         _hub.IsConnected
-        || detectedDevices.Any(d => d.VendorId == UmbraProtocol.VendorId && d.ProductId == UmbraProtocol.ProductId);
+        || detectedDevices.Any(d => d.VendorId == UmbraProtocol.VendorId && UmbraProtocol.IsSupportedProductId(d.ProductId));
 
     public string GetFirmwareVersion() => _hub.Snapshot.Firmware;
 }

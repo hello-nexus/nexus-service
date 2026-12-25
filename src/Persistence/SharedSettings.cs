@@ -11,15 +11,28 @@ namespace Nexus.Service.Persistence;
 // usually leaves Layouts null because the install-defaults table remains the
 // source of truth for seeding new device records.
 
-public sealed class ThemeSettings
+public sealed class ThemeSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "showAverage");
+
+    /// <summary>All members are strings, so a shallow copy is a full copy.</summary>
+    public ThemeSettings Copy()
+    {
+        var copy = (ThemeSettings)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
+        return copy;
+    }
+
     public string Language { get; set; } = "en";
     public string ThemeMode { get; set; } = "system";
     public string AccentColor { get; set; } = "#2563eb";
-    // The desktop app's *resolved* theme ("dark"/"light"), republished whenever
-    // it changes. Lets remote panels in sync mode follow the desktop OS's
-    // light↔dark instead of re-resolving "system" against their own device's OS
-    // (the wrong OS). Empty = never published; panels fall back to ThemeMode.
+    // The host OS light/dark theme ("dark"/"light"). Written only by the service
+    // (HostThemeSync), never by clients or profile loads, so remote panels in sync
+    // mode follow the desktop OS rather than their own device. Empty = no host
+    // source; panels fall back to their local media query.
     public string ResolvedThemeMode { get; set; } = "";
     // Dashboard window backdrop ("glass"/"gradient"/"flat") and accent policy
     // ("system" follows the OS accent, "custom" uses AccentColor). Formerly
@@ -36,6 +49,29 @@ public sealed class ThemeSettings
 
 public sealed class MonitoringSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    internal MonitoringSettings ShallowClone()
+    {
+        var copy = (MonitoringSettings)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
+        return copy;
+    }
+
+    /// <summary>Takes the machine-level fields (tray and status icon toggles, SMART polling, live drive activity, history retention) from <paramref name="machine"/>; the rest is per-profile view state.</summary>
+    internal MonitoringSettings WithMachineFieldsFrom(MonitoringSettings machine)
+    {
+        ShowMacStatusBarIcon = machine.ShowMacStatusBarIcon;
+        ShowWindowsTrayIcon = machine.ShowWindowsTrayIcon;
+        SmartPollSeconds = machine.SmartPollSeconds;
+        SmartPollDefaultSeconds = machine.SmartPollDefaultSeconds;
+        SmartPollPerDrive = machine.SmartPollPerDrive;
+        LiveDriveActivity = machine.LiveDriveActivity;
+        HistoryRetentionDays = machine.HistoryRetentionDays;
+        return this;
+    }
+
     public bool ShowMacStatusBarIcon { get; set; } = true;
     public bool ShowWindowsTrayIcon { get; set; } = true;
     /// <summary>IDs of sections collapsed on the Monitoring "Detailed" tab. Empty list = every section expanded. The SPA writes the full list on every toggle so the persisted state matches the current UI exactly.</summary>
@@ -52,12 +88,19 @@ public sealed class MonitoringSettings
     public int SmartPollDefaultSeconds { get; set; } = MonitoringSettings.DefaultSmartPollSeconds;
     /// <summary>False: SmartPollDefaultSeconds governs every drive. True: each drive uses its own SmartPollSeconds entry, falling back to its media type's default.</summary>
     public bool SmartPollPerDrive { get; set; }
+    /// <summary>True (default): drive throughput and free space refresh every hardware walk, which touches every drive. False: drives are touched only when a SMART read is due per the SmartPoll settings, so an idle drive can sleep.</summary>
+    public bool LiveDriveActivity { get; set; } = true;
+    /// <summary>Days of monitoring history kept (one of MetricsHistory.RetentionChoicesDays). Lowering it deletes older history at the next flush.</summary>
+    public int HistoryRetentionDays { get; set; } = Nexus.Service.Monitoring.History.MetricsHistory.DefaultRetentionDays;
 
     public const int DefaultSmartPollSeconds = 30;
 }
 
 public sealed class PanelSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Runtime visibility of the Y70 panel kiosk. When true, the
     /// nexus-overlay sidecar opens the kiosk window (and auto-relaunches when
     /// the Y70 reconnects). Default on. Surfaced as "Show Panel" in the UI.</summary>
@@ -84,7 +127,7 @@ public sealed class PanelSettings
     /// from BackgroundOpacity which is the dim of the background effect over the
     /// panel's widgets. Surfaced as "Panel Opacity" on monitor-style panels only.</summary>
     public double PanelOpacity { get; set; } = 1.0;
-    public double WidgetOpacity { get; set; } = 0.7;
+    public double WidgetOpacity { get; set; } = 1.0;
     public bool WidgetLabels { get; set; } = false;
     /// <summary>Layout seeds for new device records + first-time desktop dashboard. Populated in install-defaults; null in the live profile (the embedded install-defaults table remains the source of truth for seeding new device records).</summary>
     public PanelLayoutsDefaults? Layouts { get; set; }
@@ -97,15 +140,44 @@ public sealed class PanelSettings
     public List<PanelGaugeGradientStop>? DashboardGaugeGradient { get; set; }
 }
 
-public sealed class OverlaySettings
+/// <summary>
+/// The retired desktop overlay's persisted block. Read only by
+/// <see cref="Nexus.Service.Panel.DesktopWidgetsMigration"/>, which hands the widgets to a panel record and
+/// then clears every legacy field, so a migrated settings file carries only the markers. The legacy fields
+/// are nullable so a cleared block writes nothing; null reads as the old default.
+/// </summary>
+public sealed class LegacyOverlaySettings
 {
-    public bool Enabled { get; set; }
-    public bool AlwaysOnTop { get; set; }
-    public int Scale { get; set; } = 100;
-    public double Opacity { get; set; } = 1.0;
-    public int Monitor { get; set; } = -1;
-    /// <summary>Pinned floating-widget instances. Empty list = no widgets pinned.</summary>
-    public List<OverlayWidgetDto> Layout { get; set; } = new();
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    public bool? Enabled { get; set; }
+    public bool? AlwaysOnTop { get; set; }
+    public int? Scale { get; set; }
+    public double? Opacity { get; set; }
+    public int? Monitor { get; set; }
+    public List<LegacyOverlayWidget>? Layout { get; set; }
+    /// <summary>The widgets were handed to a panel record (or there were none). Per profile; marks the block done.</summary>
+    public bool MigratedToPanels { get; set; }
+    /// <summary>The record that received the widgets; null when nothing was handed over.</summary>
+    public string? MigratedRecordId { get; set; }
+    /// <summary>Accumulated ms the legacy monitor index has been missing from the host's monitor map; cleared once it resolves or the widgets migrate.</summary>
+    public long? MonitorMissingForMs { get; set; }
+
+    /// <summary>True while the block still holds widgets to migrate.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasWidgets => Layout is { Count: > 0 };
+
+    /// <summary>Drops every legacy field, leaving the markers.</summary>
+    public void ClearLegacy()
+    {
+        Enabled = null;
+        AlwaysOnTop = null;
+        Scale = null;
+        Opacity = null;
+        Monitor = null;
+        Layout = null;
+    }
 }
 
 // Layout seed types - used by install-defaults to define starter widget sets
@@ -114,6 +186,9 @@ public sealed class OverlaySettings
 
 public sealed class PanelLayoutsDefaults
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public PanelLayoutDefault Desktop { get; set; } = new();
     public PanelLayoutDefault Y70 { get; set; } = new();
     public PanelLayoutDefault Phone { get; set; } = new();
@@ -124,6 +199,9 @@ public sealed class PanelLayoutsDefaults
 
 public sealed class PanelLayoutDefault
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int LayoutSchemaVersion { get; set; } = 2;
     public string Surface { get; set; } = "";
     public List<PanelLayoutWidget> Widgets { get; set; } = new();
@@ -131,6 +209,9 @@ public sealed class PanelLayoutDefault
 
 public sealed class PanelLayoutWidget
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Type { get; set; } = "";
     public string Size { get; set; } = "";
     public int Col { get; set; }
@@ -147,7 +228,6 @@ public sealed class Preferences
 {
     public ThemeSettings Theme { get; set; } = new();
     public PanelSettings Panel { get; set; } = new();
-    public OverlaySettings Overlay { get; set; } = new();
     public MonitoringSettings Monitoring { get; set; } = new();
     public CoolingPrefs Cooling { get; set; } = new();
     public UiSettings Ui { get; set; } = new();
@@ -156,7 +236,11 @@ public sealed class Preferences
     public DiagnosticsSettings Diagnostics { get; set; } = new();
     public int StartupDelaySeconds { get; set; }
     public bool DisableGpuMonitoring { get; set; }
-    public bool ReadRamTemperatures { get; set; } = true;
+    public bool ReadRamTemperatures { get; set; }
+    public bool PowerMonitorsEnabled { get; set; } = true;
+    public bool AmdGpuLighting { get; set; }
+    /// <summary>Read-only: true on Linux, where <see cref="AmdGpuLighting"/> has an effect. Ignored on write.</summary>
+    public bool AmdGpuLightingApplicable { get; set; }
     public FeaturesSettings Features { get; set; } = new();
 }
 
@@ -174,6 +258,9 @@ public sealed class CoolingPrefs
 /// graph-history episode shading uses; keep them the single source.</summary>
 public sealed class DiagnosticsThresholds
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public double CpuC { get; set; } = TemperatureInsights.CpuThresholdC;
     public double GpuC { get; set; } = TemperatureInsights.GpuThresholdC;
     public double StorageC { get; set; } = TemperatureInsights.StorageThresholdC;
@@ -190,14 +277,16 @@ public sealed class DiagnosticsThresholdsPatch
 
 /// <summary>Master + per-category native-notification toggles for diagnostics
 /// alerts, plus the minimum gap between repeat alerts for the same
-/// component. Every toggle defaults off; DiagnosticsAlertService only raises
+/// component. DiagnosticsAlertService only raises
 /// a native notification when Enabled and the reason's own category are
 /// both true.</summary>
 public sealed class DiagnosticsNotifications
 {
-    // Master switch stays off by default; the per-category flags default on, so
-    // turning notifications on notifies for every category without extra setup.
-    public bool Enabled { get; set; }
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    // On for a new install. JsonConfigStore forces it off for any stored file that lacks the key (older builds defaulted it off).
+    public bool Enabled { get; set; } = true;
     public bool HighTemp { get; set; } = true;
     public bool StorageHealth { get; set; } = true;
     public bool Cooling { get; set; } = true;
@@ -205,6 +294,10 @@ public sealed class DiagnosticsNotifications
     public bool SystemDevices { get; set; } = true;
     public bool GpuThrottle { get; set; } = true;
     public int CooldownMinutes { get; set; } = 60;
+    /// <summary>Retired: sensor alerts follow <see cref="Enabled"/> and <see cref="CooldownMinutes"/>. Kept, frozen, for downgrade; never read.</summary>
+    public bool SensorAlerts { get; set; } = true;
+    /// <summary>Retired with <see cref="SensorAlerts"/>: frozen for downgrade, never read.</summary>
+    public int SensorCooldownMinutes { get; set; } = 60;
 }
 
 public sealed class DiagnosticsNotificationsPatch
@@ -217,6 +310,8 @@ public sealed class DiagnosticsNotificationsPatch
     public bool? SystemDevices { get; set; }
     public bool? GpuThrottle { get; set; }
     public int? CooldownMinutes { get; set; }
+    public bool? SensorAlerts { get; set; }
+    public int? SensorCooldownMinutes { get; set; }
 }
 
 /// <summary>Per-area enable flag for diagnostics health status + alerts. A
@@ -224,6 +319,9 @@ public sealed class DiagnosticsNotificationsPatch
 /// never produces a notification.</summary>
 public sealed class DiagnosticsComponents
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool Cpu { get; set; } = true;
     public bool Gpu { get; set; } = true;
     public bool Storage { get; set; } = true;
@@ -244,18 +342,31 @@ public sealed class DiagnosticsComponentsPatch
 
 public sealed class DiagnosticsSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public DiagnosticsThresholds Thresholds { get; set; } = new();
-    /// <summary>Minutes an over-threshold warning is kept after the component
-    /// last measured hot. 0 = clears as soon as the latest sample cools.</summary>
+    /// <summary>Retired: the built-in sensor rules replaced it. Kept, frozen, so a downgrade
+    /// still finds the value the user had.</summary>
     public int WarningLingerMinutes { get; set; }
     public DiagnosticsNotifications Notifications { get; set; } = new();
     public DiagnosticsComponents Components { get; set; } = new();
     /// <summary>Health component ids (the HealthComponent.Id values, e.g.
-    /// "storage:&lt;serial&gt;", "cooling:&lt;deviceId&gt;", "gpu:0") the user
+    /// "storage:&lt;serial&gt;", "cooling:&lt;deviceId&gt;") the user
     /// chose to ignore. An ignored component is dropped from GET
     /// /diagnostics/health, so it never colours the overall status, the panel
     /// widget or a notification; its own tab still lists the device.</summary>
     public List<string> IgnoredComponents { get; set; } = new();
+    /// <summary>User sensor threshold rules, machine-wide. Capped at <see cref="Nexus.Service.Diagnostics.Alerts.SensorAlertRules.MaxRules"/> by the routes.</summary>
+    public List<SensorAlertRule> SensorAlerts { get; set; } = new();
+    /// <summary>Generation of the built-in sensor rules; below the per-device generation, the legacy per-kind templates are still to be seeded from the old fields.</summary>
+    public int BuiltInSensorsVersion { get; set; }
+    /// <summary>Generation of the health-check switches; past the first step the retired GPU, storage and cooling toggles are folded into the per-drive ignore list and the per-fan Watchlist entries, and past the second the per-GPU ignore entries are gone.</summary>
+    public int HealthChecksVersion { get; set; }
+    /// <summary>Set by the migration when the cooling toggle was off: every fan channel known at first sight is added to the ignore list, then this clears.</summary>
+    public bool PendingFansOff { get; set; }
+    /// <summary>Set by the migration when the storage toggle was off: every drive known at first sight is added to the ignore list, then this clears.</summary>
+    public bool PendingDrivesOff { get; set; }
 }
 
 public sealed class DiagnosticsSettingsPatch
@@ -276,7 +387,6 @@ public sealed class PreferencesPatch
 {
     public ThemeSettingsPatch? Theme { get; set; }
     public PanelSettingsPatch? Panel { get; set; }
-    public OverlaySettingsPatch? Overlay { get; set; }
     public MonitoringSettingsPatch? Monitoring { get; set; }
     public CoolingPrefsPatch? Cooling { get; set; }
     public UiSettingsPatch? Ui { get; set; }
@@ -286,6 +396,8 @@ public sealed class PreferencesPatch
     public int? StartupDelaySeconds { get; set; }
     public bool? DisableGpuMonitoring { get; set; }
     public bool? ReadRamTemperatures { get; set; }
+    public bool? PowerMonitorsEnabled { get; set; }
+    public bool? AmdGpuLighting { get; set; }
     public FeaturesSettingsPatch? Features { get; set; }
 }
 
@@ -330,16 +442,6 @@ public sealed class PanelSettingsPatch
     public List<PanelGaugeGradientStop>? DashboardGaugeGradient { get; set; }
 }
 
-public sealed class OverlaySettingsPatch
-{
-    public bool? Enabled { get; set; }
-    public bool? AlwaysOnTop { get; set; }
-    public int? Scale { get; set; }
-    public double? Opacity { get; set; }
-    public int? Monitor { get; set; }
-    public List<OverlayWidgetDto>? Layout { get; set; }
-}
-
 public sealed class MonitoringSettingsPatch
 {
     public bool? ShowMacStatusBarIcon { get; set; }
@@ -351,6 +453,8 @@ public sealed class MonitoringSettingsPatch
     public Dictionary<string, int>? SmartPollSeconds { get; set; }
     public int? SmartPollDefaultSeconds { get; set; }
     public bool? SmartPollPerDrive { get; set; }
+    public bool? LiveDriveActivity { get; set; }
+    public int? HistoryRetentionDays { get; set; }
 }
 
 public sealed class UpdatePrefs

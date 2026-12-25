@@ -43,6 +43,8 @@ public class ConflictPillarFilterTests
     [InlineData("nzxt-cam", "nzxt-kraken")]
     [InlineData("tryx-kanali", "tryx")]
     [InlineData("armoury-crate", "asus-ryujin-lcd")]
+    [InlineData("armoury-crate", "asus-ryujin-extreme")]
+    [InlineData("deepcool", "deepcool-mystique")]
     public void ADisplayApp_CompetesWithBothPillarsOff_OnlyForAHandlerInUse(string id, string handler)
     {
         Assert.False(ConflictAppCatalog.Competes(App(id), false, false));
@@ -55,7 +57,6 @@ public class ConflictPillarFilterTests
     [InlineData("lian-li-l-connect", "lianli")]
     [InlineData("lian-li-l-connect", "lianli-wireless")]
     [InlineData("nzxt-cam", "nzxt-kraken")]
-    [InlineData("asiahorse-umbra", "asiahorse-umbra")]
     public void ASecondaryPillarWithHandlers_CompetesOnlyWhileOneOfThemIsInUse(string id, string handler)
     {
         Assert.True(ConflictAppCatalog.Competes(App(id), true, false));
@@ -64,12 +65,36 @@ public class ConflictPillarFilterTests
         Assert.False(ConflictAppCatalog.Competes(App(id), false, false, null, h => true));
     }
 
-    [Fact]
-    public void NzxtKrakenLighting_CompetesWithCoolingOnlyWhileTheKrakenIsInUse()
+    [Theory]
+    [InlineData("asiahorse-umbra", "asiahorse-umbra")]
+    [InlineData("nzxt-kraken", "nzxt-kraken")]
+    [InlineData("tryx-kanali", "tryx")]
+    [InlineData("zmatrices", "zmatrices-lcd")]
+    [InlineData("zmatrices", "zmatrices-max-e87")]
+    [InlineData("zmatrices", "arc")]
+    [InlineData("deepcool", "deepcool-mystique")]
+    [InlineData("elgato-stream-deck", "streamdeck")]
+    public void DedicatedDeviceApps_ReportWhilePresentAndAutoEndOnlyWhileDriven(string id, string handler)
     {
-        Assert.True(ConflictAppCatalog.Competes(App("nzxt-kraken"), false, true));
-        Assert.False(ConflictAppCatalog.Competes(App("nzxt-kraken"), true, false, null, h => false));
-        Assert.True(ConflictAppCatalog.Competes(App("nzxt-kraken"), true, false, null, h => h == "nzxt-kraken"));
+        var def = App(id);
+        Assert.False(ConflictAppCatalog.Competes(def, lightingOn: true, coolingOn: true));
+        Assert.False(ConflictAppCatalog.Competes(def, lightingOn: true, coolingOn: true, null, _ => false, _ => false));
+        // Present with Nexus Control off: reported for the device page prompt, but not auto-ended.
+        Assert.True(ConflictAppCatalog.Competes(def, lightingOn: true, coolingOn: true, _ => false, _ => false, h => h == handler));
+        Assert.False(ConflictAppCatalog.CanAutoEnd(def, _ => false));
+        // Present with Nexus Control on: reported and eligible for auto-end.
+        Assert.True(ConflictAppCatalog.CanAutoEnd(def, h => h == handler));
+    }
+
+    [Fact]
+    public void NzxtKraken_CompetesOnCoolingOrLightingOnlyWhileInUse()
+    {
+        var def = App("nzxt-kraken");
+        Assert.False(ConflictAppCatalog.Competes(def, false, true));
+        Assert.False(ConflictAppCatalog.Competes(def, false, true, null, _ => false));
+        Assert.True(ConflictAppCatalog.Competes(def, false, true, null, h => h == "nzxt-kraken"));
+        Assert.False(ConflictAppCatalog.Competes(def, true, false, null, _ => false));
+        Assert.True(ConflictAppCatalog.Competes(def, true, false, null, h => h == "nzxt-kraken"));
     }
 
     [Fact]

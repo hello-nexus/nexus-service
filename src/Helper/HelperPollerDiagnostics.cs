@@ -11,6 +11,8 @@ namespace Nexus.Service.Helper;
 /// build per hypothesis. Every poller runs by default; naming one in
 /// NEXUS_HELPER_DISABLE makes its tick a no-op (the object is still
 /// constructed, so the request handlers that depend on it keep working).
+/// The one exception is <see cref="WindowSetEager"/>, an option rather than a
+/// disable, listed in <see cref="Options"/>.
 ///
 /// Also raises the slow-pass log line: a tick that exceeds
 /// <see cref="SlowPassMs"/> reports its duration, which is the measurement
@@ -33,6 +35,25 @@ public static class HelperPollerDiagnostics
     public const string LockInput = "lockinput";
 
     public static readonly string[] Known = { WindowSet, ScreenTime, Audio, Watchdog, LockInput };
+
+    // Each sub-switch except WindowSetEager turns off exactly one piece of the
+    // window-set pass while the rest keeps running, so a field bisect can name
+    // the costly call.
+    public const string WindowSetHooks = "windowset-hooks";
+    public const string WindowSetDwm = "windowset-dwm";
+    public const string WindowSetFallback = "windowset-fallback";
+    public const string WindowSetTrickle = "windowset-trickle";
+    public const string WindowSetEnum = "windowset-enum";
+
+    /// <summary>Not a disable: restores the original read order (every cheap
+    /// attribute read for every window) so the lazy order can be A/B tested.</summary>
+    public const string WindowSetEager = "windowset-eager";
+
+    public static readonly string[] SubSwitches = { WindowSetHooks, WindowSetDwm, WindowSetFallback, WindowSetTrickle, WindowSetEnum, WindowSetEager };
+
+    /// <summary>Recognized names that enable behavior instead of disabling a
+    /// piece; the startup line reports them apart from the disables.</summary>
+    public static readonly string[] Options = { WindowSetEager };
 
     /// <summary>
     /// A tick slower than this is worth a log line. Set at the rough floor of
@@ -67,6 +88,7 @@ public static class HelperPollerDiagnostics
     private static HashSet<string> s_disabled = new(StringComparer.OrdinalIgnoreCase);
     private static long s_nextCheckTicks;
     private static string? s_filePath;
+    private static string? s_fallbackFilePath;
     private static bool s_fromEnv;
 
     /// <summary>
@@ -115,17 +137,25 @@ public static class HelperPollerDiagnostics
     /// A non-empty argv/env value pins the set for the process lifetime; otherwise
     /// the switch file owns it and is re-read as the pollers tick.
     /// </summary>
-    public static void Configure(string? value, string? filePath)
+    public static void Configure(string? value, string? filePath, string? fallbackFilePath = null)
     {
         lock (s_gate)
         {
             s_filePath = filePath;
+            s_fallbackFilePath = fallbackFilePath;
             var pinned = Parse(value);
             s_fromEnv = pinned.Count > 0;
-            s_disabled = s_fromEnv ? pinned : ReadFile(filePath);
+            s_disabled = s_fromEnv ? pinned : ReadFile(filePath, fallbackFilePath);
             s_nextCheckTicks = Environment.TickCount64 + (long)RecheckInterval.TotalMilliseconds;
+            Interlocked.Increment(ref s_changeCount);
         }
     }
+
+    private static int s_changeCount;
+
+    /// <summary>Bumped whenever the effective switch set changes (including the
+    /// initial Configure), so a consumer can restart its own per-change window.</summary>
+    public static int ChangeCount => Volatile.Read(ref s_changeCount);
 
     public static bool IsDisabled(string poller)
     {
@@ -147,26 +177,57 @@ public static class HelperPollerDiagnostics
             if (s_fromEnv || Environment.TickCount64 < s_nextCheckTicks) return;
             s_nextCheckTicks = Environment.TickCount64 + (long)RecheckInterval.TotalMilliseconds;
 
-            var next = ReadFile(s_filePath);
+            var next = ReadFile(s_filePath, s_fallbackFilePath);
             if (next.SetEquals(s_disabled)) return;
             s_disabled = next;
+            Interlocked.Increment(ref s_changeCount);
             Log?.Invoke(FormatStartupLine(next));
         }
     }
 
     /// <summary>Missing or unreadable file means every poller runs - the default.</summary>
-    private static HashSet<string> ReadFile(string? path)
+    private static HashSet<string> ReadFile(string? path, string? fallbackPath = null)
     {
-        if (string.IsNullOrEmpty(path)) return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var primaryStatus = TryReadSingleFile(path, out var primary);
+        if (primaryStatus == ReadOutcome.Loaded) return primary;
+        if (primaryStatus == ReadOutcome.TransientError) return s_disabled;
+
+        var fallbackStatus = TryReadSingleFile(fallbackPath, out var fallback);
+        if (fallbackStatus == ReadOutcome.Loaded) return fallback;
+        if (fallbackStatus == ReadOutcome.TransientError) return s_disabled;
+
+        return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private enum ReadOutcome { AbsentOrDenied, Loaded, TransientError }
+
+    private static ReadOutcome TryReadSingleFile(string? path, out HashSet<string> result)
+    {
+        result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrEmpty(path)) return ReadOutcome.AbsentOrDenied;
         try
         {
-            return File.Exists(path) ? Parse(File.ReadAllText(path)) : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!File.Exists(path)) return ReadOutcome.AbsentOrDenied;
+            result = Parse(File.ReadAllText(path));
+            return ReadOutcome.Loaded;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return ReadOutcome.AbsentOrDenied;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return ReadOutcome.AbsentOrDenied;
+        }
+        catch (FileNotFoundException)
+        {
+            return ReadOutcome.AbsentOrDenied;
         }
         catch
         {
             // Mid-save read, or the file locked by the editor: keep the current
             // set rather than flipping every poller back on for one tick.
-            return s_disabled;
+            return ReadOutcome.TransientError;
         }
     }
 
@@ -180,10 +241,17 @@ public static class HelperPollerDiagnostics
         if (disabled.Count == 0) return "[helper-perf] all pollers enabled";
 
         var recognized = new List<string>();
+        var options = new List<string>();
         var unrecognized = new List<string>();
         foreach (var name in disabled)
         {
+            if (Array.Exists(Options, k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)))
+            {
+                options.Add(name);
+                continue;
+            }
             (Array.Exists(Known, k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase))
+                || Array.Exists(SubSwitches, k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase))
                 ? recognized
                 : unrecognized).Add(name);
         }
@@ -191,15 +259,19 @@ public static class HelperPollerDiagnostics
         var line = recognized.Count > 0
             ? $"[helper-perf] disabled: {string.Join(",", recognized)}"
             : "[helper-perf] all pollers enabled";
+        if (options.Count > 0)
+        {
+            line += $" (option on: {string.Join(",", options)})";
+        }
         if (unrecognized.Count > 0)
         {
-            line += $" (unrecognized, ignored: {string.Join(",", unrecognized)}; known: {string.Join(",", Known)})";
+            line += $" (unrecognized, ignored: {string.Join(",", unrecognized)}; known: {string.Join(",", Known)}; sub-switches: {string.Join(",", SubSwitches)})";
         }
         return line;
     }
 
-    public static string FormatSlowPass(string poller, double elapsedMs, int items) =>
-        $"[helper-perf] {poller} pass={elapsedMs:F1}ms items={items}";
+    public static string FormatSlowPass(string poller, double elapsedMs, int items, string? detail = null) =>
+        $"[helper-perf] {poller} pass={elapsedMs:F1}ms items={items}" + (detail is null ? "" : " " + detail);
 
     /// <summary>
     /// Rate-limited slow-pass line. Returns false when this poller already
@@ -207,7 +279,7 @@ public static class HelperPollerDiagnostics
     /// occurrence is counted and reported on the next line that does emit.
     /// Callers on several poller threads, so the gate is locked.
     /// </summary>
-    public static bool TryFormatSlowPass(string poller, double elapsedMs, int items, out string line)
+    public static bool TryFormatSlowPass(string poller, double elapsedMs, int items, out string line, string? detail = null)
     {
         int suppressed;
         lock (s_gate)
@@ -224,7 +296,7 @@ public static class HelperPollerDiagnostics
             s_slowPassGate[poller] = (now + (long)SlowPassLogInterval.TotalMilliseconds, 0);
         }
 
-        line = FormatSlowPass(poller, elapsedMs, items);
+        line = FormatSlowPass(poller, elapsedMs, items, detail);
         if (suppressed > 0) line += $" (+{suppressed} more in the last {SlowPassLogInterval.TotalSeconds:F0}s)";
         return true;
     }

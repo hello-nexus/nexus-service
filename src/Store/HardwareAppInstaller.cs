@@ -166,7 +166,7 @@ public sealed class HardwareAppInstaller : BackgroundService
     {
         var request = await ResolveAsync(appId, ct).ConfigureAwait(false);
         if (request is null) return false;
-        var result = await _installer.InstallAsync(request, ct).ConfigureAwait(false);
+        var result = await _installer.InstallAsync(request, ct, Nexus.Service.Telemetry.AppLifecycleTelemetry.ReasonAuto).ConfigureAwait(false);
         if (!result.Ok)
             ServiceLog.Warn($"[store] auto-install of {appId} failed: {result.Reason}");
         return result.Ok;
@@ -175,7 +175,7 @@ public sealed class HardwareAppInstaller : BackgroundService
     /// <summary>What to install: the catalog names the version, then the entitled path is tried for it so a signed-in owner still gets the purchase recorded. Null when nothing resolved, so the next tick retries.</summary>
     private async Task<StoreInstallRequest?> ResolveAsync(string appId, CancellationToken ct)
     {
-        var nexusVersion = BuildInfo.Version.TrimStart('v', 'V');
+        var nexusVersion = StoreCatalogProxy.ClientVersion(null);
         var latest = await StoreRelease.LatestAsync(_catalog, appId, nexusVersion, ct).ConfigureAwait(false);
         if (latest is null) return null;
         return await StoreRelease.ResolveAsync(_entitlements, appId, latest, nexusVersion, waiveAccount: true, ct).ConfigureAwait(false);

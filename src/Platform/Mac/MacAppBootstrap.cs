@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
+using Nexus.Service.Localization;
 using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Platform.Mac;
@@ -31,7 +32,7 @@ internal static class MacAppBootstrap
         // is built from AppKit + WebKit, no Chrome / Edge dependency.
         app.Lifetime.ApplicationStarted.Register(() =>
         {
-            try { MacAppWindow.OpenOrFocus(ServiceLaunchIntent.LocalDashboardUrl(servicePort)); }
+            try { MacAppWindow.OpenOrFocus(OpenAppRoute.LocalUrl(servicePort, Nexus.Service.Lifecycle.ReopenRoute.ConsumeFile())); }
             catch (Exception ex) { Console.Error.WriteLine($"[nexus-service] mac auto-open failed: {ex.Message}"); }
         });
 
@@ -55,7 +56,7 @@ internal static class MacAppBootstrap
                 if (!runLoopExited.Wait(RunLoopExitGrace))
                 {
                     Console.Error.WriteLine("[mac-app] run loop did not unwind after host stop; exiting");
-                    Environment.Exit(0);
+                    Environment.Exit(Nexus.Service.Lifecycle.HostFaultTracker.Shared.ExitCode);
                 }
             })
             { IsBackground = true, Name = "mac-exit-watchdog" };
@@ -63,7 +64,10 @@ internal static class MacAppBootstrap
         });
 
         // Start web host on background thread - returns immediately.
+        Nexus.Service.Lifecycle.HostFaultTracker.Shared.LatchOnStopping(app.Lifetime);
         var webTask = app.RunAsync();
+        MacAppWindow.ServicePort = servicePort;
+        Nexus.Service.Lifecycle.MacStartupProvider.EnsureCurrentPlist();
 
         var store = app.Services.GetRequiredService<IConfigStore>();
         var showIcon = store.Load().Monitoring.ShowMacStatusBarIcon;
@@ -79,7 +83,7 @@ internal static class MacAppBootstrap
             try
             {
                 var body = notice.FolderPath is { } folder
-                    ? $"{notice.Text} Saved to {AbbreviateHome(folder)}."
+                    ? $"{notice.Text} {ServiceText.Get("notice.savedTo", AbbreviateHome(folder))}"
                     : notice.Text;
                 Nexus.Service.Notifications.NotificationGate.SendOrHold(() => MacNotify.Send(notice.Title, body));
             }
@@ -89,7 +93,7 @@ internal static class MacAppBootstrap
         var diagAlerts = app.Services.GetRequiredService<Nexus.Service.Diagnostics.DiagnosticsAlertService>();
         diagAlerts.AlertNeedsAttention += notice =>
         {
-            try { Nexus.Service.Notifications.NotificationGate.SendOrHold(() => MacNotify.Send(notice.Title, notice.Text)); }
+            try { Nexus.Service.Notifications.NotificationGate.SendOrHold(() => MacNotify.Send(notice.Title, notice.Text), notice.Urgent); }
             catch { /* best-effort */ }
         };
 
@@ -98,26 +102,18 @@ internal static class MacAppBootstrap
         // brought forward, never reloaded off the page it is on.
         void OpenWindow()
         {
-            var route = Nexus.Service.Routes.SessionRoutes.LastRoute;
-            // Any localhost caller can POST the route, and a URL NSURL rejects
-            // leaves a fresh window blank; "/" falls back to the SPA restore.
-            var usable = route.StartsWith("/system/", StringComparison.Ordinal)
-                && route.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.' or ':');
-            MacAppWindow.OpenOrFocus(
-                usable
-                    ? $"http://localhost:{servicePort}{route}"
-                    : ServiceLaunchIntent.LocalDashboardUrl(servicePort),
-                navigateIfOpen: false);
+            MacAppWindow.OpenOrFocus(Nexus.Service.Routes.SessionRoutes.LastRouteUrl(servicePort), navigateIfOpen: false);
         }
 
         MacStatusBar.Initialize(
             iconPath,
             onOpenDashboard: OpenWindow,
             onOpenSettings: () => MacAppWindow.OpenOrFocus($"http://localhost:{servicePort}/system/settings"),
-            onOpenDevices: () => MacAppWindow.OpenOrFocus($"http://localhost:{servicePort}/system/devices"),
+            onOpenDevices: () => MacAppWindow.OpenOrFocus($"http://localhost:{servicePort}/system/hardware"),
             onQuit: () =>
             {
                 Console.WriteLine("[nexus-service] quit requested from status bar");
+                Nexus.Service.Lifecycle.MacStartupProvider.DetachFromLaunchdForQuit();
                 _ = app.StopAsync();
                 MacStatusBar.StopRunLoop();
             },
@@ -133,6 +129,21 @@ internal static class MacAppBootstrap
         {
             screenTime.AttachWorkspaceObserver();
         }
+
+        // Host light/dark is the only source of Theme.ResolvedThemeMode; seeds at
+        // startup and follows OS changes.
+        var themeHub = app.Services.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>();
+        MacHostTheme.Start(dark =>
+        {
+            try
+            {
+                if (HostThemeSync.Apply(store, dark))
+                {
+                    Nexus.Service.Sockets.PanelTopics.BroadcastPrefs(themeHub);
+                }
+            }
+            catch (Exception ex) { Console.Error.WriteLine($"[mac-theme] apply failed: {ex.Message}"); }
+        });
 
         // Lock-screen wake-on-input, as TrayBootstrap wires the Windows helper's
         // poll: one watch runs while any consumer wants it, and every input
@@ -158,9 +169,19 @@ internal static class MacAppBootstrap
         var idleDim = app.Services.GetService<Nexus.Service.Lighting.IdleDim.IdleDimController>();
         idleDim?.Watch = new MacIdleDimWatch(idleDim);
 
+        string? shownLanguage = store.Load().Theme.Language;
         store.OnChanged += () =>
         {
             try { MacStatusBar.SetVisible(store.Load().Monitoring.ShowMacStatusBarIcon); }
+            catch { /* best-effort */ }
+            try
+            {
+                var language = store.Load().Theme.Language;
+                if (!string.Equals(System.Threading.Interlocked.Exchange(ref shownLanguage, language), language, StringComparison.Ordinal))
+                {
+                    MacStatusBar.RefreshMenuLanguage();
+                }
+            }
             catch { /* best-effort */ }
         };
 
@@ -170,8 +191,18 @@ internal static class MacAppBootstrap
         runLoopExited.Set();
 
         // After the run loop exits, wait for the web host to finish shutting down.
+        // launchd relaunches only on a non-zero exit: a user Quit exits 0, a faulted host task exits 1.
+        // A host stopped by a failing background service exits 1 too (HostFaultTracker).
         try { webTask.GetAwaiter().GetResult(); }
-        catch { /* shutdown */ }
-        return 0;
+        catch (OperationCanceledException)
+        {
+            // A stop that cancelled the host task is a clean exit.
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[mac-app] web host failed: {ex.Message}");
+            return 1;
+        }
+        return Nexus.Service.Lifecycle.HostFaultTracker.Shared.ExitCode;
     }
 }

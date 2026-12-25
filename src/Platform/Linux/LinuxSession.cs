@@ -39,6 +39,9 @@ public static partial class LinuxSession
     /// <summary>The session user's primary gid; pairs with <see cref="SessionUid"/>.</summary>
     public static uint? SessionGid { get; private set; }
 
+    /// <summary>The adopted session user's home, null when the lookup failed. Set before <see cref="SessionUid"/>.</summary>
+    public static string? SessionHome { get; private set; }
+
     /// <summary>The adopted session's X11 <c>DISPLAY</c>, null on Wayland. Kept out
     /// of this process's environment (see <see cref="Apply"/>); browsers get it from
     /// <see cref="ApplySessionDisplayEnv"/>.</summary>
@@ -73,6 +76,9 @@ public static partial class LinuxSession
     private const int SessionPollFastMs = 2_000;
     private const int SessionPollSlowMs = 30_000;
     private const int SessionFastWindowMs = 2 * 60 * 1000;
+    // How long a wayland session may sit without a socket in its runtime dir before
+    // it is adopted anyway with the default display name.
+    internal const int WaylandSocketGraceMs = 45_000;
 
     public static void AdoptActiveSessionEnv()
     {
@@ -98,12 +104,44 @@ public static partial class LinuxSession
             return;
         }
 
+        var (decision, wait) = NextAdoption(null, s.Uid, s.Type, s.Wayland, Environment.TickCount64);
+        if (decision == AdoptDecision.Defer)
+        {
+            Console.Error.WriteLine(DeferLog);
+            StartSessionWatch(wait);
+            return;
+        }
+
         Apply(s);
+    }
+
+    private const string DeferLog = "[session] root daemon: wayland session is active but its compositor socket is not up yet; waiting for it before adopting";
+
+    internal enum AdoptDecision { None, Defer, Adopt, AdoptGuess }
+
+    /// <summary>When a socketless wayland session was first seen; keyed on its uid so a
+    /// different session restarts the clock.</summary>
+    internal readonly record struct SocketWait(uint Uid, long SinceMs);
+
+    /// <summary>One poll's adoption decision. A wayland session without a compositor
+    /// socket is deferred for <see cref="WaylandSocketGraceMs"/> (adopting early would
+    /// freeze a guessed WAYLAND_DISPLAY that adoption never corrects), then adopted
+    /// with the guess. Any other session adopts at once; no session, or one that is
+    /// not socketless wayland, clears the wait.</summary>
+    internal static (AdoptDecision Decision, SocketWait? Wait) NextAdoption(
+        SocketWait? wait, uint? uid, string? sessionType, string? waylandSocket, long nowMs)
+    {
+        if (uid is not { } u)
+            return (AdoptDecision.None, null);
+        if (!string.Equals(sessionType, "wayland", StringComparison.Ordinal) || waylandSocket is not null)
+            return (AdoptDecision.Adopt, null);
+        var current = wait is { } w && w.Uid == u ? w : new SocketWait(u, nowMs);
+        return (nowMs - current.SinceMs < WaylandSocketGraceMs ? AdoptDecision.Defer : AdoptDecision.AdoptGuess, current);
     }
 
     // Poll for the session the daemon booted without, then adopt it and let the
     // session-bound subsystems re-arm.
-    private static void StartSessionWatch()
+    private static void StartSessionWatch(SocketWait? wait = null)
     {
         var t = new Thread(() =>
         {
@@ -115,9 +153,15 @@ public static partial class LinuxSession
                 waited += nap;
                 SessionInfo? found;
                 try { found = Detect(); }
-                catch { continue; }
-                if (found is null)
+                catch { found = null; }
+                var (decision, next) = NextAdoption(wait, found?.Uid, found?.Type, found?.Wayland, Environment.TickCount64);
+                if (decision == AdoptDecision.Defer && next != wait)
+                    Console.Error.WriteLine(DeferLog);
+                wait = next;
+                if (found is null || decision is AdoptDecision.None or AdoptDecision.Defer)
                     continue;
+                if (decision == AdoptDecision.AdoptGuess)
+                    Console.Error.WriteLine("[session] root daemon: no wayland socket appeared; adopting with the default display name");
                 Apply(found);
                 try { SessionAdopted?.Invoke(); }
                 catch (Exception ex)
@@ -157,6 +201,7 @@ public static partial class LinuxSession
         SessionXauthority = s.Xauthority;
         // Set last: LinuxPanelKioskHost.Reconcile reads a null SessionUid as "no session yet".
         SessionGid = s.Gid;
+        SessionHome = string.IsNullOrEmpty(s.Home) ? null : s.Home;
         SessionUid = s.Uid;
 
         Console.Error.WriteLine($"[session] root daemon adopted {s.Type ?? "unknown"} session of uid {s.Uid} (home {s.Home}, wayland {s.Wayland ?? "none"}, display {s.Display ?? "none"})");
@@ -271,16 +316,27 @@ public static partial class LinuxSession
     /// WITHOUT resetting env, so the child inherits our adopted
     /// XDG_RUNTIME_DIR/WAYLAND_DISPLAY and runs inside the user's compositor.
     /// Chromium refuses to run as root, and a root GUI client in a user's
-    /// session is wrong anyway. Pass-through when not a root daemon.
+    /// session is wrong anyway. Pass-through ONLY when not running as root;
+    /// a root daemon with no adopted session fails closed (audit H3).
     /// </summary>
     public static (string File, List<string> Args) WrapSpawnAsSessionUser(string file, List<string> args)
+        => WrapSpawnAsSessionUserCore(file, args, IsRootDaemon || (OperatingSystem.IsLinux() && IsRoot()), SessionUid, SessionGid);
+
+    internal static (string File, List<string> Args) WrapSpawnAsSessionUserCore(
+        string file, List<string> args, bool runningAsRoot, uint? sessionUid, uint? sessionGid)
     {
-        if (SessionUid is null || SessionGid is null)
+        if (sessionUid is null || sessionGid is null)
+        {
+            if (runningAsRoot)
+            {
+                throw new InvalidOperationException("Refusing to spawn user-session command as root without an adopted graphical session.");
+            }
             return (file, args);
+        }
         var wrapped = new List<string>
         {
-            "--reuid", SessionUid.Value.ToString(),
-            "--regid", SessionGid.Value.ToString(),
+            "--reuid", sessionUid.Value.ToString(),
+            "--regid", sessionGid.Value.ToString(),
             "--init-groups", "--", file,
         };
         wrapped.AddRange(args);
@@ -434,6 +490,59 @@ public static partial class LinuxSession
         }
     }
 
+    /// <summary>
+    /// Executes <paramref name="action"/> with effective uid/gid dropped to the
+    /// adopted graphical session user, then restores root. Fails closed with
+    /// <see cref="UnauthorizedAccessException"/> when running as a root daemon
+    /// without an adopted session or when privilege drop fails (audit H4).
+    /// Pass-through when not running as root.
+    /// </summary>
+    public static T RunAsSessionUser<T>(Func<T> action)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return action();
+        }
+        var runningAsRoot = IsRootDaemon || IsRoot();
+        if (!runningAsRoot)
+        {
+            return action();
+        }
+        var uid = SessionUid;
+        var gid = SessionGid;
+        if (uid is null || gid is null)
+        {
+            throw new UnauthorizedAccessException("Cannot access user files as root without an adopted graphical session.");
+        }
+        lock (EuidGate)
+        {
+            if (setegid(gid.Value) != 0)
+            {
+                throw new UnauthorizedAccessException("Could not drop effective gid to session user.");
+            }
+            if (seteuid(uid.Value) != 0)
+            {
+                if (setegid(0) != 0)
+                    Environment.FailFast("[session] could not restore root egid after failed seteuid");
+                throw new UnauthorizedAccessException("Could not drop effective uid to session user.");
+            }
+            try
+            {
+                return action();
+            }
+            finally
+            {
+                if (seteuid(0) != 0)
+                    Environment.FailFast("[session] could not restore root euid after user-context operation");
+                if (setegid(0) != 0)
+                    Environment.FailFast("[session] could not restore root egid after user-context operation");
+            }
+        }
+    }
+
     [LibraryImport("libc", SetLastError = true)]
     private static partial int seteuid(uint uid);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int setegid(uint gid);
 }

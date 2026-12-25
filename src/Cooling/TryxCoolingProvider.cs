@@ -54,8 +54,7 @@ public sealed class TryxCoolingProvider : IFanControlProvider, ICoolingProvider,
                 Rpm = fanRpm,
                 Mode = target is null ? FanModes.Auto : FanModes.Manual,
                 Kind = FanKinds.Fan,
-                // It sits on the AIO's pump head; with no pump channel on this device to mark it,
-                // say so here, so presets leave it to its own config by default.
+                // The fan sits on the pump head.
                 IsAio = true,
                 DeviceId = DeviceId,
                 DeviceName = DeviceName,
@@ -94,6 +93,9 @@ public sealed class TryxCoolingProvider : IFanControlProvider, ICoolingProvider,
     }
 
     public void ReleaseAll() => _hub.ReleaseCoolerFan();
+
+    public void HandBackForShutdown(TimeSpan budget) =>
+        _hub.ReleaseCoolerFanForShutdown(budget, ShutdownHandBack.SafeFanDuty);
 
     // The ramp would take the fan to 0%, so it is not calibrated.
     public Task<IReadOnlyList<FanCalibration>> CalibrateAsync(

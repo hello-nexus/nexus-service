@@ -25,14 +25,14 @@ public static class DeckInstanceResolver
         return settings.Presets.Find(p => p.Id == instance.ActivePresetId);
     }
 
-    /// <summary>The mode an instance is in ("custom" | "recentApps" | "appAware"); unrecognized or missing resolves to "custom".</summary>
+    /// <summary>The mode an instance is in ("custom" | "recentApps" | "appAware" | "pageSwitcher"); unrecognized or missing resolves to "custom".</summary>
     public static string ResolveMode(StreamDeckSettings settings, string instanceId)
     {
         if (!settings.Instances.TryGetValue(instanceId, out var instance))
         {
             return "custom";
         }
-        return instance.Mode is "custom" or "recentApps" or "appAware" ? instance.Mode : "custom";
+        return instance.Mode is "custom" or "recentApps" or "appAware" or "pageSwitcher" ? instance.Mode : "custom";
     }
 
     /// <summary>
@@ -40,11 +40,11 @@ public static class DeckInstanceResolver
     /// targetRows grid, or an empty single-page config when the instance has
     /// no resolvable preset.
     /// </summary>
-    public static DeckConfig ResolveFittedConfig(StreamDeckSettings settings, string instanceId, int targetCols, int targetRows, DeckTargetKind kind)
+    public static DeckConfig ResolveFittedConfig(StreamDeckSettings settings, string instanceId, int targetCols, int targetRows, DeckTargetKind kind, bool pageNav = true, PageKeysOff? pageKeysOff = null)
     {
         var preset = ResolveActivePreset(settings, instanceId);
         return preset is null
             ? new DeckConfig()
-            : DeckConfigNavigation.FitToGrid(preset.Cols, preset.Rows, preset.Deck, targetCols, targetRows, kind);
+            : DeckConfigNavigation.FitToGrid(preset.Cols, preset.Rows, preset.Deck, targetCols, targetRows, kind, pageNav, pageKeysOff);
     }
 }

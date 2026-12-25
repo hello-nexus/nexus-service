@@ -46,6 +46,10 @@ public class QSeriesLinkStatus : ApiResponse
     /// service can do clears this.</summary>
     public bool HostRebootPending { get; set; }
 
+    /// <summary>adb lists the panel as unauthorized: it refuses this PC's adb
+    /// key, which a USB reset does not change.</summary>
+    public bool AdbUnauthorized { get; set; }
+
     /// <summary>The panel is being held asleep because the desktop session is
     /// locked, so a screen-on request will not light it until the unlock.</summary>
     public bool SleepingForSessionLock { get; set; }

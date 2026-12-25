@@ -214,6 +214,13 @@ public static class CloudRoutes
             return CloudResult(result);
         });
 
+        app.MapPost("/cloud/sync/library-decision", async (CloudLibraryDecisionBody body, CloudProfileSyncService sync, CancellationToken ct) =>
+        {
+            // The service's decision event refetches connected UIs.
+            var result = await sync.ResolveLibraryDecisionAsync(body.Keep, body.AccountId, ct).ConfigureAwait(false);
+            return CloudResult(result);
+        });
+
         app.MapPost("/cloud/sync/resolve", async (CloudSyncResolveBody body, CloudProfileSyncService sync, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.ProfileId) || string.IsNullOrWhiteSpace(body.Choice))
@@ -268,6 +275,10 @@ public static class CloudRoutes
                 PanelTopics.BroadcastPrefs(hub);
                 PanelTopics.BroadcastLighting(hub);
                 PanelTopics.BroadcastCooling(hub);
+            }
+            if (result.Success && result.PcSetup is { } setupOutcome)
+            {
+                return Results.Ok(new CloudImportResponse { PcSetup = setupOutcome });
             }
             return CloudResult(result);
         });
@@ -432,7 +443,7 @@ public static class CloudRoutes
     }
 
     /// <summary>Reads a request body up to maxBytes, checking the running total after every chunk so a chunked upload (no Content-Length) never buffers unbounded memory before the size check runs.</summary>
-    private static async Task<(byte[]? Bytes, bool TooLarge)> ReadBoundedAsync(Stream source, long maxBytes, CancellationToken ct)
+    internal static async Task<(byte[]? Bytes, bool TooLarge)> ReadBoundedAsync(Stream source, long maxBytes, CancellationToken ct)
     {
         using var ms = new MemoryStream();
         var buffer = new byte[81920];

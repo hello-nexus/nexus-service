@@ -2,11 +2,13 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using Nexus.Service.Activity;
 using Nexus.Service.Deck;
+using Nexus.Service.Localization;
 using Nexus.Service.Peripherals.StreamDeck;
 using Nexus.Service.Platform;
 using Nexus.Service.Serialization;
@@ -89,7 +91,9 @@ public sealed class DeckKeyRenderer
     /// </summary>
     public DeckKeyRender RenderWithPreview(DeckSlot slot, bool isToggleOn, StreamDeckModel model, int orientation, bool selected = false)
     {
-        var cacheKey = $"{ComputeContentHash(slot, isToggleOn)}|{model.ProductId}|{orientation}|{selected}";
+        // The hotkey face is drawn in the UI language, which the slot JSON does not carry.
+        var faceLanguage = slot.Icon is null && slot.Action is { Type: "hotkey" } ? ServiceText.Current() : "";
+        var cacheKey = $"{ComputeContentHash(slot, isToggleOn)}|{model.ProductId}|{orientation}|{selected}|{faceLanguage}";
         lock (_cacheLock)
         {
             if (_cache.TryGetValue(cacheKey, out var cached))
@@ -151,6 +155,26 @@ public sealed class DeckKeyRenderer
         }
         DrawGlyph(canvas, lucide, size / 2f, size / 2f);
         return canvas;
+    }
+
+    /// <summary>A stored deck image cover-fit to width x height (its still frame for an animated one); null when missing or undecodable. Caller disposes.</summary>
+    public SKBitmap? RenderStoredCover(string imageId, int width, int height)
+    {
+        if (width <= 0 || height <= 0 || _imageStore.TryLoadStill(imageId) is not { } still || DecodeStored(imageId, still) is not { } source)
+        {
+            return null;
+        }
+        using (source)
+        {
+            var image = RenderKit.NewImage(width, height, SKColors.Black);
+            var scale = Math.Max((float)width / source.Width, (float)height / source.Height);
+            var w = Math.Max(1, (int)MathF.Round(source.Width * scale));
+            var h = Math.Max(1, (int)MathF.Round(source.Height * scale));
+            using var resized = RenderKit.Resize(source, w, h);
+            using var canvas = new SKCanvas(image);
+            RenderKit.DrawImage(canvas, resized, (int)MathF.Round((width - w) / 2f), (int)MathF.Round((height - h) / 2f));
+            return image;
+        }
     }
 
     private static readonly ConcurrentDictionary<string, byte> UndecodableWarned = new(StringComparer.Ordinal);
@@ -340,6 +364,13 @@ public sealed class DeckKeyRenderer
             return;
         }
 
+        if (icon is null && action is { Type: "hotkey" } && !(!string.IsNullOrEmpty(display.Label) && ResolveTitleStyle(display.Title).Show)
+            && DeckHotkeyFace.For(action.Keys, DeckHotkeyFace.HostPlatform, KeyWord) is { } face)
+        {
+            PaintHotkeyFace(image, face, size);
+            return;
+        }
+
         var name = icon is { Kind: "lucide" } ? icon.Value : DeckIconDefaults.AutoIconName(action, display.IsFolder);
         var lucide = LoadLucide(name, target);
         if (lucide is not null)
@@ -368,6 +399,78 @@ public sealed class DeckKeyRenderer
     // Linux executables carry no extension (a Recent Apps entry's /proc/<pid>/exe target); the icon provider keys on the basename.
     private static bool IsExecutablePath(string path) =>
         ExecutablePathRegex.IsMatch(path) || (OperatingSystem.IsLinux() && !Path.HasExtension(path) && File.Exists(path));
+
+    private static string KeyWord(string name) => ServiceText.Get("key." + name);
+
+    /// <summary>Modifier lines over the key lines at DeckHotkeyFace.Layout, each shrunk to the key's width; matches nexus-web DeckGrid's .keyFace.</summary>
+    private static void PaintHotkeyFace(SKBitmap image, (IReadOnlyList<string> Mods, string Key) face, int size)
+    {
+        var maxWidth = size * 0.86f;
+        var layout = DeckHotkeyFace.Layout(face.Mods, face.Key);
+        SKFont Fit(string text, float fraction)
+        {
+            var typeface = FaceTypeface(text);
+            var px = size * fraction;
+            using (var probe = RenderKit.CreateFont(typeface, px, bold: true))
+            {
+                var width = RenderKit.MeasureWidth(text, probe);
+                if (width > maxWidth)
+                {
+                    px *= maxWidth / width;
+                }
+            }
+            // A new font, not SKFont.Size: the bundled libSkiaSharp has no sk_font_set_size.
+            return RenderKit.CreateFont(typeface, px, bold: true);
+        }
+        var modsPitch = size * layout.ModsSize * LineHeight;
+        var keyPitch = size * layout.KeySize * LineHeight;
+        var gap = layout.Mods.Count > 0 ? size * 0.04f : 0f;
+        var y = (size - layout.Mods.Count * modsPitch - gap - layout.Key.Count * keyPitch) / 2f;
+        using var canvas = new SKCanvas(image);
+        foreach (var mod in layout.Mods)
+        {
+            using var font = Fit(mod, layout.ModsSize);
+            RenderKit.DrawCentered(canvas, mod, font, SKColors.White, new SKPoint(size / 2f, y + modsPitch / 2f));
+            y += modsPitch;
+        }
+        y += gap;
+        foreach (var line in layout.Key)
+        {
+            using var font = Fit(line, layout.KeySize);
+            RenderKit.DrawCentered(canvas, line, font, SKColors.White, new SKPoint(size / 2f, y + keyPitch / 2f));
+            y += keyPitch;
+        }
+    }
+
+    /// <summary>nexus-web's --leading-tight, which the face layout's fit assumes.</summary>
+    private const float LineHeight = 1.25f;
+
+    // Skia draws no fallback glyphs, so CJK key names need a CJK family and the macOS key glyphs (⌘ ⌥ ⇧ ⌃ ⎋) Apple Symbols.
+    private static SKTypeface FaceTypeface(string text)
+    {
+        if (text.Any(c => c >= '\u2E80'))
+        {
+            string[] families = ServiceText.Current() switch
+            {
+                "ko" => new[] { "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR" },
+                "zh-CN" => new[] { "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC" },
+                "zh-TW" => new[] { "Microsoft JhengHei UI", "PingFang TC", "Noto Sans CJK TC" },
+                _ => new[] { "Yu Gothic UI", "Hiragino Sans", "Noto Sans CJK JP" },
+            };
+            foreach (var name in families)
+            {
+                if (RenderKit.TryFamily(name) is { } cjk)
+                {
+                    return cjk;
+                }
+            }
+        }
+        if (OperatingSystem.IsMacOS() && text.Any(c => c is >= '\u2190' and <= '\u21FF' or >= '\u2300' and <= '\u23FF') && RenderKit.TryFamily("Apple Symbols") is { } symbols)
+        {
+            return symbols;
+        }
+        return RenderKit.ResolveFont();
+    }
 
     private static void PaintEmoji(SKBitmap image, string emoji, int size, int target)
     {

@@ -16,6 +16,14 @@ public class LightingDevicesCatalogTests
             "the embedded resource is likely missing or stale");
     }
 
+    [Theory]
+    [InlineData(0x1532, 0x0F2C)]
+    [InlineData(0x1532, 0x02D0)]
+    public void OpenRgbUsbIds_IncludesRazerDevicesAddedForReplugRedetect(int vid, int pid)
+    {
+        Assert.Contains((vid << 16) | pid, LightingDevicesCatalog.OpenRgbUsbIds);
+    }
+
     [Fact]
     public void Catalog_ContainsKnownHidDeviceWithVidPid()
     {
@@ -51,6 +59,30 @@ public class LightingDevicesCatalogTests
         var withPid = openRgb.Count(d => d.ProductId != "-");
 
         Assert.True(withPid > 1000, $"expected >1000 OpenRGB rows with a USB PID, got {withPid} of {openRgb.Count}");
+    }
+
+    [Theory]
+    [InlineData("HX550i", "0x1C03")]
+    [InlineData("HX650i", "0x1C04")]
+    [InlineData("HX750i", "0x1C05")]
+    [InlineData("HX850i", "0x1C06")]
+    [InlineData("HX1000i", "0x1C07")]
+    [InlineData("HX1000i", "0x1C1E")]
+    [InlineData("HX1200i", "0x1C08")]
+    [InlineData("HX1500i", "0x1C1F")]
+    [InlineData("RM550i", "0x1C09")]
+    [InlineData("RM650i", "0x1C0A")]
+    [InlineData("RM750i", "0x1C0B")]
+    [InlineData("RM850i", "0x1C0C")]
+    [InlineData("RM1000i", "0x1C0D")]
+    public void Catalog_ListsCorsairPsuFanControl(string model, string pid)
+    {
+        var device = Assert.Single(
+            LightingDevicesCatalog.All,
+            d => d.Source == "nexus" && d.Vendor == "Corsair" && d.ProductId == pid && d.VendorId == "0x1B1C");
+
+        Assert.Equal(model + " PSU", device.Model);
+        Assert.Equal("fan", device.Category);
     }
 
     [Fact]
@@ -121,9 +153,19 @@ public class LightingDevicesCatalogTests
     [InlineData("Lian Li", "HydroShift II LCD-S", "0x1CBE", "0xA034")]
     [InlineData("Lian Li", "HydroShift II OLED Curved", "0x1CBE", "0xA068")]
     [InlineData("Lian Li", "Strimer Wireless", "-", "-")]
+    [InlineData("Lian Li", "LANCOOL 217 INF", "-", "-")]
+#if WINDOWS
+    [InlineData("Lian Li", "EDGE Hub ADV", "0x39B0", "0x0101")]
+#endif
+    [InlineData("Asiahorse", "Umbra V1", "0x1A86", "0xFE05")]
     [InlineData("Asiahorse", "Umbra V2", "0x1A86", "0xFE04")]
     [InlineData("Tryx", "Panorama", "0x391A", "0x1011")]
     [InlineData("Aftershock", "Glacier Matrix 360", "0x38C1", "0x0026")]
+    [InlineData("ZMatrices", "MAX E87", "0x38C1", "0x0032")]
+    [InlineData("ZMatrices", "Arc", "0x3402", "0x0C08")]
+    [InlineData("DeepCool", "Mystique", "0x3633", "0x0009")]
+    [InlineData("Corsair", "Galleon 100 SD Keyboard", "0x1B1C", "0x2B0C")]
+    [InlineData("Corsair", "Galleon 100 SD Dials", "0x1B1C", "0x2B18")]
     [InlineData("Corsair", "iCUE LINK System Hub", "0x1B1C", "0x0C3F")]
     [InlineData("NZXT", "Kraken Z3", "0x1E71", "0x3008")]
     [InlineData("NZXT", "Kraken X3", "0x1E71", "0x2007")]
@@ -132,6 +174,7 @@ public class LightingDevicesCatalogTests
     // DDC-only panels: EDID identity, no USB function, so no VID/PID.
     [InlineData("HYTE", "Y70 Touch GW", "-", "-")]
     [InlineData("HYTE", "Y70 Ina Touch", "-", "-")]
+    [InlineData("ASUS", "ROG STRIX LC III LCD", "0x0B05", "0x1B4F")]
     [InlineData("iBUYPOWER", "MiniHub", "0x3402", "0x0900")]
     public void Catalog_ListsNativelyDrivenFirstPartyDevices(string vendor, string model, string vid, string pid)
     {
@@ -142,6 +185,35 @@ public class LightingDevicesCatalogTests
         Assert.Equal("nexus", device!.Source);
         Assert.Equal(vid, device.VendorId);
         Assert.Equal(pid, device.ProductId);
+    }
+
+    [Theory]
+    [InlineData("Umbra V1", "0xFE05")]
+    [InlineData("Umbra V2", "0xFE04")]
+    public void Catalog_ListsBothAsiahorseUmbraModelsAsFanControllers(string model, string pid)
+    {
+        var device = Assert.Single(
+            LightingDevicesCatalog.All,
+            d => d.Source == "nexus" && d.Vendor == "Asiahorse" && d.VendorId == "0x1A86" && d.ProductId == pid);
+
+        Assert.Equal(model, device.Model);
+        Assert.Equal("fan", device.Category);
+    }
+
+    [Theory]
+    [InlineData("SteelSeries Apex Pro TKL 2023 Wired", "0x1628", true)]
+    [InlineData("SteelSeries Apex Pro TKL Gen 3 Wired", "0x1642", true)]
+    [InlineData("SteelSeries Apex Pro TKL 2023 Wireless", "0x1630", false)]
+    [InlineData("SteelSeries Apex Pro TKL", "0x1614", false)]
+    public void The_apex_screen_adds_a_capability_without_renaming_the_keyboard(string name, string pid, bool screen)
+    {
+        var rows = LightingDevicesCatalog.All.Where(d => d.ProductId == pid && d.VendorId == "0x1038").ToList();
+        var row = Assert.Single(rows);
+
+        Assert.Equal("openrgb", row.Source);
+        Assert.Equal(name, $"{row.Vendor} {row.Model}");
+        Assert.Contains("rgb", row.Capabilities);
+        Assert.Equal(screen, row.Capabilities.Contains("screen"));
     }
 
     [Fact]
@@ -297,5 +369,24 @@ public class LightingDevicesCatalogTests
 
         Assert.Contains(rows, d => d.Vendor == "Cooler Master");
         Assert.DoesNotContain(rows, d => d.Vendor == "Cooler");
+    }
+
+    [Fact]
+    public void Catalog_EdgeHubAdvIsWindowsOnlyWithSensorsCapability()
+    {
+        var row = LightingDevicesCatalog.EdgeHubAdvRow;
+        Assert.Equal("nexus", row.Source);
+        Assert.Equal("Lian Li", row.Vendor);
+        Assert.Equal("EDGE Hub ADV", row.Model);
+        Assert.Equal("controller", row.Category);
+        Assert.Equal("0x39B0", row.VendorId);
+        Assert.Equal("0x0101", row.ProductId);
+        Assert.Equal(new[] { "sensors" }, row.Capabilities);
+
+#if WINDOWS
+        Assert.Contains(LightingDevicesCatalog.All, d => d.VendorId == "0x39B0" && d.ProductId == "0x0101");
+#else
+        Assert.DoesNotContain(LightingDevicesCatalog.All, d => d.VendorId == "0x39B0" && d.ProductId == "0x0101");
+#endif
     }
 }

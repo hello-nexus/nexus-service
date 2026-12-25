@@ -488,6 +488,25 @@ public class Slv3ProtocolTests
     }
 
     [Theory]
+    [InlineData(64, false)]
+    [InlineData(65, true)]
+    [InlineData(66, false)]
+    [InlineData(1, false)]
+    [InlineData(0xFF, false)]
+    public void IsLancool217DevType_is_65_only(byte devType, bool expected)
+    {
+        Assert.Equal(expected, Slv3Protocol.IsLancool217DevType(devType));
+    }
+
+    [Fact]
+    public void Lancool217_record_stays_an_unknown_fan_family_for_cooling()
+    {
+        Assert.Equal(Slv3FanFamily.Unknown, Slv3Protocol.ClassifyFanFamily(1));
+        Assert.False(Slv3Protocol.IsStrimerDevType(Slv3Protocol.DevTypeLancool217));
+        Assert.False(Slv3Protocol.IsHydroShiftDevType(Slv3Protocol.DevTypeLancool217));
+    }
+
+    [Theory]
     [InlineData(0, false)]
     [InlineData(9, false)]
     [InlineData(10, true)]
@@ -862,5 +881,18 @@ public class Slv3ProtocolTests
         Assert.False(Slv3Protocol.MacEquals(FanMac, MasterMac));
         Assert.True(Slv3Protocol.MacIsZero(new byte[6]));
         Assert.False(Slv3Protocol.MacIsZero(FanMac));
+    }
+
+    [Fact]
+    public void HydroShift_pwm_tuple_drives_radiator_fans_only_and_floors_at_the_fan_minimum()
+    {
+        var follow = Slv3Protocol.PwmFollowMotherboard;
+        var tuple = Slv3Protocol.BuildHydroShiftPwmTuple(new int?[] { 100, 5, null, 90 }, fanCount: 3);
+        Assert.Equal(new byte[] { 255, Slv3Protocol.EncodeDuty(10), follow, follow }, tuple);
+
+        // Fans beyond the reported count and the pump slot never take a port target.
+        Assert.Equal(new byte[] { 127, follow, follow, follow },
+            Slv3Protocol.BuildHydroShiftPwmTuple(new int?[] { 50, 50, 50, 50 }, fanCount: 1));
+        Assert.All(Slv3Protocol.BuildHydroShiftPwmTuple(new int?[] { null, null, null, null }, fanCount: 3), b => Assert.Equal(follow, b));
     }
 }

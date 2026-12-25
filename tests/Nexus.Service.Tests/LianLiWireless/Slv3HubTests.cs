@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using Nexus.Service.Peripherals.LianLiWireless;
 using Xunit;
@@ -28,6 +29,29 @@ public partial class Slv3HubTests
         Assert.True(hub.State.IsConnected);
         Assert.Equal(Convert.ToHexString(net.MasterMac), hub.State.MasterMac);
         Assert.Equal(Slv3LinkStatus.Ok, hub.State.LinkStatus);
+    }
+
+    [Fact]
+    public void A_bound_screen_without_a_saved_setting_is_scaled_from_the_default_brightness()
+    {
+        var calls = new List<(string Key, int Slider)>();
+        var hub = new Slv3Hub(new RoleDiscovery(), _ => new SilentTransport(Slv3DongleRole.Tx))
+        {
+            ScheduleScale = (key, slider) =>
+            {
+                calls.Add((key, slider));
+                return slider / 2;
+            },
+        };
+        var saved = new Dictionary<string, Slv3AioScreen> { ["AA"] = Slv3Protocol.AioScreenFrom(80, 0, "#FFFFFF", "#FFFFFF", "#FFFFFF", true, true, true, true, false) };
+
+        var scaled = hub.ScaleAios(new[] { "AA", "BB" }, saved);
+
+        Assert.Equal(new[] { "AA", "BB" }, calls.Select(c => c.Key));
+        Assert.Equal(Slv3AioScreen.Default.Brightness, calls[1].Slider);
+        Assert.Equal(40, scaled!["AA"]);
+        Assert.Equal(Slv3AioScreen.Default.Brightness / 2, scaled["BB"]);
+        Assert.DoesNotContain("CC", scaled.Keys);
     }
 
     // The device page renders the disconnected reason from LinkStatus, so each
@@ -198,7 +222,7 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public void A_fan_connected_by_USB_is_listed_flagged_and_never_bound_or_commanded()
+    public void A_fan_connected_by_USB_is_listed_flagged_and_never_commanded_until_bound()
     {
         var (hub, net, tx, _) = CreateConnectedHub();
         net.Fans.Add(new SimulatedFan { Mac = FanMac });
@@ -211,8 +235,6 @@ public partial class Slv3HubTests
         Assert.True(fan.WiredOwned);
         Assert.True(fan.UsbConnected);
         Assert.False(fan.BoundToUs);
-        Assert.False(ManualBind(hub, Convert.ToHexString(FanMac), out var error));
-        Assert.Equal(Slv3Hub.WiredOwnedError, error);
         var mac = Convert.ToHexString(FanMac);
         Assert.False(hub.SetPortDuty(mac, 0, 50));
         Assert.False(hub.Identify(mac));
@@ -222,7 +244,7 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public void A_wired_fan_that_is_bound_to_the_radio_can_be_released_but_not_driven()
+    public void A_wired_fan_that_is_bound_to_the_radio_is_driven_by_the_radio_and_can_be_released()
     {
         var (hub, net, _, _) = CreateConnectedHub();
         net.Fans.Add(new SimulatedFan { Mac = FanMac });
@@ -233,8 +255,12 @@ public partial class Slv3HubTests
 
         var mac = Convert.ToHexString(FanMac);
         hub.WiredOwned = m => string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
-        Assert.False(hub.SetPortDuty(mac, 0, 50));
-        Assert.False(ManualBind(hub, mac, out _));
+        Assert.True(hub.DriveTick());
+        Assert.True(hub.State.Fans[0].RadioDrivesUsb);
+        Assert.False(hub.State.Fans[0].WiredOwned);
+        Assert.False(hub.State.Fans[0].UsbConnected);
+        Assert.True(hub.SetPortDuty(mac, 0, 50));
+        Assert.True(ManualBind(hub, mac, out _));
         hub.SetLockBoundDevices(false);
         Assert.True(hub.Unbind(mac, out var error), error);
         for (var i = 0; i < 4; i++)
@@ -243,6 +269,7 @@ public partial class Slv3HubTests
         }
         Assert.False(hub.State.Fans[0].BoundToUs);
         Assert.True(hub.State.Fans[0].WiredOwned);
+        Assert.False(hub.State.Fans[0].RadioDrivesUsb);
     }
 
     [Fact]
@@ -482,6 +509,375 @@ public partial class Slv3HubTests
 
         Assert.Equal(Slv3Protocol.DefaultChannel, hub.State.Fans[0].Channel);
         Assert.Equal(4, hub.State.Fans[0].Slot);
+    }
+
+    [Fact]
+    public void A_wired_fan_bound_to_us_is_steered_back_by_reconcile_with_the_lock_on()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, _, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        hub.WiredOwned = m => string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4, Channel = 11 });
+
+        Ticks(hub, 2);
+
+        Assert.True(hub.State.Fans[0].RadioDrivesUsb);
+        Assert.Equal(Slv3Protocol.DefaultChannel, hub.State.Fans[0].Channel);
+        Assert.Equal(4, hub.State.Fans[0].Slot);
+    }
+
+    [Fact]
+    public void A_wired_fan_not_bound_to_us_is_left_alone_by_reconcile()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        hub.WiredOwned = m => string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, RxType = 254, Channel = 11 });
+        tx.SentFrames.Clear();
+
+        Ticks(hub, 3);
+
+        Assert.Equal(0, CountBindFrames(tx));
+        Assert.Equal(11, hub.State.Fans[0].Channel);
+    }
+
+    // A unit that was on the radio, then arrives on USB: the receiver reset the tests model.
+    private static (Slv3Hub Hub, FakeSlv3Network Net, FakeTxTransport Tx, Dictionary<string, int> Saved, ManualClock Clock, SimulatedFan Fan, Action Arrive) BoundUnitThatCanArriveOnUsb()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, saved, clock) = CreateOwnershipHub(new() { [mac] = 4 });
+        var wired = false;
+        hub.WiredOwned = m => wired && string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        Assert.True(hub.State.Fans[0].BoundToUs);
+        tx.SentFrames.Clear();
+        return (hub, net, tx, saved, clock, fan, () =>
+        {
+            wired = true;
+            fan.MasterMac = new byte[6];
+            fan.RxType = 254;
+        });
+    }
+
+    [Fact]
+    public void A_usb_unit_that_was_ours_and_reports_no_master_after_a_receiver_reset_is_bound_again()
+    {
+        var (hub, net, tx, saved, _, _, arrive) = BoundUnitThatCanArriveOnUsb();
+        arrive();
+        Ticks(hub, 3);
+
+        Assert.True(CountBindFrames(tx) >= 1);
+        Assert.True(hub.State.Fans[0].BoundToUs);
+        Assert.Equal(4, hub.State.Fans[0].Slot);
+        Assert.Equal(4, saved[Convert.ToHexString(FanMac)]);
+    }
+
+    [Fact]
+    public void A_usb_unit_that_reports_another_master_after_a_reset_is_left_alone()
+    {
+        var (hub, net, tx, _, _, fan, arrive) = BoundUnitThatCanArriveOnUsb();
+        arrive();
+        fan.MasterMac = OtherMasterMac;
+        fan.RxType = 2;
+        Ticks(hub, 5);
+
+        Assert.Equal(0, CountBindFrames(tx));
+        Assert.False(hub.State.Fans[0].BoundToUs);
+    }
+
+    [Fact]
+    public void A_usb_unit_the_user_unbound_is_not_bound_again_by_a_reset()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, _, fan, arrive) = BoundUnitThatCanArriveOnUsb();
+        hub.SetLockBoundDevices(false);
+        Assert.True(hub.Unbind(mac, out var error), error);
+        Ticks(hub, 4);
+        Assert.False(hub.State.Fans[0].BoundToUs);
+        tx.SentFrames.Clear();
+
+        arrive();
+        Ticks(hub, 5);
+
+        Assert.Equal(0, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void A_usb_unit_unbound_from_lconnect_with_no_arrival_or_rx_reopen_is_not_bound_again()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        hub.WiredOwned = m => string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        Assert.True(hub.State.Fans[0].BoundToUs);
+        tx.SentFrames.Clear();
+
+        fan.MasterMac = new byte[6];
+        fan.RxType = 254;
+        Ticks(hub, 5);
+
+        Assert.Equal(0, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void A_unit_released_elsewhere_before_a_later_usb_replug_is_not_bound_again()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        var wired = false;
+        hub.WiredOwned = m => wired && string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        Assert.True(hub.State.Fans[0].BoundToUs);
+
+        // Released from another app while still on the radio, then replugged by USB inside the reset window.
+        fan.MasterMac = new byte[6];
+        fan.RxType = 254;
+        Ticks(hub, 3);
+        tx.SentFrames.Clear();
+        wired = true;
+        Ticks(hub, 5);
+
+        Assert.Equal(0, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void An_unbound_report_long_after_the_usb_arrival_is_not_tied_to_it()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, clock) = CreateOwnershipHub(new() { [mac] = 4 });
+        var wired = false;
+        hub.WiredOwned = m => wired && string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        // The unit arrives on USB still bound; the unbind comes well after the reset window.
+        wired = true;
+        Ticks(hub, 2);
+        clock.AdvanceMs(Slv3Hub.RebindResetWindowMs + 1_000);
+        tx.SentFrames.Clear();
+        fan.MasterMac = new byte[6];
+        fan.RxType = 254;
+        Ticks(hub, 5);
+
+        Assert.Equal(0, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void An_rx_reopen_from_a_busy_spell_is_not_a_reset_for_a_usb_unit_that_reports_unbound()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var clock = new ManualClock();
+        var net = new FakeSlv3Network();
+        var tx = new FakeTxTransport(net);
+        var rx = new FakeRxTransport(net);
+        var rxOpens = 0;
+        var hub = new Slv3Hub(new FakeDiscovery(), port =>
+        {
+            if (port.Role == Slv3DongleRole.Tx) return tx;
+            rxOpens++;
+            return rx;
+        }, clock.NowMs) { ConfirmNewChains = false };
+        Assert.True(hub.EnsureConnected());
+        hub.OwnedDevicesLoad = () => new Dictionary<string, int> { [mac] = 4 };
+        hub.WiredOwned = m => string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+
+        rx.BusyReads = true;
+        for (var i = 0; i < 121; i++)
+        {
+            clock.AdvanceMs(5_000);
+            Assert.True(hub.PollTick());
+        }
+        Assert.True(rxOpens >= 2);
+        rx.BusyReads = false;
+        tx.SentFrames.Clear();
+        fan.MasterMac = new byte[6];
+        fan.RxType = 254;
+        Ticks(hub, 3);
+
+        Assert.Equal(0, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void A_receiver_arrival_reported_from_the_usb_side_ties_an_unbound_report_to_a_reset()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        hub.WiredOwned = m => string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        tx.SentFrames.Clear();
+
+        // Steadily USB-owned, so no record transition: only the USB side saw the replug.
+        hub.NoteWiredArrival(mac);
+        fan.MasterMac = new byte[6];
+        fan.RxType = 254;
+        Ticks(hub, 3);
+
+        Assert.True(CountBindFrames(tx) >= 1);
+    }
+
+    [Fact]
+    public void A_unit_whose_record_left_the_list_during_a_replug_and_returns_unbound_is_an_arrival()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, clock) = CreateOwnershipHub(new() { [mac] = 4 });
+        var wired = false;
+        hub.WiredOwned = m => wired && string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        wired = true;
+        Ticks(hub, 2);
+
+        // The unit vanishes long enough for its record to expire, then returns unbound, USB-owned throughout.
+        net.Fans.Clear();
+        for (var i = 0; i < 60; i++)
+        {
+            clock.AdvanceMs(1_000);
+            Assert.True(hub.DriveTick());
+        }
+        Assert.Empty(hub.State.Fans);
+        fan.MasterMac = new byte[6];
+        fan.RxType = 254;
+        net.Fans.Add(fan);
+        tx.SentFrames.Clear();
+        Ticks(hub, 4);
+
+        Assert.True(CountBindFrames(tx) >= 1);
+    }
+
+    [Fact]
+    public void A_usb_unit_that_keeps_losing_its_binding_is_rebound_three_times_an_hour_then_left_alone()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, clock) = CreateOwnershipHub(new() { [mac] = 4 });
+        var wired = false;
+        hub.WiredOwned = m => wired && string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+
+        for (var cycle = 1; cycle <= 4; cycle++)
+        {
+            wired = false;
+            Ticks(hub, 1);
+            tx.SentFrames.Clear();
+            wired = true;
+            fan.MasterMac = new byte[6];
+            fan.RxType = 254;
+            Ticks(hub, 3);
+            Assert.Equal(cycle <= 3, CountBindFrames(tx) >= 1);
+            Assert.Equal(cycle <= 3, hub.State.Fans[0].BoundToUs);
+            if (cycle > 3)
+            {
+                break;
+            }
+            clock.AdvanceMs(30_000);
+        }
+    }
+
+    [Fact]
+    public void A_usb_unit_this_hub_unbound_itself_is_not_bound_again_by_a_reset()
+    {
+        // Two wired units on one slot with the lock off: the hub unbinds the loser for the conflict.
+        var macA = Convert.ToHexString(FanMac);
+        var otherMac = Convert.FromHexString("A1A2A3A4A5A6");
+        var macB = Convert.ToHexString(otherMac);
+        var (hub, net, tx, _, _) = CreateOwnershipHub();
+        var wired = false;
+        hub.WiredOwned = m => wired;
+        var a = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        var b = new SimulatedFan { Mac = otherMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(a);
+        net.Fans.Add(b);
+        hub.SetLockBoundDevices(false);
+        Ticks(hub, 2);
+        wired = true;
+        Ticks(hub, 12);
+        var unbound = net.Fans.Find(f => Slv3Protocol.MacIsZero(f.MasterMac));
+        Assert.NotNull(unbound);
+        tx.SentFrames.Clear();
+
+        // A reset arrives for the unbound one; it must stay unbound.
+        wired = false;
+        Ticks(hub, 1);
+        wired = true;
+        Ticks(hub, 5);
+
+        Assert.True(Slv3Protocol.MacIsZero(unbound!.MasterMac));
+        Assert.Equal(0, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void A_rebind_a_usb_unit_never_takes_is_resent_every_three_seconds_and_given_up_after_the_pending_timeout()
+    {
+        var (hub, net, tx, _, clock, fan, arrive) = BoundUnitThatCanArriveOnUsb();
+        arrive();
+        fan.IgnoresBind = true;
+        var elapsed = 0L;
+        void Run(long ms)
+        {
+            for (var end = elapsed + ms; elapsed < end; elapsed += 1_000)
+            {
+                clock.AdvanceMs(1_000);
+                Assert.True(hub.DriveTick());
+            }
+        }
+
+        Run(10_000);
+        var early = CountBindFrames(tx);
+        // The first frame goes out at once, then one per resend period.
+        Assert.InRange(early, 3, 5);
+
+        Run(Slv3Hub.PendingOpTimeoutMs + 5_000);
+        var atGiveUp = CountBindFrames(tx);
+        Assert.True(atGiveUp > early);
+        Run(60_000);
+        Assert.Equal(atGiveUp, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void A_usb_unit_not_seen_bound_to_us_in_this_session_is_not_rebound_from_the_saved_list_alone()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        hub.WiredOwned = m => string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, RxType = 254 });
+        tx.SentFrames.Clear();
+
+        Ticks(hub, 5);
+
+        Assert.Equal(0, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void Uploads_and_sequenced_commands_reach_a_wired_fan_bound_to_us_and_never_one_that_is_not()
+    {
+        var (hub, net, _, _) = CreateConnectedHub();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        hub.WiredOwned = m => string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        Assert.False(hub.SendRgbFrame(mac, new RgbColor[26], 100, 30, out _));
+        Assert.False(hub.SetMotherboardArgb(mac, true));
+
+        hub.WiredOwned = null;
+        Assert.True(ManualBind(hub, mac));
+        Assert.True(hub.DriveTick());
+        hub.WiredOwned = m => string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        Assert.True(hub.State.Fans[0].BoundToUs);
+        Assert.True(hub.SendRgbFrame(mac, new RgbColor[26], 100, 30, out _));
+        Assert.True(hub.SetMotherboardArgb(mac, true));
     }
 
     [Fact]
@@ -1066,7 +1462,112 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public void HydroShift_unbind_frame_never_carries_a_port_duty()
+    public void HydroShift_radiator_fan_duty_rides_the_pwm_tuple_and_the_pump_slot_stays_on_the_follow_byte()
+    {
+        var (hub, net, tx, _) = CreateConnectedHub();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 3 });
+        Assert.True(hub.DriveTick());
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, CountBindFrames(tx));
+        var mac = Convert.ToHexString(FanMac);
+
+        Assert.True(hub.SetPortDuty(mac, 1, 50));
+        Assert.True(hub.SetPortDuty(mac, 3, 80));
+        Assert.True(hub.DriveTick());
+
+        var follow = Slv3Protocol.PwmFollowMotherboard;
+        Assert.Equal(new byte[] { follow, 127, follow, follow }, LastBindFrame(tx, FanMac).AsSpan(21, 4).ToArray());
+
+        net.HeaderPercent = 40;
+        Assert.True(hub.SetPortDuty(mac, 1, null));
+        Assert.True(hub.SetPortDuty(mac, 3, null));
+        Assert.True(hub.DriveTick());
+        Assert.All(LastBindFrame(tx, FanMac).AsSpan(21, 4).ToArray(), b => Assert.Equal(follow, b));
+    }
+
+    // origin/main behavior: a HydroShift II unbind frame is all follow bytes, whatever the fans were driven at.
+    [Fact]
+    public void HydroShift_unbind_frame_stays_all_follow_even_after_the_fans_were_driven()
+    {
+        var (hub, net, tx, _) = CreateConnectedHub();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        Assert.True(hub.SetPortDuty(mac, 0, 50));
+        Assert.True(hub.SetPortDuty(mac, 3, 90));
+
+        Assert.True(ManualUnbind(hub, mac));
+
+        Assert.All(LastBindFrame(tx, FanMac).AsSpan(21, 4).ToArray(), b => Assert.Equal(Slv3Protocol.PwmFollowMotherboard, b));
+    }
+
+    // The pump must be untouched: slot 3 is the follow byte in every frame and the 0x21 params frame
+    // is byte-identical to a run where no fan was ever driven, across drive, release, hand-back and unbind.
+    [Fact]
+    public void HydroShift_pump_slot_and_params_frame_never_change_across_drive_release_and_unbind()
+    {
+        List<byte[]> Run(bool driveFans, int headerPercent, out List<byte[]> binds)
+        {
+            var (hub, net, tx, _) = CreateConnectedHub();
+            net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 3 });
+            hub.AioSensors = () => new Slv3AioSensors(55f, 12f, null, null);
+            Assert.True(hub.DriveTick());
+            var mac = Convert.ToHexString(FanMac);
+            Assert.True(hub.SetPumpDuty(mac, 50));
+            if (driveFans)
+            {
+                Assert.True(hub.SetPortDuty(mac, 0, 70));
+                Assert.True(hub.SetPortDuty(mac, 3, 90));
+            }
+            Assert.True(hub.DriveTick());
+            if (driveFans)
+            {
+                Assert.True(hub.SetPortDuty(mac, 0, null));
+                net.HeaderPercent = headerPercent;
+                Assert.True(hub.DriveTick());
+            }
+            Assert.True(ManualUnbind(hub, mac));
+            binds = tx.SentFrames
+                .Where(f => f.Length >= 25 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfBind)
+                .ToList();
+            return RfFrames(tx, Slv3Protocol.RfAioParams).ToList();
+        }
+
+        var baseline = Run(false, 0, out _);
+        foreach (var header in new[] { 0, 40 })
+        {
+            var driven = Run(true, header, out var binds);
+            // Every params frame, from the first tick on, matches the pump-only run's.
+            Assert.NotEmpty(driven);
+            Assert.All(driven, f => Assert.Equal(baseline[0], f));
+            Assert.NotEmpty(binds);
+            Assert.All(binds, f => Assert.Equal(Slv3Protocol.PwmFollowMotherboard, f[24]));
+        }
+    }
+
+    // No live header signal: a hand-back would send the follow byte to fans that may then stop, so nothing is sent.
+    [Fact]
+    public void HydroShift_fan_hand_back_is_withheld_while_the_header_has_no_signal()
+    {
+        var (hub, net, tx, _) = CreateConnectedHub();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        Assert.True(hub.SetPortDuty(mac, 1, 50));
+        Assert.True(hub.DriveTick());
+        var sent = CountBindFrames(tx);
+        Assert.True(sent > 0);
+
+        net.HeaderPercent = 0;
+        Assert.True(hub.SetPortDuty(mac, 1, null));
+        Assert.True(hub.DriveTick());
+        Assert.True(hub.DriveTick());
+
+        Assert.Equal(sent, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void HydroShift_unbind_frame_never_carries_a_pump_slot_target_on_a_zero_fan_record()
     {
         var (hub, net, tx, _) = CreateConnectedHub();
         net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 0 });
@@ -1075,8 +1576,63 @@ public partial class Slv3HubTests
 
         Assert.True(ManualUnbind(hub, Convert.ToHexString(FanMac)));
 
-        var frame = LastBindFrame(tx, FanMac);
-        Assert.All(frame.AsSpan(21, 4).ToArray(), b => Assert.Equal(Slv3Protocol.PwmFollowMotherboard, b));
+        Assert.All(LastBindFrame(tx, FanMac).AsSpan(21, 4).ToArray(), b => Assert.Equal(Slv3Protocol.PwmFollowMotherboard, b));
+    }
+
+    [Fact]
+    public void HydroShift_sync_ignores_the_echo_of_empty_slots_and_the_pump_slot()
+    {
+        var follow = (int)Slv3Protocol.PwmFollowMotherboard;
+        var record = new Slv3DeviceRecord(
+            new byte[6], new byte[6], 8, 1, 10, FanCount: 2, false, new byte[4], new byte[4],
+            new int[4], new[] { 127, follow, 200, 99 }, 0);
+        var tuple = Slv3Protocol.BuildHydroShiftPwmTuple(new int?[] { 50, null, null, null }, 2);
+
+        Assert.False(Slv3Protocol.NeedSyncPwm(Slv3Hub.ReportedForSync(record, tuple), tuple));
+        var drifted = record with { Pwm = new[] { 200, follow, 200, 99 } };
+        Assert.True(Slv3Protocol.NeedSyncPwm(Slv3Hub.ReportedForSync(drifted, tuple), tuple));
+    }
+
+    [Fact]
+    public void An_untouched_hydroshift_gets_no_bind_frame_when_the_fans_are_released()
+    {
+        var (hub, net, tx, _) = CreateConnectedHub();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+
+        for (var port = 0; port < 3; port++)
+        {
+            Assert.True(hub.SetPortDuty(mac, port, null));
+        }
+        Assert.True(hub.SetPumpDuty(mac, null));
+        Assert.True(hub.DriveTick());
+        Assert.True(hub.DriveTick());
+
+        Assert.Equal(0, CountBindFrames(tx));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfAioParams));
+    }
+
+    [Fact]
+    public void Driving_radiator_fans_leaves_the_pump_params_frame_unchanged()
+    {
+        byte[] ParamsWith(bool fansDriven)
+        {
+            var (hub, net, tx, _) = CreateConnectedHub();
+            net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 3 });
+            hub.AioSensors = () => new Slv3AioSensors(55f, 12f, null, null);
+            Assert.True(hub.DriveTick());
+            var mac = Convert.ToHexString(FanMac);
+            Assert.True(hub.SetPumpDuty(mac, 50));
+            if (fansDriven)
+            {
+                Assert.True(hub.SetPortDuty(mac, 0, 70));
+            }
+            Assert.True(hub.DriveTick());
+            return RfFrames(tx, Slv3Protocol.RfAioParams)[^1];
+        }
+
+        Assert.Equal(ParamsWith(false), ParamsWith(true));
     }
 
     [Fact]
@@ -1225,6 +1781,23 @@ public partial class Slv3HubTests
 
         Assert.True(hub.State.Fans.Single(f => f.Mac == Convert.ToHexString(FanMac)).UsbConnected);
         Assert.False(hub.State.Fans.Single(f => f.Mac == Convert.ToHexString(other)).UsbConnected);
+    }
+
+    [Fact]
+    public void Unbound_hydroshift_is_marked_usb_present_only_while_the_usb_unit_is_unread()
+    {
+        var (hub, net, _, _) = CreateConnectedHub();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = new byte[6], RxType = 0, DevType = 11, FanCount = 0 });
+        net.Fans.Add(new SimulatedFan { Mac = Convert.FromHexString("102030405060"), MasterMac = new byte[6], RxType = 0, DevType = 1, FanCount = 3 });
+        hub.UsbAioPresent = () => true;
+
+        Assert.True(hub.DriveTick());
+        Assert.True(hub.State.Fans.Single(f => f.Mac == Convert.ToHexString(FanMac)).UsbPresent);
+        Assert.False(hub.State.Fans.Single(f => f.Mac == "102030405060").UsbPresent);
+
+        hub.UsbAioMac = () => "102030405060";
+        Assert.True(hub.DriveTick());
+        Assert.False(hub.State.Fans.Single(f => f.Mac == Convert.ToHexString(FanMac)).UsbPresent);
     }
 
     [Fact]
@@ -1391,7 +1964,7 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public async Task SendRgbWindowAsync_skips_late_passes_that_would_exceed_the_air_budget()
+    public async Task SendRgbWindowAsync_skips_late_passes_that_would_exceed_the_air_budget_once_the_wait_runs_out()
     {
         var clock = new ManualClock();
         var (hub, net, tx, _) = CreateConnectedHub(clock.NowMs);
@@ -1400,6 +1973,7 @@ public partial class Slv3HubTests
         tx.SentFrames.Clear();
 
         // Incompressible 120-LED window: ~50 data parts, so two late passes would add ~100 payloads to the second.
+        // The clock stands still, so the air never drains and the wait runs out.
         var frames = new byte[30 * 120 * 3];
         new Random(7).NextBytes(frames);
         Assert.True(await hub.SendRgbWindowAsync(Convert.ToHexString(FanMac), frames, 120, 30, 53, 100));
@@ -1563,6 +2137,41 @@ public partial class Slv3HubTests
         clock.AdvanceMs(31_000); // cumulative unseen time now past ChainExpiryMs (30000 ms)
         Assert.True(hub.DriveTick());
         Assert.Empty(hub.State.Fans);
+    }
+
+    [Fact]
+    public void Time_the_link_was_down_is_blind_time_so_a_recovered_hub_keeps_its_chains()
+    {
+        var clock = new ManualClock();
+        var net = new FakeSlv3Network();
+        var tx = new FakeTxTransport(net);
+        var rx = new FakeRxTransport(net);
+        var discovery = new ToggleDiscovery();
+        var hub = new Slv3Hub(discovery, port => port.Role == Slv3DongleRole.Tx ? tx : rx, clock.NowMs) { ConfirmNewChains = false };
+        Assert.True(hub.EnsureConnected());
+        net.Fans.Add(new SimulatedFan { Mac = FanMac });
+        Assert.True(hub.DriveTick());
+        tx.Dead = true;
+        discovery.TxPresent = false;
+        discovery.RxPresent = false;
+
+        // The poll stops entirely once both dongles have been absent past the disconnect limit.
+        var failed = false;
+        for (var i = 0; i < 40; i++)
+        {
+            clock.AdvanceMs(1_000);
+            failed |= !hub.PollTick();
+        }
+        Assert.True(failed);
+
+        net.Fans.Clear();
+        tx.Dead = false;
+        discovery.TxPresent = true;
+        discovery.RxPresent = true;
+        clock.AdvanceMs(1_000);
+        Assert.True(hub.PollTick());
+
+        Assert.Single(hub.State.Fans);
     }
 
     [Fact]
@@ -2089,31 +2698,7 @@ public partial class Slv3HubTests
         Assert.DoesNotContain(rx.SentFrames, f => f.Length >= 1 && f[0] == Slv3Protocol.UsbResetAnother);
     }
 
-    [Fact]
-    public void A_busy_spell_that_never_ends_reopens_the_rx_in_place_without_resetting_the_tx()
-    {
-        var (hub, net, _, rx, rxOpens) = CreateConnectedHubCountingRxOpens();
-        net.Fans.Add(new SimulatedFan { Mac = FanMac });
-        Assert.True(hub.DriveTick());
-
-        rx.BusyReads = true;
-        for (var i = 0; i < 60; i++)
-        {
-            Assert.True(hub.PollTick());
-        }
-
-        Assert.Equal(2, rxOpens());
-        Assert.DoesNotContain(rx.SentFrames, f => f.Length >= 1 && f[0] == Slv3Protocol.UsbResetAnother);
-        Assert.Single(hub.State.Fans);
-        Assert.True(hub.IsConnected);
-
-        rx.BusyReads = false;
-        Assert.True(hub.PollTick());
-        Assert.False(Assert.Single(hub.State.Fans).Stale);
-    }
-
-    [Fact]
-    public void A_busy_rx_that_a_reopen_does_not_clear_keeps_reopening_without_a_reset()
+    private static (Slv3Hub Hub, FakeSlv3Network Net, FakeTxTransport Tx, FakeRxTransport Rx, Func<int> RxOpens, ManualClock Clock) CreateClockedHubCountingRxOpens()
     {
         var clock = new ManualClock();
         var net = new FakeSlv3Network();
@@ -2127,23 +2712,118 @@ public partial class Slv3HubTests
             return rx;
         }, clock.NowMs) { ConfirmNewChains = false };
         Assert.True(hub.EnsureConnected());
+        return (hub, net, tx, rx, () => rxOpens, clock);
+    }
+
+    [Fact]
+    public void A_busy_spell_that_ends_requests_a_window_resend_for_every_known_chain_but_a_short_gap_does_not()
+    {
+        var (hub, net, _, rx, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        Assert.False(hub.DeviceWatch.TakeResend(mac));
+
+        rx.BusyReads = true;
+        Assert.True(hub.PollTick());
+        clock.AdvanceMs(1_000);
+        Assert.True(hub.PollTick());
+        rx.BusyReads = false;
+        Assert.True(hub.PollTick());
+        Assert.False(hub.DeviceWatch.TakeResend(mac));
+
+        rx.BusyReads = true;
+        Assert.True(hub.PollTick());
+        clock.AdvanceMs(Slv3Hub.RxBusyThrottleAfterMs + 1_000);
+        Assert.True(hub.PollTick());
+        Assert.False(hub.DeviceWatch.TakeResend(mac));
+        rx.BusyReads = false;
+        Assert.True(hub.PollTick());
+        Assert.True(hub.DeviceWatch.TakeResend(mac));
+        Assert.False(hub.DeviceWatch.TakeResend(mac));
+    }
+
+    [Fact]
+    public void A_busy_spell_reopens_the_rx_only_once_it_has_run_ten_minutes_and_never_resets_the_tx()
+    {
+        var (hub, net, tx, rx, rxOpens, clock) = CreateClockedHubCountingRxOpens();
         net.Fans.Add(new SimulatedFan { Mac = FanMac });
         Assert.True(hub.DriveTick());
 
         rx.BusyReads = true;
-        for (var i = 0; i < 4 * 60; i++)
+        // Far more than the old poll limit, but the spell is only minutes old.
+        for (var i = 0; i < 100; i++)
         {
+            clock.AdvanceMs(5_000);
             Assert.True(hub.PollTick());
         }
-        Assert.Equal(2, rxOpens);
-        Assert.DoesNotContain(tx.SentFrames, f => f.Length >= 1 && f[0] == Slv3Protocol.UsbResetAnother);
+        Assert.Equal(1, rxOpens());
+        Assert.True(hub.TxThrottled);
 
-        for (var round = 0; round < 3; round++)
+        for (var i = 0; i < 30; i++)
         {
-            clock.AdvanceMs(60_000);
-            for (var i = 0; i < 60; i++) Assert.True(hub.PollTick());
+            clock.AdvanceMs(5_000);
+            Assert.True(hub.PollTick());
         }
-        Assert.Equal(5, rxOpens);
+        Assert.Equal(2, rxOpens());
+        Assert.DoesNotContain(rx.SentFrames, f => f.Length >= 1 && f[0] == Slv3Protocol.UsbResetAnother);
+        Assert.DoesNotContain(tx.SentFrames, f => f.Length >= 1 && f[0] == Slv3Protocol.UsbResetAnother);
+        Assert.Single(hub.State.Fans);
+        Assert.True(hub.IsConnected);
+
+        rx.BusyReads = false;
+        Assert.True(hub.PollTick());
+        Assert.False(Assert.Single(hub.State.Fans).Stale);
+        Assert.False(hub.TxThrottled);
+    }
+
+    [Fact]
+    public void A_writer_holds_window_uploads_while_the_rx_is_busy_logs_once_per_spell_and_releases_after()
+    {
+        var (hub, net, _, rx, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac });
+        Assert.True(hub.DriveTick());
+        var store = new InMemoryConfigStore();
+        var identify = new Nexus.Service.Lighting.Np50IdentifyTracker();
+        var writer = new Nexus.Service.Lighting.Slv3LightingFrameWriter(new Nexus.Service.Lighting.Engine.LightingEngine(), hub, store, identify, new Nexus.Service.Lighting.Slv3LightingDeviceProvider(hub, store, identify));
+        var st = new Nexus.Service.Lighting.Slv3LightingFrameWriter.ChainRolling();
+        var mac = Convert.ToHexString(FanMac);
+
+        Assert.False(writer.HoldUploadForBusy(mac, st));
+        rx.BusyReads = true;
+        for (var i = 0; i < 5; i++)
+        {
+            clock.AdvanceMs(1_000);
+            Assert.True(hub.PollTick());
+        }
+        Assert.True(hub.TxThrottled);
+        Assert.True(writer.HoldUploadForBusy(mac, st));
+        Assert.True(st.BusyHoldLogged);
+        Assert.True(writer.HoldUploadForBusy(mac, st));
+
+        rx.BusyReads = false;
+        clock.AdvanceMs(1_000);
+        Assert.True(hub.PollTick());
+        Assert.False(writer.HoldUploadForBusy(mac, st));
+    }
+
+    [Fact]
+    public void A_busy_rx_that_a_reopen_does_not_clear_reopens_once_per_ten_minute_spell_without_a_reset()
+    {
+        var (hub, net, tx, rx, rxOpens, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac });
+        Assert.True(hub.DriveTick());
+
+        rx.BusyReads = true;
+        for (var round = 1; round <= 3; round++)
+        {
+            for (var i = 0; i < 121; i++)
+            {
+                clock.AdvanceMs(5_000);
+                Assert.True(hub.PollTick());
+            }
+            Assert.Equal(1 + round, rxOpens());
+        }
         Assert.DoesNotContain(tx.SentFrames, f => f.Length >= 1 && f[0] == Slv3Protocol.UsbResetAnother);
         Assert.Single(hub.State.Fans);
 
@@ -2153,25 +2833,268 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public void A_good_reply_between_busy_spells_refills_the_reopen_budget()
+    public void A_good_reply_between_busy_spells_restarts_the_ten_minute_clock()
     {
-        var (hub, net, tx, rx, rxOpens) = CreateConnectedHubCountingRxOpens();
+        var (hub, net, tx, rx, rxOpens, clock) = CreateClockedHubCountingRxOpens();
         net.Fans.Add(new SimulatedFan { Mac = FanMac });
         Assert.True(hub.DriveTick());
 
         for (var spell = 0; spell < 4; spell++)
         {
             rx.BusyReads = true;
-            for (var i = 0; i < 60; i++)
+            for (var i = 0; i < 100; i++)
             {
+                clock.AdvanceMs(5_000);
                 Assert.True(hub.PollTick());
             }
             rx.BusyReads = false;
             Assert.True(hub.PollTick());
         }
 
-        Assert.Equal(1 + 4, rxOpens());
+        Assert.Equal(1, rxOpens());
         Assert.DoesNotContain(tx.SentFrames, f => f.Length >= 1 && f[0] == Slv3Protocol.UsbResetAnother);
+    }
+
+    [Fact]
+    public void The_tx_is_throttled_once_a_busy_spell_outlasts_the_periodic_gap_and_released_by_a_good_reply()
+    {
+        var (hub, net, _, rx, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac });
+        Assert.True(hub.DriveTick());
+        Assert.False(hub.TxThrottled);
+
+        rx.BusyReads = true;
+        Assert.True(hub.PollTick());
+        Assert.False(hub.TxThrottled);
+        clock.AdvanceMs(Slv3Hub.RxBusyThrottleAfterMs - 1);
+        Assert.True(hub.PollTick());
+        Assert.False(hub.TxThrottled);
+        clock.AdvanceMs(1);
+        Assert.True(hub.PollTick());
+        Assert.True(hub.TxThrottled);
+
+        rx.BusyReads = false;
+        Assert.True(hub.PollTick());
+        Assert.False(hub.TxThrottled);
+    }
+
+    [Fact]
+    public async Task A_throttled_window_upload_sends_half_the_header_repeats_and_no_late_passes()
+    {
+        var (hub, net, tx, rx, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var frames = new byte[30 * 40 * 3];
+        new Random(7).NextBytes(frames);
+        var mac = Convert.ToHexString(FanMac);
+
+        bool IsRgbPart(byte[] f) => f.Length >= 24 && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfRgbSync;
+
+        tx.SentFrames.Clear();
+        Assert.True(await hub.SendRgbWindowAsync(mac, frames, 40, 30, 53, 100));
+        var calm = tx.SentFrames.FindAll(IsRgbPart);
+        Assert.Equal(8, calm.Count(f => f[22] == 0));
+        var total = calm[0][23];
+        Assert.Equal(4, calm.Count(f => f[22] == 1));
+        Assert.Equal((1, 0), hub.TakeLatePassCounts(mac));
+
+        rx.BusyReads = true;
+        Assert.True(hub.PollTick());
+        clock.AdvanceMs(Slv3Hub.RxBusyThrottleAfterMs);
+        Assert.True(hub.PollTick());
+        Assert.True(hub.TxThrottled);
+
+        // Deep into the spell the TX is still on and uploads are eased, not refused.
+        clock.AdvanceMs(40_000);
+        Assert.True(hub.PollTick());
+        Assert.True(hub.TxThrottled);
+
+        tx.SentFrames.Clear();
+        Assert.True(await hub.SendRgbWindowAsync(mac, frames, 40, 30, 53, 100));
+        var eased = tx.SentFrames.FindAll(IsRgbPart);
+        Assert.Equal(4, eased.Count(f => f[22] == 0));
+        for (var p = 1; p < total; p++)
+        {
+            Assert.Equal(2, eased.Count(f => f[22] == p));
+        }
+        Assert.Equal((0, 1), hub.TakeLatePassCounts(mac));
+    }
+
+    [Fact]
+    public async Task A_lone_large_window_defers_its_late_passes_until_the_air_drains_and_stays_within_the_budget()
+    {
+        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        var frames = new byte[30 * 120 * 3];
+        new Random(7).NextBytes(frames);
+
+        // The simulated clock runs 20 ms per 10 ms of real wait, so the first passes' payloads age out during the deferral.
+        using var stop = new CancellationTokenSource();
+        var ticker = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                await Task.Delay(10);
+                clock.AdvanceMs(20);
+            }
+        });
+        tx.SentFrames.Clear();
+        var peak = 0;
+        var sampler = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                peak = Math.Max(peak, hub.RecentAirSends());
+                await Task.Delay(5);
+            }
+        });
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 120, 30, 53, 100));
+        stop.Cancel();
+        await Task.WhenAll(ticker, sampler);
+
+        var parts = tx.SentFrames.FindAll(f => f.Length >= 24 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfRgbSync);
+        var total = parts[0][23];
+        Assert.True(total > 44, $"window has {total} packets");
+        Assert.Equal((1, 0), hub.TakeLatePassCounts(mac));
+        for (var p = 1; p < total; p++)
+        {
+            Assert.Equal(4, parts.Count(f => f[22] == p));
+        }
+        Assert.True(peak <= 180, $"air peaked at {peak}");
+    }
+
+    [Fact]
+    public async Task A_priority_window_upload_gets_its_late_passes_when_the_air_budget_is_spent()
+    {
+        var (hub, net, _, _, _, _) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var frames = new byte[30 * 40 * 3];
+        new Random(7).NextBytes(frames);
+        var mac = Convert.ToHexString(FanMac);
+
+        // The clock stands still, so the booked late passes pile up until one is skipped.
+        var skipped = false;
+        for (var i = 0; i < 60 && !skipped; i++)
+        {
+            Assert.True(await hub.SendRgbWindowAsync(mac, frames, 40, 30, 53, 100));
+            skipped = hub.TakeLatePassCounts(mac).Skipped > 0;
+        }
+        Assert.True(skipped);
+
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100, priorityLatePasses: true));
+        Assert.Equal((1, 0), hub.TakeLatePassCounts(mac));
+    }
+
+    [Fact]
+    public void Busy_spell_diagnostics_stay_quiet_for_short_spells_and_are_rate_limited_for_long_ones()
+    {
+        var (hub, net, _, rx, _, clock) = CreateClockedHubCountingRxOpens();
+        var lines = new List<string>();
+        hub.BusyLog = lines.Add;
+        net.Fans.Add(new SimulatedFan { Mac = FanMac });
+        Assert.True(hub.DriveTick());
+
+        // The RX's own gap: no lines at all.
+        rx.BusyReads = true;
+        for (var i = 0; i < 3; i++)
+        {
+            clock.AdvanceMs(1_000);
+            Assert.True(hub.PollTick());
+        }
+        rx.BusyReads = false;
+        Assert.True(hub.PollTick());
+        Assert.Empty(lines);
+
+        // A long spell: one start line, a poll count at most once a minute, one end line.
+        rx.BusyReads = true;
+        for (var i = 0; i < 130; i++)
+        {
+            clock.AdvanceMs(1_000);
+            Assert.True(hub.PollTick());
+        }
+        Assert.Single(lines, l => l.Contains("rx busy spell start"));
+        Assert.Equal(2, lines.Count(l => l.Contains("rx busy polls=")));
+        Assert.DoesNotContain(lines, l => l.Contains("spell end"));
+
+        rx.BusyReads = false;
+        Assert.True(hub.PollTick());
+        Assert.Single(lines, l => l.Contains("rx busy spell end"));
+        Assert.Contains("polls=130", lines.Single(l => l.Contains("spell end")));
+        Assert.Equal(4, lines.Count);
+
+        // A later short spell stays quiet again.
+        rx.BusyReads = true;
+        clock.AdvanceMs(1_000);
+        Assert.True(hub.PollTick());
+        rx.BusyReads = false;
+        Assert.True(hub.PollTick());
+        Assert.Equal(4, lines.Count);
+    }
+
+    [Fact]
+    public void An_rx_reopen_ends_the_busy_spell_with_its_end_line_and_a_fresh_counter()
+    {
+        var (hub, net, _, rx, rxOpens, clock) = CreateClockedHubCountingRxOpens();
+        var lines = new List<string>();
+        hub.BusyLog = lines.Add;
+        net.Fans.Add(new SimulatedFan { Mac = FanMac });
+        Assert.True(hub.DriveTick());
+
+        rx.BusyReads = true;
+        for (var i = 0; i < 121; i++)
+        {
+            clock.AdvanceMs(5_000);
+            Assert.True(hub.PollTick());
+        }
+        Assert.Equal(2, rxOpens());
+        Assert.Single(lines, l => l.Contains("rx busy spell end"));
+        Assert.False(hub.TxThrottled);
+    }
+
+    [Fact]
+    public async Task A_long_busy_spell_never_silences_the_tx_and_uploads_and_live_frames_keep_going_without_echoes()
+    {
+        var (hub, net, tx, rx, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        var frames = new byte[30 * 40 * 3];
+        new Random(7).NextBytes(frames);
+
+        bool IsRgbPart(byte[] f) => f.Length >= 24 && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfRgbSync;
+
+        rx.BusyReads = true;
+        Assert.True(hub.PollTick());
+        // Spell ages that spanned the old pause and TX-on phases, up to minutes in.
+        foreach (var stepMs in new[] { 3_000, 10_000, 10_000, 20_000, 60_000, 120_000 })
+        {
+            clock.AdvanceMs(stepMs);
+            Assert.True(hub.PollTick());
+            Assert.True(hub.TxThrottled);
+
+            tx.SentFrames.Clear();
+            Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100));
+            Assert.NotEmpty(tx.SentFrames.FindAll(IsRgbPart));
+            tx.SentFrames.Clear();
+            Assert.True(hub.SendRgbFrame(mac, new RgbColor[40], 100, 30, out _));
+            Assert.NotEmpty(tx.SentFrames.FindAll(IsRgbPart));
+        }
+    }
+
+    [Fact]
+    public void The_tx_payload_history_sums_whole_seconds_and_forgets_old_ones()
+    {
+        var history = new Slv3Hub.TxPayloadHistory();
+        history.Add(10_000);
+        history.Add(10_500);
+        history.Add(13_000);
+        Assert.Equal(1, history.Sum(13_900, 1));
+        Assert.Equal(3, history.Sum(13_900, 4));
+        Assert.Equal(1, history.Sum(20_000, 8));
+        Assert.Equal(0, history.Sum(100_000, 30));
     }
 
     private static (Slv3Hub Hub, FakeSlv3Network Net, FakeTxTransport Tx, FakeRxTransport Rx, Func<int> RxOpens) CreateConnectedHubCountingRxOpens()
@@ -2441,6 +3364,344 @@ public partial class Slv3HubTests
         f.Length >= 18 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0
         && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfSaveCfg);
 
+    // ── Bind-save: SaveCfg after an automatic rebind ──
+
+    private static readonly byte[] SecondFanMac = Convert.FromHexString("665544332211");
+    private const int BindSaveTicks = Slv3Hub.BindSaveStablePolls + 6;
+
+    // An owned chain that reports unbound, so the lock-on reconcile rebinds it on its own.
+    private static (Slv3Hub Hub, FakeSlv3Network Net, FakeTxTransport Tx, ManualClock Clock, SimulatedFan Fan) CreateRebindHub(bool alreadyBound = false)
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, clock) = CreateOwnershipHub(new() { [mac] = 4 });
+        var fan = alreadyBound
+            ? new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 }
+            : new SimulatedFan { Mac = FanMac };
+        net.Fans.Add(fan);
+        return (hub, net, tx, clock, fan);
+    }
+
+    [Fact]
+    public void An_automatic_rebind_is_followed_by_one_savecfg_once_the_chain_is_stable()
+    {
+        var (hub, _, tx, _, _) = CreateRebindHub();
+
+        Ticks(hub, 3);
+        Assert.True(hub.State.Fans[0].BoundToUs);
+        Assert.Empty(SaveCfgFrames(tx));
+
+        Ticks(hub, BindSaveTicks);
+        Assert.Single(SaveCfgFrames(tx));
+
+        Ticks(hub, BindSaveTicks * 3);
+        Assert.Single(SaveCfgFrames(tx));
+    }
+
+    [Fact]
+    public void No_savecfg_goes_out_without_a_rebind()
+    {
+        var (hub, _, tx, _, _) = CreateRebindHub(alreadyBound: true);
+
+        Ticks(hub, BindSaveTicks * 3);
+
+        Assert.Empty(SaveCfgFrames(tx));
+    }
+
+    [Fact]
+    public void The_bind_save_waits_for_every_owned_chain_to_reach_its_target()
+    {
+        var (hub, net, tx, clock, _) = CreateRebindHub();
+        var second = new SimulatedFan { Mac = SecondFanMac, IgnoresBind = true };
+        net.Fans.Add(second);
+        hub.OwnedDevicesLoad = () => new Dictionary<string, int> { [Convert.ToHexString(FanMac)] = 4, [Convert.ToHexString(SecondFanMac)] = 5 };
+
+        Ticks(hub, BindSaveTicks * 3);
+        Assert.Empty(SaveCfgFrames(tx));
+
+        second.IgnoresBind = false;
+        clock.AdvanceMs(15_000);
+        Ticks(hub, BindSaveTicks * 2);
+        Assert.Single(SaveCfgFrames(tx));
+    }
+
+    [Fact]
+    public void A_misread_binding_blocks_the_bind_save_until_the_record_is_clean_again()
+    {
+        var (hub, _, tx, _, fan) = CreateRebindHub();
+        Ticks(hub, 3);
+
+        for (var i = 0; i < BindSaveTicks * 3; i++)
+        {
+            fan.ReportedRx = i % 2 == 0 ? (byte)54 : null;
+            Assert.True(hub.DriveTick());
+        }
+        Assert.Empty(SaveCfgFrames(tx));
+
+        fan.ReportedRx = null;
+        Ticks(hub, BindSaveTicks * 2);
+        Assert.Single(SaveCfgFrames(tx));
+    }
+
+    [Fact]
+    public void Continuous_effect_uploads_do_not_starve_the_bind_save()
+    {
+        var (hub, _, tx, clock, _) = CreateRebindHub();
+        var mac = Convert.ToHexString(FanMac);
+        Ticks(hub, 3);
+
+        for (var i = 0; i < BindSaveTicks * 2; i++)
+        {
+            hub.SendRgbFrame(mac, new RgbColor[26], 100, 30, out _);
+            clock.AdvanceMs(1_000);
+            Assert.True(hub.DriveTick());
+        }
+
+        Assert.Single(SaveCfgFrames(tx));
+    }
+
+    [Fact]
+    public async Task Late_passes_deferring_for_the_air_budget_do_not_starve_the_bind_save()
+    {
+        var (hub, _, tx, _, _) = CreateRebindHub();
+        var mac = Convert.ToHexString(FanMac);
+        Ticks(hub, 3);
+        var frames = new byte[30 * 120 * 3];
+        new Random(7).NextBytes(frames);
+
+        // The clock stands still, so the late passes defer for their full wait while the polls run.
+        var upload = hub.SendRgbWindowResultAsync(mac, frames, 120, 30, 53, 100);
+        Assert.False(upload.IsCompleted);
+        Ticks(hub, BindSaveTicks);
+        Assert.False(upload.IsCompleted);
+        Assert.Single(SaveCfgFrames(tx));
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await upload);
+        Assert.Equal(0, hub.UploadsInFlight);
+    }
+
+    [Fact]
+    public void A_second_rebind_inside_the_minimum_interval_defers_its_save_until_the_interval_passes()
+    {
+        var (hub, net, tx, clock, _) = CreateRebindHub();
+        Ticks(hub, BindSaveTicks + 3);
+        Assert.Single(SaveCfgFrames(tx));
+
+        net.Fans.Clear();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac });
+        Ticks(hub, BindSaveTicks * 3);
+        Assert.Single(SaveCfgFrames(tx));
+
+        clock.AdvanceMs(Slv3Hub.BindSaveMinIntervalMs);
+        Ticks(hub, 2);
+        Assert.Equal(2, SaveCfgFrames(tx).Count);
+    }
+
+    [Fact]
+    public void One_rebind_yields_one_savecfg_however_long_the_clock_runs()
+    {
+        var (hub, _, tx, clock, _) = CreateRebindHub();
+        Ticks(hub, BindSaveTicks);
+        Assert.Single(SaveCfgFrames(tx));
+
+        for (var i = 0; i < 5; i++)
+        {
+            clock.AdvanceMs(Slv3Hub.BindSaveMinIntervalMs + 1);
+            Ticks(hub, BindSaveTicks);
+        }
+
+        Assert.Single(SaveCfgFrames(tx));
+    }
+
+    [Fact]
+    public void A_binding_change_on_any_chain_blocks_the_bind_save_even_when_no_owned_chain_is_involved()
+    {
+        var (hub, net, tx, _, _) = CreateRebindHub();
+        var stranger = new SimulatedFan { Mac = SecondFanMac, MasterMac = OtherMasterMac, RxType = 3 };
+        net.Fans.Add(stranger);
+        Ticks(hub, 3);
+
+        for (var i = 0; i < BindSaveTicks * 3; i++)
+        {
+            stranger.ReportedRx = i % 2 == 0 ? (byte)5 : (byte)3;
+            Assert.True(hub.DriveTick());
+        }
+        Assert.Empty(SaveCfgFrames(tx));
+
+        stranger.ReportedRx = 3;
+        Ticks(hub, BindSaveTicks * 2);
+        Assert.Single(SaveCfgFrames(tx));
+    }
+
+    [Fact]
+    public void A_zeroed_copy_of_a_known_chain_blocks_the_bind_save_while_it_is_reported()
+    {
+        var (hub, net, tx, _, _) = CreateRebindHub();
+        var phantomMac = (byte[])FanMac.Clone();
+        phantomMac[1] = phantomMac[2] = phantomMac[3] = 0;
+        var phantom = new SimulatedFan { Mac = phantomMac };
+        Ticks(hub, 3);
+        net.Fans.Add(phantom);
+
+        Ticks(hub, BindSaveTicks * 3);
+        Assert.Empty(SaveCfgFrames(tx));
+
+        net.Fans.Remove(phantom);
+        Ticks(hub, BindSaveTicks * 2);
+        Assert.Single(SaveCfgFrames(tx));
+    }
+
+    [Fact]
+    public void A_pending_unbind_blocks_the_armed_bind_save_and_one_save_follows_once_it_settles()
+    {
+        var (hub, _, tx, _, fan) = CreateRebindHub();
+        Ticks(hub, 3);
+        Assert.True(hub.State.Fans[0].BoundToUs);
+
+        fan.IgnoresBind = true;
+        Assert.True(ManualUnbind(hub, Convert.ToHexString(FanMac)));
+        Ticks(hub, BindSaveTicks * 3);
+        Assert.Empty(SaveCfgFrames(tx));
+
+        fan.IgnoresBind = false;
+        Ticks(hub, BindSaveTicks * 2);
+        Assert.Single(SaveCfgFrames(tx));
+    }
+
+    [Fact]
+    public void A_bind_save_is_held_back_by_any_recent_savecfg_and_clears_the_pending_config_change_save()
+    {
+        var (hub, _, tx, clock, _) = CreateRebindHub();
+        var mac = Convert.ToHexString(FanMac);
+        Ticks(hub, 3);
+        hub.SendRgbFrame(mac, new RgbColor[26], 100, 30, out _);
+        clock.AdvanceMs(15_000);
+        Ticks(hub, 1);
+        Assert.Single(SaveCfgFrames(tx)); // the debounced config-change save
+        Ticks(hub, BindSaveTicks * 2);
+        Assert.Single(SaveCfgFrames(tx)); // bind-save waits out the interval after it
+
+        clock.AdvanceMs(Slv3Hub.BindSaveMinIntervalMs);
+        Ticks(hub, 2);
+        Assert.Equal(2, SaveCfgFrames(tx).Count);
+    }
+
+    [Fact]
+    public void The_bind_save_replaces_a_pending_config_change_save()
+    {
+        var (hub, _, tx, clock, _) = CreateRebindHub();
+        Ticks(hub, 3);
+        hub.SendRgbFrame(Convert.ToHexString(FanMac), new RgbColor[26], 100, 30, out _);
+        Ticks(hub, BindSaveTicks);
+        Assert.Single(SaveCfgFrames(tx));
+
+        clock.AdvanceMs(15_000);
+        Ticks(hub, 2);
+
+        Assert.Single(SaveCfgFrames(tx));
+    }
+
+    [Fact]
+    public void Bind_saves_are_capped_per_hour_and_the_capped_one_fires_when_the_window_allows()
+    {
+        var (hub, net, tx, clock, _) = CreateRebindHub();
+        Ticks(hub, BindSaveTicks);
+        for (var i = 1; i < Slv3Hub.BindSaveMaxPerWindow; i++)
+        {
+            net.Fans.Clear();
+            net.Fans.Add(new SimulatedFan { Mac = FanMac });
+            Ticks(hub, 1);
+            clock.AdvanceMs(Slv3Hub.BindSaveMinIntervalMs + 1);
+            Ticks(hub, BindSaveTicks - 1);
+        }
+        Assert.Equal(Slv3Hub.BindSaveMaxPerWindow, SaveCfgFrames(tx).Count);
+
+        net.Fans.Clear();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac });
+        Ticks(hub, 1);
+        clock.AdvanceMs(Slv3Hub.BindSaveMinIntervalMs + 1);
+        Ticks(hub, BindSaveTicks * 2 - 1);
+        Assert.Equal(Slv3Hub.BindSaveMaxPerWindow, SaveCfgFrames(tx).Count);
+
+        // Exactly one window after the first save and not past the periodic save's first due time.
+        var elapsed = (Slv3Hub.BindSaveMaxPerWindow) * (Slv3Hub.BindSaveMinIntervalMs + 1);
+        clock.AdvanceMs(Slv3Hub.BindSaveWindowMs - elapsed);
+        Ticks(hub, 2);
+        Assert.Equal(Slv3Hub.BindSaveMaxPerWindow + 1, SaveCfgFrames(tx).Count);
+    }
+
+    [Fact]
+    public void A_failed_bind_save_send_stays_armed_keeps_the_config_change_save_and_retries_later()
+    {
+        var (hub, _, tx, clock, _) = CreateRebindHub();
+        Ticks(hub, 3);
+        hub.SendRgbFrame(Convert.ToHexString(FanMac), new RgbColor[26], 100, 30, out _);
+        tx.FailSaveCfg = true;
+        Ticks(hub, BindSaveTicks * 2);
+        Assert.Single(SaveCfgFrames(tx)); // one failed attempt, no tight retry
+
+        clock.AdvanceMs(15_000);
+        Ticks(hub, 1);
+        Assert.Equal(2, SaveCfgFrames(tx).Count); // the config-change save was still due
+
+        tx.FailSaveCfg = false;
+        clock.AdvanceMs(Slv3Hub.BindSaveRetryMs);
+        Ticks(hub, 1);
+        Assert.Equal(3, SaveCfgFrames(tx).Count);
+
+        clock.AdvanceMs(Slv3Hub.BindSaveMinIntervalMs + 1);
+        Ticks(hub, BindSaveTicks);
+        Assert.Equal(3, SaveCfgFrames(tx).Count);
+    }
+
+    // Drives hub passes from inside every upload frame, on the sending thread that holds the hub lock.
+    private static void DriveFromInsideUpload(Slv3Hub hub, FakeTxTransport tx, List<byte[]> saveFramesSeen)
+    {
+        var inside = false;
+        tx.OnSend = frame =>
+        {
+            if (inside || frame.Length < 6 || frame[0] != Slv3Protocol.UsbSendRf || frame[5] != Slv3Protocol.RfRgbSync)
+            {
+                return;
+            }
+            inside = true;
+            Ticks(hub, 3);
+            inside = false;
+            saveFramesSeen.AddRange(SaveCfgFrames(tx));
+        };
+    }
+
+    [Fact]
+    public void The_bind_save_never_goes_out_between_an_upload_header_and_its_data()
+    {
+        var (hub, _, tx, _, _) = CreateRebindHub();
+        Ticks(hub, 4);
+        Assert.Empty(SaveCfgFrames(tx));
+        var seen = new List<byte[]>();
+        DriveFromInsideUpload(hub, tx, seen);
+
+        hub.SendRgbFrame(Convert.ToHexString(FanMac), new RgbColor[26], 100, 30, out _);
+        tx.OnSend = null;
+
+        Assert.Empty(seen);
+        Ticks(hub, 2);
+        Assert.Single(SaveCfgFrames(tx));
+    }
+
+    [Fact]
+    public async Task The_bind_save_never_goes_out_during_a_window_upload_including_its_late_passes()
+    {
+        var (hub, _, tx, _, _) = CreateRebindHub();
+        Ticks(hub, 4);
+        var seen = new List<byte[]>();
+        DriveFromInsideUpload(hub, tx, seen);
+
+        Assert.True(await hub.SendRgbWindowAsync(Convert.ToHexString(FanMac), new byte[30 * 40 * 3], 40, 30, 53, 100));
+        tx.OnSend = null;
+
+        Assert.Empty(seen);
+        Ticks(hub, 2);
+        Assert.Single(SaveCfgFrames(tx));
+    }
+
     // ── EnsureVideoMode ──
 
     [Fact]
@@ -2529,6 +3790,70 @@ public partial class Slv3HubTests
         Assert.True(hub.DriveTick());
         Assert.True(hub.DriveTick());
         Assert.Equal(settled + 3, CountBindFrames(tx));
+    }
+
+    // The AIO's USB stream stalls while it is busy on RF, so its fan frame is sent on change, never once per poll.
+    [Fact]
+    public void HydroShift_fan_frame_is_sent_on_change_with_bounded_retries_never_per_poll()
+    {
+        var clock = new ManualClock();
+        var (hub, net, tx, _) = CreateConnectedHub(clock.NowMs);
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 3 });
+        Assert.True(hub.DriveTick());
+        net.EchoPwm = false;
+        var mac = Convert.ToHexString(FanMac);
+
+        Assert.True(hub.SetPortDuty(mac, 0, 50));
+        for (var i = 0; i < 40; i++)
+        {
+            clock.AdvanceMs(1_000);
+            Assert.True(hub.DriveTick());
+        }
+        Assert.Equal(3, CountBindFrames(tx));
+
+        Assert.True(hub.SetPortDuty(mac, 0, 70));
+        clock.AdvanceMs(1_000);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(4, CountBindFrames(tx));
+        Assert.True(hub.DriveTick());
+        Assert.Equal(4, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void HydroShift_radiator_fan_duty_is_set_for_every_fan_slot_in_one_call_and_yields_one_frame()
+    {
+        var clock = new ManualClock();
+        var (hub, net, tx, _) = CreateConnectedHub(clock.NowMs);
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+
+        Assert.True(hub.SetRadiatorFanDuty(mac, 50));
+        for (var port = 0; port < 3; port++)
+        {
+            Assert.Equal(50, hub.GetPortDuty(mac, port));
+        }
+        Assert.Null(hub.GetPortDuty(mac, 3));
+        Assert.True(hub.DriveTick());
+
+        Assert.Equal(1, CountBindFrames(tx));
+        Assert.Equal(new byte[] { 127, 127, 127, Slv3Protocol.PwmFollowMotherboard }, LastBindFrame(tx, FanMac).AsSpan(21, 4).ToArray());
+    }
+
+    [Fact]
+    public void HydroShift_fan_frame_is_not_repeated_once_the_echo_matches()
+    {
+        var (hub, net, tx, _) = CreateConnectedHub();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 3 });
+        Assert.True(hub.DriveTick());
+        Assert.True(hub.SetPortDuty(Convert.ToHexString(FanMac), 0, 50));
+
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.True(hub.DriveTick());
+        }
+
+        Assert.Equal(1, CountBindFrames(tx));
     }
 
     [Fact]
@@ -2654,6 +3979,43 @@ public partial class Slv3HubTests
         Assert.NotNull(hub.TraceBindingLocked("K", slot1, slot3, raw, 0, nowMs: 2 * Interval));
     }
 
+    private static Slv3DeviceRecord IdentityRecord(byte rxType, byte[] fansType, int fanCount) =>
+        new(FanMac, new byte[6], 8, rxType, DevType: 0, fanCount, RightAttach: false,
+            new byte[4], fansType, new int[4], new int[4], CmdSeq: 0);
+
+    [Theory]
+    [InlineData(new byte[] { 36, 36, 0, 0 }, 2, "slot 3 dev_type 0 fans_type 24240000 effective 36 family SlInf fans 2 leds 88 (44 per fan)")]
+    [InlineData(new byte[] { 0, 0, 0, 0 }, 2, "slot 3 dev_type 0 fans_type 00000000 effective 0 family Unknown fans 2 leds 80 (40 per fan, default for an unrecognized type)")]
+    [InlineData(new byte[] { 99, 0, 0, 0 }, 1, "slot 3 dev_type 0 fans_type 63000000 effective 99 family Unknown fans 1 leds 40 (40 per fan, default for an unrecognized type)")]
+    public void DescribeIdentity_reports_the_protocol_values_and_the_derived_led_count(byte[] fansType, int fans, string expected)
+    {
+        Assert.Equal(expected, Slv3Hub.DescribeIdentity(IdentityRecord(3, fansType, fans)));
+    }
+
+    [Fact]
+    public void TraceIdentity_logs_once_per_chain_then_only_on_a_change_and_rate_limited()
+    {
+        var (hub, _, _, _) = CreateConnectedHub();
+        var a = IdentityRecord(3, new byte[] { 36, 36, 0, 0 }, 2);
+        var starved = IdentityRecord(3, new byte[4], 2);
+        const long Interval = Slv3Hub.IdentityLogIntervalMs;
+
+        Assert.Contains("chain K identity slot 3", hub.TraceIdentityLocked("K", a, nowMs: 0));
+        Assert.Null(hub.TraceIdentityLocked("K", a, nowMs: 5 * Interval));
+        Assert.Contains("family Unknown", hub.TraceIdentityLocked("K", starved, nowMs: 5 * Interval + 1));
+        Assert.Null(hub.TraceIdentityLocked("K", a, nowMs: 6 * Interval));
+        var settled = hub.TraceIdentityLocked("K", a, nowMs: 6 * Interval + 2);
+        Assert.Contains("family SlInf", settled);
+        Assert.DoesNotContain("suppressed", settled);
+        Assert.NotNull(hub.TraceIdentityLocked("OTHER", a, nowMs: 6 * Interval + 2));
+
+        // Two changes inside the window are counted and reported once it elapses.
+        Assert.Null(hub.TraceIdentityLocked("K", starved, nowMs: 6 * Interval + 3));
+        Assert.Null(hub.TraceIdentityLocked("K", a, nowMs: 6 * Interval + 4));
+        Assert.Null(hub.TraceIdentityLocked("K", starved, nowMs: 6 * Interval + 5));
+        Assert.Contains("after 2 suppressed change(s)", hub.TraceIdentityLocked("K", starved, nowMs: 7 * Interval + 2));
+    }
+
     private static Slv3DeviceRecord Record(byte[] masterMac, byte rxType, byte channel, int fanCount = 3) =>
         new(FanMac, masterMac, channel, rxType, DevType: 0, fanCount, RightAttach: false,
             new byte[4], new byte[4], new int[4], new int[4], CmdSeq: 0);
@@ -2704,6 +4066,9 @@ public partial class Slv3HubTests
     }
 
     private static int LastAioBrightness(FakeTxTransport tx) => RfFrames(tx, Slv3Protocol.RfAioParams)[^1][47];
+
+    private static int LastAioBrightnessFor(FakeTxTransport tx, byte[] mac) =>
+        RfFrames(tx, Slv3Protocol.RfAioParams).FindLast(f => f.AsSpan(6, Slv3Protocol.MacLength).SequenceEqual(mac))![47];
 
     // The first tick after a lock starts the ramp (still the user's level); a later one past its
     // end shows the settled state.
@@ -2816,13 +4181,1011 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public void A_usb_connected_aio_with_nexus_widgets_keeps_its_brightness_byte_on_lock()
+    public void A_usb_connected_aio_with_nexus_widgets_keeps_its_brightness_byte_on_lock_when_panel_is_not_lock_dark()
     {
         var (hub, tx, state, clock) = LockedAioHub(usbConnected: true, nexusWidgets: true);
 
         LockAndSettle(hub, state, clock);
 
         Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public void A_usb_connected_aio_drops_rf_brightness_to_zero_immediately_on_lock_resends_zero_and_steps_up_on_unlock()
+    {
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: true, usbConnected: true);
+        var panelLockSleeping = false;
+        hub.UsbAioLockDark = () => panelLockSleeping;
+
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+
+        // Lock starts: USB panel enters IsLockSleeping immediately, so RF brightness drops to 0 on the first tick (no second fade).
+        state.Set(true);
+        panelLockSleeping = true;
+        var beforeLockCount = RfFrames(tx, Slv3Protocol.RfAioParams).Count;
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        // Each subsequent tick while locked resends brightness 0.
+        clock.AdvanceMs(1000);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+        Assert.Equal(beforeLockCount + 2, RfFrames(tx, Slv3Protocol.RfAioParams).Count);
+
+        // Unlock clears lock-sleeping: RF brightness steps up through the unlock fade back to the user's level.
+        state.Set(false);
+        panelLockSleeping = false;
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+        clock.AdvanceMs(450);
+        Assert.True(hub.DriveTick());
+        Assert.InRange(LastAioBrightness(tx), 1, 29);
+        clock.AdvanceMs(2000);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public void A_usb_connected_aio_stays_dark_across_transient_usb_detach_while_locked()
+    {
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: true, usbConnected: true);
+        string? usbMac = Convert.ToHexString(FanMac);
+        var panelLockSleeping = false;
+        hub.UsbAioMac = () => usbMac;
+        hub.UsbAioLockDark = () => panelLockSleeping;
+
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+
+        state.Set(true);
+        panelLockSleeping = true;
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        // Transient USB detach clears _params so UsbAioMac returns null while still locked.
+        usbMac = null;
+        clock.AdvanceMs(1000);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        // Unlocking after detach restores the user's brightness.
+        state.Set(false);
+        panelLockSleeping = false;
+        UnlockAndSettle(hub, state, clock);
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task OnSystemSuspending_zeroes_aio_rf_brightness_when_sleep_blackout_is_on_and_skips_when_off()
+    {
+        var (hub, tx, _, _) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: true, usbConnected: true);
+        var sleepBlackout = false;
+        hub.SleepBlackoutEnabled = () => sleepBlackout;
+
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+
+        // Sleep blackout off: OnSystemSuspending does not send an RfAioParams frame.
+        tx.SentFrames.Clear();
+        await hub.OnSystemSuspending();
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfAioParams));
+
+        // Sleep blackout on: OnSystemSuspending sends RfAioParams with brightness 0 AFTER the last SaveCfg
+        // and latches the suspend flag so subsequent ticks stay at 0 until OnSystemResumed.
+        sleepBlackout = true;
+        tx.SentFrames.Clear();
+        await hub.OnSystemSuspending();
+        var aioFrames = RfFrames(tx, Slv3Protocol.RfAioParams);
+        Assert.Single(aioFrames);
+        Assert.Equal(0, aioFrames[0][47]);
+        var firstAio = tx.SentFrames.FindIndex(f => f.Length >= 6 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[5] == Slv3Protocol.RfAioParams);
+        var lastSave = tx.SentFrames.FindLastIndex(f => f.Length >= 6 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[5] == Slv3Protocol.RfSaveCfg);
+        Assert.True(lastSave >= 0 && firstAio > lastSave);
+
+        // Next drive tick while still suspended keeps brightness at 0 even when unlocked.
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        // Resume clears the suspend flag and restores the user's brightness.
+        hub.OnSystemResumed();
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task Resume_before_suspend_tail_runs_skips_remaining_savecfg_and_leaves_aio_brightness_clear()
+    {
+        var state = new Nexus.Service.Lighting.LcdLockState();
+        var clock = new ManualClock();
+        using var enteredSleep = new System.Threading.ManualResetEventSlim();
+        using var releaseSleep = new System.Threading.ManualResetEventSlim();
+        var net = new FakeSlv3Network();
+        var tx = new FakeTxTransport(net);
+        var rx = new FakeRxTransport(net);
+        var hub = new Slv3Hub(new FakeDiscovery(), port => port.Role == Slv3DongleRole.Tx ? tx : rx, clock.NowMs, state)
+        {
+            ConfirmNewChains = false,
+            SleepMs = _ =>
+            {
+                enteredSleep.Set();
+                releaseSleep.Wait(TimeSpan.FromSeconds(5));
+            },
+        };
+        Assert.True(hub.EnsureConnected());
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 0 });
+        hub.AioSensors = () => new Slv3AioSensors(55f, 12f, null, null);
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(FanMac)] = Slv3Protocol.AioScreenFrom(30, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: true),
+        };
+        hub.UsbAioMac = () => Convert.ToHexString(FanMac);
+        hub.SleepBlackoutEnabled = () => true;
+
+        Assert.True(hub.DriveTick());
+        Assert.True(hub.SetPumpDuty(Convert.ToHexString(FanMac), 50));
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+
+        tx.SentFrames.Clear();
+        var suspendTask = hub.OnSystemSuspending();
+        Assert.True(enteredSleep.Wait(TimeSpan.FromSeconds(5)));
+
+        // System resumes before the suspend tail (SaveCfg #2/#3 + zeroing) runs.
+        hub.OnSystemResumed();
+        releaseSleep.Set();
+        await suspendTask;
+
+        // Only SaveCfg #1 ran; SaveCfg #2/#3 and brightness zeroing were skipped.
+        Assert.Single(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfAioParams));
+
+        // Next drive tick sends the user's brightness (flag stayed clear).
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public void A_usb_connected_aio_with_nexus_widgets_goes_dark_while_its_streamed_panel_is_lock_dark_and_restores_on_unlock()
+    {
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: true, usbConnected: true);
+        var panelLockDark = false;
+        hub.UsbAioLockDark = () => panelLockDark;
+
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+
+        // Streamed panel enters lock-dark: RF brightness must drop to 0 even though the AIO record's SleepWhenLocked is false.
+        panelLockDark = true;
+        LockAndSettle(hub, state, clock);
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        // Unlock clears lock-dark: RF brightness returns to the user's level.
+        panelLockDark = false;
+        UnlockAndSettle(hub, state, clock);
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public void A_wireless_only_aio_ignores_usb_panel_lock_dark_for_both_sleep_settings()
+    {
+        var (hubOff, txOff, stateOff, clockOff) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: true, usbConnected: false);
+        hubOff.UsbAioLockDark = () => true;
+        LockAndSettle(hubOff, stateOff, clockOff);
+        Assert.Equal(30, LastAioBrightness(txOff));
+
+        var (hubOn, txOn, stateOn, clockOn) = LockedAioHub(sleepWhenLocked: true, nexusWidgets: true, usbConnected: false);
+        hubOn.UsbAioLockDark = () => true;
+        Assert.True(hubOn.DriveTick());
+        clockOn.AdvanceMs(5000);
+        Assert.True(hubOn.DriveTick());
+        Assert.Equal(30, LastAioBrightness(txOn));
+
+        LockAndSettle(hubOn, stateOn, clockOn);
+        Assert.Equal(0, LastAioBrightness(txOn));
+        UnlockAndSettle(hubOn, stateOn, clockOn);
+        Assert.Equal(30, LastAioBrightness(txOn));
+    }
+
+    [Fact]
+    public void A_usb_connected_aio_with_nexus_widgets_off_follows_its_own_sleep_setting_not_usb_panel_lock_dark()
+    {
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: false, usbConnected: true);
+        hub.UsbAioLockDark = () => true;
+
+        LockAndSettle(hub, state, clock);
+
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public void Usb_panel_lock_dark_only_affects_the_matching_usb_aio_not_other_wireless_devices()
+    {
+        var otherAioMac = Convert.FromHexString("223344556677");
+        var regularFanMac = Convert.FromHexString("334455667788");
+        var state = new Nexus.Service.Lighting.LcdLockState();
+        var clock = new ManualClock();
+        var (hub, net, tx, _) = CreateConnectedHub(clock.NowMs, state);
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 0 });
+        net.Fans.Add(new SimulatedFan { Mac = otherAioMac, MasterMac = net.MasterMac, RxType = 2, DevType = 10, FanCount = 0 });
+        net.Fans.Add(new SimulatedFan { Mac = regularFanMac, MasterMac = net.MasterMac, RxType = 3, DevType = 0, FanCount = 3 });
+        hub.AioSensors = () => new Slv3AioSensors(55f, 12f, null, null);
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(FanMac)] = Slv3Protocol.AioScreenFrom(30, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: true),
+            [Convert.ToHexString(otherAioMac)] = Slv3Protocol.AioScreenFrom(70, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: true),
+        };
+        var panelLockDark = false;
+        hub.UsbAioMac = () => Convert.ToHexString(FanMac);
+        hub.UsbAioLockDark = () => panelLockDark;
+
+        Assert.True(hub.DriveTick());
+        Assert.True(hub.SetPumpDuty(Convert.ToHexString(FanMac), 50));
+        Assert.True(hub.SetPumpDuty(Convert.ToHexString(otherAioMac), 50));
+        Assert.True(hub.SetPortDuty(Convert.ToHexString(regularFanMac), 0, 60));
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightnessFor(tx, FanMac));
+        Assert.Equal(70, LastAioBrightnessFor(tx, otherAioMac));
+
+        panelLockDark = true;
+        LockAndSettle(hub, state, clock);
+
+        Assert.Equal(0, LastAioBrightnessFor(tx, FanMac));
+        Assert.Equal(70, LastAioBrightnessFor(tx, otherAioMac));
+        Assert.Contains(hub.State.Fans, f => f.Mac == Convert.ToHexString(regularFanMac) && f.BoundToUs);
+
+        panelLockDark = false;
+        UnlockAndSettle(hub, state, clock);
+
+        Assert.Equal(30, LastAioBrightnessFor(tx, FanMac));
+        Assert.Equal(70, LastAioBrightnessFor(tx, otherAioMac));
+    }
+
+    private static int IndexOfLastRf(FakeTxTransport tx, byte rfCmd) =>
+        tx.SentFrames.FindLastIndex(f => f.Length >= 6 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType && f[5] == rfCmd);
+
+    private static void PassPeriodicSaveDue(Slv3Hub hub, ManualClock clock)
+    {
+        clock.AdvanceMs(Slv3Hub.PeriodicFirstSaveMs + Slv3Hub.PeriodicEffectQuietMs + 1000);
+        Assert.True(hub.DriveTick());
+    }
+
+    [Fact]
+    public void A_periodic_savecfg_is_held_while_the_usb_panel_is_lock_dark_and_sent_after_unlock_restores_brightness()
+    {
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: false, nexusWidgets: true, usbConnected: true);
+        var panelLockDark = true;
+        hub.UsbAioLockDark = () => panelLockDark;
+        LockAndSettle(hub, state, clock);
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        tx.SentFrames.Clear();
+        PassPeriodicSaveDue(hub, clock);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+
+        panelLockDark = false;
+        UnlockAndSettle(hub, state, clock);
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+        Assert.True(hub.DriveTick());
+        var save = IndexOfLastRf(tx, Slv3Protocol.RfSaveCfg);
+        Assert.True(save >= 0);
+        var lastFullBrightness = tx.SentFrames.FindLastIndex(save, f => f.Length > 47 && f[0] == Slv3Protocol.UsbSendRf && f[5] == Slv3Protocol.RfAioParams && f[47] == 30);
+        Assert.True(lastFullBrightness >= 0 && lastFullBrightness < save);
+    }
+
+    [Fact]
+    public void A_periodic_savecfg_is_held_while_a_wireless_aio_sleeps_on_lock_including_its_fade()
+    {
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: true);
+        state.Set(true);
+        Assert.True(hub.DriveTick());
+        clock.AdvanceMs(450);
+        tx.SentFrames.Clear();
+        Assert.True(hub.DriveTick());
+        Assert.InRange(LastAioBrightness(tx), 0, 29);
+
+        PassPeriodicSaveDue(hub, clock);
+        Assert.Equal(0, LastAioBrightness(tx));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+
+        UnlockAndSettle(hub, state, clock);
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+        Assert.True(hub.DriveTick());
+        Assert.Single(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+    }
+
+    [Fact]
+    public void A_user_brightness_of_zero_does_not_hold_savecfg()
+    {
+        var state = new Nexus.Service.Lighting.LcdLockState();
+        var clock = new ManualClock();
+        var (hub, net, tx, _) = CreateConnectedHub(clock.NowMs, state);
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 0 });
+        hub.AioSensors = () => new Slv3AioSensors(55f, 12f, null, null);
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(FanMac)] = Slv3Protocol.AioScreenFrom(0, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: false),
+        };
+        Assert.True(hub.DriveTick());
+        Assert.True(hub.DriveTick());
+        tx.SentFrames.Clear();
+
+        PassPeriodicSaveDue(hub, clock);
+
+        Assert.Equal(0, LastAioBrightness(tx));
+        Assert.Single(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+    }
+
+
+    // A rebinding plain fan (config-change and bind-save source) next to a HydroShift II whose USB panel is lock-dark.
+    private static (Slv3Hub Hub, FakeSlv3Network Net, FakeTxTransport Tx, ManualClock Clock, Func<bool> Dark, Action<bool> SetDark) RebindHubWithDarkAio()
+    {
+        var aioMac = Convert.FromHexString("223344556677");
+        var (hub, net, tx, clock, _) = CreateRebindHub();
+        net.Fans.Add(new SimulatedFan { Mac = aioMac, MasterMac = net.MasterMac, RxType = 2, DevType = 10, FanCount = 0 });
+        hub.AioSensors = () => new Slv3AioSensors(55f, 12f, null, null);
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(aioMac)] = Slv3Protocol.AioScreenFrom(30, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: true),
+        };
+        var dark = true;
+        hub.UsbAioMac = () => Convert.ToHexString(aioMac);
+        hub.UsbAioLockDark = () => dark;
+        return (hub, net, tx, clock, () => dark, v => dark = v);
+    }
+
+    [Fact]
+    public void Bind_save_and_config_change_saves_are_held_while_an_aio_is_forced_dark_and_flush_once_the_pass_after_release()
+    {
+        var (hub, _, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        Ticks(hub, 3);
+        Assert.True(hub.State.Fans.First(f => f.Mac == Convert.ToHexString(FanMac)).BoundToUs);
+        hub.SendRgbFrame(Convert.ToHexString(FanMac), new RgbColor[26], 100, 30, out _);
+        clock.AdvanceMs(15_000);
+        Ticks(hub, BindSaveTicks * 2);
+        Assert.Equal(0, LastAioBrightness(tx));
+        Assert.Empty(SaveCfgFrames(tx));
+
+        setDark(false);
+        Assert.True(hub.DriveTick());
+        clock.AdvanceMs(5000);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Empty(SaveCfgFrames(tx));
+
+        Assert.True(hub.DriveTick());
+        Assert.Single(SaveCfgFrames(tx));
+        clock.AdvanceMs(Slv3Hub.BindSaveMinIntervalMs + 1);
+        Ticks(hub, BindSaveTicks);
+        Assert.InRange(SaveCfgFrames(tx).Count, 1, 2);
+    }
+
+    [Fact]
+    public void A_post_bind_manual_save_held_while_forced_dark_stays_due_past_its_window()
+    {
+        var plainMac = Convert.FromHexString("334455667788");
+        var (hub, net, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        Ticks(hub, BindSaveTicks * 2);
+        net.Fans.Add(new SimulatedFan { Mac = plainMac, FanCount = 3 });
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+        hub.SetLockBoundDevices(false);
+        tx.SentFrames.Clear();
+        Assert.True(hub.Bind(Convert.ToHexString(plainMac), out var error), error);
+        Ticks(hub, 2);
+        clock.AdvanceMs(Slv3Hub.PostBindSaveCfgMs + 1000);
+        Assert.True(hub.DriveTick());
+        Assert.DoesNotContain(tx.SentFrames, f => f.Length >= 6 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[5] == Slv3Protocol.RfSaveCfg);
+
+        setDark(false);
+        Assert.True(hub.DriveTick());
+        clock.AdvanceMs(5000);
+        Ticks(hub, 2);
+        Assert.Contains(tx.SentFrames, f => f.Length >= 6 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[5] == Slv3Protocol.RfSaveCfg);
+    }
+
+    [Fact]
+    public void A_dark_aio_that_loses_screen_and_pump_control_is_lit_before_the_next_save_and_then_let_go()
+    {
+        var otherMac = Convert.FromHexString("223344556677");
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: true);
+        var screens = new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(FanMac)] = Slv3Protocol.AioScreenFrom(30, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: true, nexusWidgets: true),
+            [Convert.ToHexString(otherMac)] = Slv3Protocol.AioScreenFrom(70, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: true),
+        };
+        hub.AioScreens = () => screens;
+        Assert.True(hub.SetPumpDuty(Convert.ToHexString(FanMac), null));
+        LockAndSettle(hub, state, clock);
+        Assert.Equal(0, LastAioBrightnessFor(tx, FanMac));
+
+        // The sleeping AIO drops out of Nexus control (no screen, no pump); the other stays driven.
+        screens.Remove(Convert.ToHexString(FanMac));
+        Assert.True(hub.DriveTick());
+        tx.SentFrames.Clear();
+        PassPeriodicSaveDue(hub, clock);
+        Assert.True(hub.DriveTick());
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+
+        state.Set(false);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.NotEmpty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+        AssertEverySaveFollowsTheUserLevel(tx, Slv3AioScreen.Default.Brightness);
+        tx.SentFrames.Clear();
+        Ticks(hub, 3);
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfAioParams));
+    }
+
+    [Fact]
+    public void The_held_save_flushes_one_pass_after_the_restoring_brightness_frame_not_in_the_same_pass()
+    {
+        var (hub, tx, state, clock) = LockedAioHub(sleepWhenLocked: true);
+        LockAndSettle(hub, state, clock);
+        PassPeriodicSaveDue(hub, clock);
+        state.Set(false);
+        clock.AdvanceMs(5000);
+        Assert.True(hub.DriveTick());
+        clock.AdvanceMs(5000);
+        tx.SentFrames.Clear();
+
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+
+        Assert.True(hub.DriveTick());
+        Assert.Single(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+        Assert.Equal(2, RfFrames(tx, Slv3Protocol.RfAioParams).FindAll(f => f[47] == 30).Count);
+    }
+
+    private static (Slv3Hub Hub, FakeTxTransport Tx, ManualClock Clock) SuspendAioHub(int suspendLockWaitMs = 300, Action<int>? sleepMs = null)
+    {
+        var state = new Nexus.Service.Lighting.LcdLockState();
+        var clock = new ManualClock();
+        var net = new FakeSlv3Network();
+        var tx = new FakeTxTransport(net);
+        var rx = new FakeRxTransport(net);
+        var hub = new Slv3Hub(new FakeDiscovery(), port => port.Role == Slv3DongleRole.Tx ? tx : rx, clock.NowMs, state)
+        {
+            ConfirmNewChains = false,
+            SleepMs = sleepMs ?? (_ => { }),
+            SuspendLockWaitMs = suspendLockWaitMs,
+        };
+        Assert.True(hub.EnsureConnected());
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 0 });
+        hub.AioSensors = () => new Slv3AioSensors(55f, 12f, null, null);
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(FanMac)] = Slv3Protocol.AioScreenFrom(30, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: true),
+        };
+        hub.UsbAioMac = () => Convert.ToHexString(FanMac);
+        hub.SleepBlackoutEnabled = () => true;
+        Assert.True(hub.DriveTick());
+        Assert.True(hub.SetPumpDuty(Convert.ToHexString(FanMac), 50));
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+        return (hub, tx, clock);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task The_suspend_latch_holds_periodic_savecfg_and_resume_sends_brightness_before_the_held_save()
+    {
+        var (hub, tx, clock) = SuspendAioHub();
+        hub.OnDisplayState(Slv3Hub.DisplayOn);
+        await hub.OnSystemSuspending();
+        hub.OnDisplayState(Slv3Hub.DisplayOff);
+        tx.SentFrames.Clear();
+
+        PassPeriodicSaveDue(hub, clock);
+        Assert.Equal(0, LastAioBrightness(tx));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+
+        // Resume lands between ticks: the next tick restores brightness, the one after re-sends it and then saves.
+        hub.OnSystemResumed();
+        tx.SentFrames.Clear();
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+        var save = IndexOfLastRf(tx, Slv3Protocol.RfSaveCfg);
+        Assert.True(save > IndexOfLastRf(tx, Slv3Protocol.RfAioParams));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task The_suspend_latch_expires_after_its_timeout_while_the_display_is_not_off()
+    {
+        var (hub, tx, clock) = SuspendAioHub();
+        await hub.OnSystemSuspending();
+
+        clock.AdvanceMs(Slv3Hub.SuspendLatchTimeoutMs - 1000);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        clock.AdvanceMs(1000);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task The_suspend_latch_does_not_expire_while_the_display_is_off()
+    {
+        var (hub, tx, clock) = SuspendAioHub();
+        hub.OnDisplayState(Slv3Hub.DisplayOn);
+        await hub.OnSystemSuspending();
+        hub.OnDisplayState(Slv3Hub.DisplayOff);
+
+        clock.AdvanceMs(Slv3Hub.SuspendLatchTimeoutMs * 10);
+        Assert.True(hub.DriveTick());
+
+        Assert.Equal(0, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task The_display_turning_on_clears_the_suspend_latch()
+    {
+        var (hub, tx, _) = SuspendAioHub();
+        hub.OnDisplayState(Slv3Hub.DisplayOn);
+        await hub.OnSystemSuspending();
+        hub.OnDisplayState(Slv3Hub.DisplayOff);
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        hub.OnDisplayState(Slv3Hub.DisplayOn);
+        Assert.True(hub.DriveTick());
+
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task A_second_suspend_without_resume_saves_nothing_while_the_last_brightness_sent_is_zero()
+    {
+        var (hub, tx, _) = SuspendAioHub();
+        await hub.OnSystemSuspending();
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        tx.SentFrames.Clear();
+        await hub.OnSystemSuspending();
+
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        hub.OnSystemResumed();
+        Ticks(hub, 4);
+        Assert.Single(RfFrames(tx, Slv3Protocol.RfSaveCfg));
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task A_tick_between_suspend_savecfgs_after_a_stale_latch_sends_the_user_brightness()
+    {
+        var gapTicks = new List<int>();
+        Slv3Hub? target = null;
+        FakeTxTransport? sent = null;
+        var armed = false;
+        var (hub, tx, _) = SuspendAioHub(sleepMs: _ =>
+        {
+            if (armed)
+            {
+                armed = false;
+                Assert.True(target!.DriveTick());
+                gapTicks.Add(LastAioBrightness(sent!));
+            }
+        });
+        target = hub;
+        sent = tx;
+        await hub.OnSystemSuspending();
+        Assert.True(hub.DriveTick());
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        armed = true;
+        await hub.OnSystemSuspending();
+
+        Assert.Equal(new[] { 30 }, gapTicks);
+        Assert.Equal(0, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task A_busy_hub_at_the_suspend_brightness_zero_logs_one_warning_and_sends_nothing()
+    {
+        const string busy = "[lianli-wireless] suspend AIO brightness zero skipped, hub busy";
+        var (hub, tx, _) = SuspendAioHub(suspendLockWaitMs: 20);
+        using var entered = new System.Threading.ManualResetEventSlim();
+        using var release = new System.Threading.ManualResetEventSlim();
+        var armed = true;
+        tx.OnSend = _ =>
+        {
+            if (armed)
+            {
+                armed = false;
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+            }
+        };
+        var holder = System.Threading.Tasks.Task.Run(() => hub.DriveTick());
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+        var sentBefore = tx.SentFrames.Count;
+
+        await hub.OnSystemSuspending();
+        var sentDuring = tx.SentFrames.Count;
+        var log = Nexus.Service.Platform.ServiceLog.RecentLines();
+        release.Set();
+        Assert.True(await holder);
+
+        Assert.Equal(sentBefore, sentDuring);
+        Assert.Contains(busy, log, StringComparison.Ordinal);
+    }
+
+    // The last brightness the AIO was sent before each SaveCfg is what that save stores.
+    private static void AssertEverySaveFollowsTheUserLevel(FakeTxTransport tx, int level = 30)
+    {
+        int? last = null;
+        foreach (var f in tx.SentFrames)
+        {
+            if (f.Length <= 47 || f[0] != Slv3Protocol.UsbSendRf || f[1] != 0 || f[4] != Slv3Protocol.RfFrameType)
+            {
+                continue;
+            }
+            if (f[5] == Slv3Protocol.RfAioParams)
+            {
+                last = f[47];
+            }
+            else if (f[5] == Slv3Protocol.RfSaveCfg)
+            {
+                Assert.Equal(level, last);
+            }
+        }
+    }
+
+    // The unlock ramp needs time to land on the user's level.
+    private static void TicksThroughUnlockFade(Slv3Hub hub, ManualClock clock, int ticks)
+    {
+        Assert.True(hub.DriveTick());
+        clock.AdvanceMs(5000);
+        Ticks(hub, ticks);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task Lock_and_sleep_together_skips_every_suspend_save_after_the_dark_send()
+    {
+        var dark = false;
+        Slv3Hub? target = null;
+        var (hub, tx, clock) = SuspendAioHub(sleepMs: _ =>
+        {
+            dark = true;
+            Assert.True(target!.DriveTick());
+        });
+        target = hub;
+        hub.UsbAioLockDark = () => dark;
+
+        await hub.OnSystemSuspending();
+
+        // Save 1 beat the dark send; 2 and 3 came after it.
+        Assert.Single(SaveCfgFrames(tx));
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        hub.OnSystemResumed();
+        dark = false;
+        TicksThroughUnlockFade(hub, clock, 4);
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task A_suspend_save_waiting_on_an_in_flight_dark_send_is_skipped()
+    {
+        var dark = false;
+        var (hub, tx, _) = SuspendAioHub(suspendLockWaitMs: 10_000);
+        hub.UsbAioLockDark = () => dark;
+        using var entered = new System.Threading.ManualResetEventSlim();
+        using var release = new System.Threading.ManualResetEventSlim();
+        tx.OnSend = f =>
+        {
+            if (f.Length > 47 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[5] == Slv3Protocol.RfAioParams && f[47] == 0 && !entered.IsSet)
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+            }
+        };
+        dark = true;
+        var tick = System.Threading.Tasks.Task.Run(() => hub.DriveTick());
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+
+        // The burst starts while the 0 is on its way out and the pass has not recorded the hold yet.
+        var suspend = hub.OnSystemSuspending();
+        Assert.Empty(SaveCfgFrames(tx));
+        release.Set();
+        Assert.True(await tick);
+        await suspend;
+
+        Assert.Empty(SaveCfgFrames(tx));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task Lock_then_sleep_later_saves_nothing_while_dark_and_unlock_pays_one_save()
+    {
+        var dark = true;
+        var (hub, tx, clock) = SuspendAioHub();
+        hub.UsbAioLockDark = () => dark;
+        Ticks(hub, 3);
+        clock.AdvanceMs(60_000);
+
+        await hub.OnSystemSuspending();
+        hub.OnSystemResumed();
+        Ticks(hub, 5);
+        Assert.Empty(SaveCfgFrames(tx));
+
+        dark = false;
+        TicksThroughUnlockFade(hub, clock, 20);
+        Assert.Single(SaveCfgFrames(tx));
+        clock.AdvanceMs(Slv3Hub.BindSaveMinIntervalMs + 1);
+        Ticks(hub, 20);
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task Sleep_without_a_lock_still_sends_three_saves_before_the_dark_send_and_owes_none()
+    {
+        var (hub, tx, _) = SuspendAioHub();
+
+        await hub.OnSystemSuspending();
+
+        Assert.Equal(3, SaveCfgFrames(tx).Count);
+        Assert.True(IndexOfLastRf(tx, Slv3Protocol.RfAioParams) > IndexOfLastRf(tx, Slv3Protocol.RfSaveCfg));
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        hub.OnSystemResumed();
+        Ticks(hub, 20);
+        Assert.Equal(3, SaveCfgFrames(tx).Count);
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public void A_lock_saves_an_unsaved_binding_before_going_dark_and_a_lock_with_nothing_unsaved_does_not()
+    {
+        var (hub, _, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        setDark(false);
+        Ticks(hub, 4);
+        Assert.True(hub.State.Fans.First(f => f.Mac == Convert.ToHexString(FanMac)).BoundToUs);
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Empty(SaveCfgFrames(tx));
+
+        setDark(true);
+        Assert.True(hub.DriveTick());
+
+        // One pass: the save, then the dark frame.
+        Assert.Single(SaveCfgFrames(tx));
+        Assert.Equal(0, LastAioBrightness(tx));
+        Ticks(hub, 5);
+        Assert.Single(SaveCfgFrames(tx));
+
+        setDark(false);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.Equal(30, LastAioBrightness(tx));
+        clock.AdvanceMs(Slv3Hub.BindSaveMinIntervalMs + 1);
+        Ticks(hub, BindSaveTicks * 2);
+        // The save before the dark carried the binding, so no bind-save repeats it.
+        Assert.Single(SaveCfgFrames(tx));
+        setDark(true);
+        Ticks(hub, 5);
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public void A_failed_save_before_dark_stays_owed_until_unlock()
+    {
+        var (hub, _, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        setDark(false);
+        Ticks(hub, 4);
+        tx.FailSaveCfg = true;
+        setDark(true);
+        Ticks(hub, 3);
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        tx.FailSaveCfg = false;
+        tx.SentFrames.Clear();
+        Ticks(hub, 5);
+        Assert.Empty(SaveCfgFrames(tx));
+        setDark(false);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public void A_binding_changed_while_dark_is_saved_exactly_once_after_unlock()
+    {
+        var (hub, _, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        Ticks(hub, BindSaveTicks * 2);
+        Assert.True(hub.State.Fans.First(f => f.Mac == Convert.ToHexString(FanMac)).BoundToUs);
+        Assert.Equal(0, LastAioBrightness(tx));
+        Assert.Empty(SaveCfgFrames(tx));
+
+        setDark(false);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.Single(SaveCfgFrames(tx));
+
+        clock.AdvanceMs(Slv3Hub.BindSaveMinIntervalMs + 1);
+        Ticks(hub, BindSaveTicks * 3);
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public void An_aio_that_drops_off_the_list_while_dark_keeps_the_owed_save_held()
+    {
+        var (hub, net, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        Ticks(hub, BindSaveTicks);
+        var aio = net.Fans.Single(f => f.DevType == 10);
+        net.Fans.Remove(aio);
+        for (var i = 0; i < 60; i++)
+        {
+            clock.AdvanceMs(1000);
+            Assert.True(hub.DriveTick());
+        }
+        Assert.DoesNotContain(hub.State.Fans, f => f.Mac == Convert.ToHexString(aio.Mac));
+        Assert.Empty(SaveCfgFrames(tx));
+
+        net.Fans.Add(aio);
+        Ticks(hub, 5);
+        Assert.Empty(SaveCfgFrames(tx));
+        setDark(false);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    private static void TicksOneSecondApart(Slv3Hub hub, ManualClock clock, int ticks)
+    {
+        for (var i = 0; i < ticks; i++)
+        {
+            clock.AdvanceMs(1000);
+            Assert.True(hub.DriveTick());
+        }
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task An_aio_missing_after_a_resume_to_lock_still_goes_dark_when_it_returns()
+    {
+        var state = new Nexus.Service.Lighting.LcdLockState();
+        var clock = new ManualClock();
+        var (hub, net, tx, _) = CreateConnectedHub(clock.NowMs, state);
+        var aio = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 0 };
+        net.Fans.Add(aio);
+        hub.AioSensors = () => new Slv3AioSensors(55f, 12f, null, null);
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(FanMac)] = Slv3Protocol.AioScreenFrom(30, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: true, nexusWidgets: false),
+        };
+        hub.SleepBlackoutEnabled = () => true;
+        Ticks(hub, 2);
+        Assert.Equal(30, LastAioBrightness(tx));
+
+        await hub.OnSystemSuspending();
+        Assert.Equal(0, LastAioBrightness(tx));
+        // Off the list before the lock is first read for it.
+        net.Fans.Clear();
+        TicksOneSecondApart(hub, clock, 50);
+        Assert.Empty(hub.State.Fans);
+        state.Set(true);
+        hub.OnSystemResumed();
+        Ticks(hub, 3);
+
+        net.Fans.Add(aio);
+        tx.SentFrames.Clear();
+        Ticks(hub, 3);
+        Assert.NotEmpty(RfFrames(tx, Slv3Protocol.RfAioParams));
+        Assert.All(RfFrames(tx, Slv3Protocol.RfAioParams), f => Assert.Equal(0, f[47]));
+
+        state.Set(false);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.Equal(30, LastAioBrightness(tx));
+    }
+
+    [Fact]
+    public void An_aio_missing_at_unlock_holds_the_owed_save_until_it_is_sent_its_level_again()
+    {
+        var (hub, net, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        Ticks(hub, BindSaveTicks);
+        var aio = net.Fans.Single(f => f.DevType == 10);
+        net.Fans.Remove(aio);
+        TicksOneSecondApart(hub, clock, 60);
+        setDark(false);
+        TicksOneSecondApart(hub, clock, 60);
+        Assert.DoesNotContain(hub.State.Fans, f => f.Mac == Convert.ToHexString(aio.Mac));
+        Assert.Equal(0, LastAioBrightness(tx));
+        Assert.Empty(SaveCfgFrames(tx));
+
+        net.Fans.Add(aio);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public void An_aio_gone_for_good_stops_holding_the_owed_save_after_the_pass_limit()
+    {
+        var (hub, net, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        Ticks(hub, BindSaveTicks);
+        net.Fans.Remove(net.Fans.Single(f => f.DevType == 10));
+
+        // The limit does not run while the PC is still locked.
+        TicksOneSecondApart(hub, clock, Slv3Hub.DarkUnreachedMaxPasses + 60);
+        Assert.Empty(SaveCfgFrames(tx));
+
+        setDark(false);
+        TicksOneSecondApart(hub, clock, Slv3Hub.DarkUnreachedMaxPasses - 1);
+        Assert.Empty(SaveCfgFrames(tx));
+        TicksOneSecondApart(hub, clock, 3);
+        Assert.Single(SaveCfgFrames(tx));
+    }
+
+    [Fact]
+    public void A_failing_screen_settings_read_while_dark_never_lets_a_save_carry_the_zero()
+    {
+        var (hub, _, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        var good = hub.AioScreens!;
+        var failing = false;
+        hub.AioScreens = () => failing ? throw new System.IO.IOException("settings locked") : good();
+        Ticks(hub, BindSaveTicks);
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        failing = true;
+        Ticks(hub, BindSaveTicks);
+        Assert.Empty(SaveCfgFrames(tx));
+
+        // Unlocked with the read still failing: the last good settings bring the level back.
+        setDark(false);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.Equal(30, LastAioBrightness(tx));
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx);
+    }
+
+    [Fact]
+    public void An_aio_whose_screen_settings_go_away_while_dark_is_lit_again_before_any_save()
+    {
+        var (hub, _, tx, clock, _, setDark) = RebindHubWithDarkAio();
+        Ticks(hub, BindSaveTicks);
+        Assert.Equal(0, LastAioBrightness(tx));
+
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>();
+        Ticks(hub, BindSaveTicks);
+        Assert.Empty(SaveCfgFrames(tx));
+
+        setDark(false);
+        TicksThroughUnlockFade(hub, clock, 3);
+        Assert.Single(SaveCfgFrames(tx));
+        AssertEverySaveFollowsTheUserLevel(tx, Slv3AioScreen.Default.Brightness);
+
+        // Lit again, so it is let go.
+        tx.SentFrames.Clear();
+        Ticks(hub, 3);
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfAioParams));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task A_hub_with_no_hydroshift_keeps_its_suspend_burst_and_writes_nothing_on_lock()
+    {
+        var (hub, _, tx, _, _) = CreateRebindHub();
+        hub.UsbAioLockDark = () => true;
+        hub.SleepBlackoutEnabled = () => true;
+        Ticks(hub, 4);
+        Assert.True(hub.State.Fans[0].BoundToUs);
+        Assert.Empty(SaveCfgFrames(tx));
+
+        await hub.OnSystemSuspending();
+
+        Assert.Equal(3, SaveCfgFrames(tx).Count);
+        Assert.Empty(RfFrames(tx, Slv3Protocol.RfAioParams));
     }
 
     [Fact]
@@ -2958,12 +5321,16 @@ public partial class Slv3HubTests
         public List<SimulatedFan> Fans { get; } = new();
         // Off = a chain that never echoes (drift / lost-command tests).
         public bool EchoPwm { get; set; } = true;
+        /// <summary>Motherboard header duty in the device-list header; 0 reports no signal.</summary>
+        public int HeaderPercent { get; set; }
         public bool EchoCmdSeq { get; set; } = true;
         // A hung TX: every write on any of its handles times out while the handle
         // stays open. The RX's UsbResetAnother restarts it.
         public bool TxWedged { get; set; }
         // A TX that takes writes and never replies; the RX's reset restarts it too.
         public bool TxMute { get; set; }
+        /// <summary>A hung TX the RX reset does not revive.</summary>
+        public bool TxIgnoresReset { get; set; }
         // Every TX write fails at once, with no timeout.
         public bool TxFailFast { get; set; }
     }
@@ -3122,8 +5489,11 @@ public partial class Slv3HubTests
             }
             if (copy.Length >= 1 && copy[0] == Slv3Protocol.UsbResetAnother)
             {
-                _net.TxWedged = false;
-                _net.TxMute = false;
+                if (!_net.TxIgnoresReset)
+                {
+                    _net.TxWedged = false;
+                    _net.TxMute = false;
+                }
             }
             return true;
         }
@@ -3147,6 +5517,8 @@ public partial class Slv3HubTests
             var buf = new byte[Slv3Protocol.RecordHeaderLength + _net.Fans.Count * Slv3Protocol.RecordLength];
             buf[0] = Slv3Protocol.UsbSendRf;
             buf[1] = (byte)_net.Fans.Count;
+            buf[2] = (byte)(100 - _net.HeaderPercent);
+            buf[3] = (byte)_net.HeaderPercent;
             for (var i = 0; i < _net.Fans.Count; i++)
             {
                 var offset = Slv3Protocol.RecordHeaderLength + i * Slv3Protocol.RecordLength;

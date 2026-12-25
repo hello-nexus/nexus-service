@@ -3,12 +3,14 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Nexus.Service.Devices;
 using Nexus.Service.Lighting;
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Panel;
 using Nexus.Service.Panel.Streams;
+using Nexus.Service.Peripherals.BulkPanels;
 using Nexus.Service.Persistence;
 using Xunit;
 
@@ -82,8 +84,10 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
     private static StreamedPanelDeviceInfo Device(string serial = "d211_fake", string kind = "fake-fs", int fps = 30, bool monitor = false, bool dimmable = false)
         => new() { Serial = serial, Profile = Profile(kind, fps, monitor, dimmable) };
 
-    private sealed class FakeTransport : IStreamedPanelTransport
+    private sealed class FakeTransport : IStreamedPanelTransport, ITouchPanelTransport
     {
+        public Action<PanelTouchContact>? TouchSink { get; private set; }
+        public void BindTouch(Action<PanelTouchContact> sink) => TouchSink = sink;
         public bool IsOpen { get; private set; }
         public string Serial { get; }
         public bool FailOpen { get; set; }
@@ -159,8 +163,23 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
         }
     }
 
+    private sealed class FakeOrientableTransport : IStreamedPanelTransport, IOrientablePanelTransport
+    {
+        public Func<(int Rotation, bool Mirror)>? Source { get; private set; }
+        public bool IsOpen { get; private set; }
+        public string Serial { get; }
+        public FakeOrientableTransport(string serial) { Serial = serial; }
+        public void BindOrientation(Func<(int Rotation, bool Mirror)> source) => Source = source;
+        public void Open() => IsOpen = true;
+        public void StartPlayer() { }
+        public void Write(ReadOnlySpan<byte> annexBAccessUnit) { }
+        public void Dispose() { IsOpen = false; }
+    }
+
     private sealed class FakeDiscovery : IStreamedPanelDiscovery
     {
+        public bool UseOrientableTransport { get; set; }
+        public List<FakeOrientableTransport> Orientables { get; } = new();
         public string HandlerId => "fake-panel";
         public List<StreamedPanelDeviceInfo> Devices { get; } = new();
         public List<FakeTransport> Transports { get; } = new();
@@ -175,6 +194,12 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
 
         public IStreamedPanelTransport CreateTransport(StreamedPanelDeviceInfo info)
         {
+            if (UseOrientableTransport)
+            {
+                var orientable = new FakeOrientableTransport(info.Serial);
+                Orientables.Add(orientable);
+                return orientable;
+            }
             if (UseBrightnessTransport)
             {
                 var brightness = new FakeBrightnessTransport(info.Serial);
@@ -185,6 +210,107 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
             Transports.Add(t);
             return t;
         }
+    }
+
+    private static StreamedPanelDeviceInfo TurnableGlass(int width = 854, int height = 480) => new()
+    {
+        Serial = "vision",
+        Profile = new StreamedPanelProfile
+        {
+            Kind = "vision",
+            DisplayName = "Vision",
+            Surface = PanelSurfaces.LcdWide,
+            Family = "thermalright-lcd",
+            CssWidth = width,
+            CssHeight = height,
+            SupportsRenderTurn = true,
+        },
+    };
+
+    [Fact]
+    public void A_quarter_turn_on_non_square_glass_remakes_the_session_at_the_swapped_size_and_a_turn_back_remakes_it_again()
+    {
+        _discovery.Devices.Add(TurnableGlass());
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+        var flat = Assert.Single(coordinator.GetAssignments().Assignments);
+        Assert.Equal((854, 480), (flat.CssWidth, flat.CssHeight));
+        var id = flat.PanelDeviceId;
+
+        // A half turn is the same class: nothing is remade.
+        _registry.Patch(id, new PanelDevicePatch { Rotation = 180 });
+        coordinator.TickOnce();
+        Assert.Equal(flat.SessionId, Assert.Single(coordinator.GetAssignments().Assignments).SessionId);
+
+        _registry.Patch(id, new PanelDevicePatch { Rotation = 90 });
+        coordinator.TickOnce();
+        var turned = Assert.Single(coordinator.GetAssignments().Assignments);
+        Assert.NotEqual(flat.SessionId, turned.SessionId);
+        Assert.Equal((480, 854), (turned.CssWidth, turned.CssHeight));
+        // The record keeps the glass's own size and reports the render size beside it.
+        var record = _registry.Get(id)!;
+        Assert.Equal((854, 480), (record.Capabilities!.CssWidth, record.Capabilities.CssHeight));
+        Assert.Equal((480, 854), (record.RenderWidth, record.RenderHeight));
+
+        // 90 to 270 stays in the class.
+        _registry.Patch(id, new PanelDevicePatch { Rotation = 270 });
+        coordinator.TickOnce();
+        Assert.Equal(turned.SessionId, Assert.Single(coordinator.GetAssignments().Assignments).SessionId);
+
+        _registry.Patch(id, new PanelDevicePatch { Rotation = 0 });
+        coordinator.TickOnce();
+        var back = Assert.Single(coordinator.GetAssignments().Assignments);
+        Assert.NotEqual(turned.SessionId, back.SessionId);
+        Assert.Equal((854, 480), (back.CssWidth, back.CssHeight));
+        Assert.Equal((854, 480), (_registry.Get(id)!.Capabilities!.CssWidth, _registry.Get(id)!.Capabilities!.CssHeight));
+    }
+
+    [Fact]
+    public void The_orientation_the_coordinator_binds_starts_from_the_record_and_keeps_it_when_a_read_comes_back_empty()
+    {
+        var record = _registry.Allocate("Vision", new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdWide, Family = "thermalright-lcd", CssWidth = 854, CssHeight = 480 });
+        _registry.Patch(record.Id, new PanelDevicePatch { Rotation = 270, Mirror = true });
+        _store.Save(new Dictionary<string, StreamedPanelRecord>(StringComparer.Ordinal) { ["vision"] = new() { PanelDeviceId = record.Id } });
+        _discovery.UseOrientableTransport = true;
+        _discovery.Devices.Add(TurnableGlass());
+
+        Coordinator().TickOnce();
+
+        var source = Assert.Single(_discovery.Orientables).Source!;
+        Assert.Equal((270, true), source());
+        // The record going away reads as a failed read, not as an upright unmirrored mount.
+        _registry.Remove(record.Id);
+        Assert.Equal((270, true), source());
+    }
+
+    [Fact]
+    public void A_restart_with_the_glass_already_turned_starts_the_session_at_the_swapped_size()
+    {
+        var record = _registry.Allocate("Vision", new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdWide, Family = "thermalright-lcd", CssWidth = 854, CssHeight = 480 });
+        _registry.Patch(record.Id, new PanelDevicePatch { Rotation = 270 });
+        _store.Save(new Dictionary<string, StreamedPanelRecord>(StringComparer.Ordinal) { ["vision"] = new() { PanelDeviceId = record.Id } });
+        _discovery.Devices.Add(TurnableGlass());
+
+        Coordinator().TickOnce();
+
+        var assignment = Assert.Single(Coordinator().GetAssignments().Assignments);
+        Assert.Equal((480, 854), (assignment.CssWidth, assignment.CssHeight));
+    }
+
+    [Fact]
+    public void Square_glass_and_glass_without_a_turned_render_keep_their_session_at_any_rotation()
+    {
+        _discovery.Devices.Add(TurnableGlass(480, 480));
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+        var square = Assert.Single(coordinator.GetAssignments().Assignments);
+
+        _registry.Patch(square.PanelDeviceId, new PanelDevicePatch { Rotation = 90 });
+        coordinator.TickOnce();
+
+        var after = Assert.Single(coordinator.GetAssignments().Assignments);
+        Assert.Equal(square.SessionId, after.SessionId);
+        Assert.Equal((480, 480), (after.CssWidth, after.CssHeight));
     }
 
     [Fact]
@@ -224,6 +350,152 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
 
         var widgets = Assert.Single(_registry.Get(record.Id)!.Layout!.Pages).Widgets;
         Assert.Contains(widgets, w => w.Type == "weather" && w.Size == "4x4");
+    }
+
+    private static StreamedPanelDeviceInfo KrakenScreen(string serial) => new()
+    {
+        Serial = serial,
+        Profile = new StreamedPanelProfile
+        {
+            Kind = "kraken-round", DisplayName = "Kraken LCD", Surface = PanelSurfaces.LegacyKraken, Family = "nzxt-kraken",
+            CssWidth = 640, CssHeight = 640, Dpi = 240,
+        },
+    };
+
+    [Fact]
+    public void A_kraken_record_keeps_its_look_and_its_legacy_surface_across_an_attach()
+    {
+        var record = _registry.Allocate("Kraken", new PanelDeviceCapabilities { Surface = PanelSurfaces.LegacyKraken, Family = "nzxt-kraken", CssWidth = 640, CssHeight = 640 });
+        _registry.Patch(record.Id, new PanelDevicePatch { AccentColor = "#abc" });
+        _store.Save(new Dictionary<string, StreamedPanelRecord>(StringComparer.Ordinal) { ["k-serial"] = new() { PanelDeviceId = record.Id } });
+        _discovery.Devices.Add(KrakenScreen("k-serial"));
+
+        Coordinator().TickOnce();
+
+        var after = _registry.Get(record.Id)!;
+        Assert.Equal(PanelSurfaces.LegacyKraken, after.Capabilities!.Surface);
+        Assert.Equal(240, after.Capabilities.Dpi);
+        Assert.Equal("#abc", after.AccentColor);
+        Assert.Single(_registry.List());
+    }
+
+    [Fact]
+    public void A_2023_kraken_record_is_restamped_to_square_keeping_id_theme_and_layout()
+    {
+        var record = _registry.Allocate("NZXT Kraken LCD", new PanelDeviceCapabilities
+        {
+            Surface = PanelSurfaces.LegacyKraken,
+            Family = "nzxt-kraken",
+            CssWidth = 240,
+            CssHeight = 240,
+        });
+        var layout = new PanelLayoutDto
+        {
+            LayoutSchemaVersion = 2,
+            Surface = PanelSurfaces.LegacyKraken,
+            Pages =
+            [
+                new PanelPageDto
+                {
+                    Id = "p1",
+                    Widgets = [new PanelWidgetDto { Id = "w1", Type = "clock", Size = "2x2round" }],
+                },
+            ],
+        };
+        _registry.Patch(record.Id, new PanelDevicePatch { ThemeMode = "light", AccentColor = "#abc", Layout = layout });
+        _store.Save(new Dictionary<string, StreamedPanelRecord>(StringComparer.Ordinal) { ["k-300e"] = new() { PanelDeviceId = record.Id } });
+        _discovery.Devices.Add(new StreamedPanelDeviceInfo
+        {
+            Serial = "k-300e",
+            Profile = new StreamedPanelProfile
+            {
+                Kind = "kraken-round",
+                DisplayName = "NZXT Kraken LCD",
+                Surface = PanelSurfaces.LcdSquare,
+                Family = "nzxt-kraken",
+                CssWidth = 240,
+                CssHeight = 240,
+                Dpi = 240,
+            },
+        });
+
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+
+        var after = _registry.Get(record.Id)!;
+        Assert.Equal(record.Id, Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId);
+        Assert.Equal(PanelSurfaces.LcdSquare, after.Capabilities!.Surface);
+        Assert.Equal(240, after.Capabilities.Dpi);
+        Assert.Equal("light", after.ThemeMode);
+        Assert.Equal("#abc", after.AccentColor);
+        var widget = Assert.Single(Assert.Single(after.Layout!.Pages).Widgets);
+        Assert.Equal("w1", widget.Id);
+        Assert.Equal("clock", widget.Type);
+        Assert.Equal("2x2round", widget.Size);
+        Assert.Single(_registry.List());
+    }
+
+    [Fact]
+    public void A_round_cooler_without_a_stored_entry_does_not_take_the_krakens_record()
+    {
+        var kraken = _registry.Allocate("Kraken", new PanelDeviceCapabilities { Surface = PanelSurfaces.LegacyKraken });
+        _discovery.Devices.Add(FanScreen("fan", multiInstance: false));
+
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+
+        var id = Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId;
+        Assert.NotEqual(kraken.Id, id);
+        Assert.Equal(2, _registry.List().Count);
+    }
+
+    [Fact]
+    public void The_kraken_without_a_stored_entry_does_not_take_another_round_coolers_record()
+    {
+        var other = _registry.Allocate("Cooler", new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdRound });
+        _discovery.Devices.Add(KrakenScreen("k"));
+
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+
+        var id = Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId;
+        Assert.NotEqual(other.Id, id);
+        Assert.Equal(2, _registry.List().Count);
+    }
+
+    [Fact]
+    public void A_cooler_of_another_vendor_without_a_stored_entry_still_inherits_the_newest_round_record()
+    {
+        var old = _registry.Allocate("Old cooler", new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdRound, Family = "lianli-galahad2-lcd" });
+        _discovery.Devices.Add(new StreamedPanelDeviceInfo
+        {
+            Serial = "fan",
+            Profile = new StreamedPanelProfile
+            {
+                Kind = "fan-lcd", DisplayName = "fan", Surface = PanelSurfaces.LcdRound, Family = "corsair-link-lcd", CssWidth = 400, CssHeight = 400,
+            },
+        });
+
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+
+        Assert.Equal(old.Id, Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId);
+    }
+
+    [Fact]
+    public void The_kraken_without_a_stored_entry_reuses_its_own_record_even_when_that_has_no_family()
+    {
+        _config.Update(st =>
+        {
+            st.PanelDevices["cooler"] = new PanelDeviceRecord { Id = "cooler", LastSeenAt = 2, Capabilities = new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdRound } };
+            st.PanelDevices["legacy"] = new PanelDeviceRecord { Id = "legacy", LastSeenAt = 1, Capabilities = new PanelDeviceCapabilities { Surface = PanelSurfaces.LegacyKraken } };
+        });
+        _discovery.Devices.Add(KrakenScreen("k"));
+
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+
+        Assert.Equal("legacy", Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId);
     }
 
     [Fact]
@@ -319,6 +591,45 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
         Assert.Equal(30, assignment.Fps);
         Assert.NotNull(_registry.Get(assignment.PanelDeviceId));
         Assert.Equal(assignment.PanelDeviceId, _store.Load()["d211_fake"].PanelDeviceId);
+    }
+
+    [Fact]
+    public void A_touch_panel_publishes_its_contacts_to_the_session_feed()
+    {
+        _discovery.Devices.Add(new StreamedPanelDeviceInfo { Serial = "touchy", Profile = Profile() with { SupportsTouch = true } });
+        var coordinator = Coordinator();
+
+        coordinator.TickOnce();
+
+        var assignment = Assert.Single(coordinator.GetAssignments().Assignments);
+        Assert.True(assignment.Touch);
+        Assert.True(_registry.Get(assignment.PanelDeviceId)!.Capabilities!.Touch);
+        var feed = coordinator.TryGetTouchFeed(assignment.SessionId);
+        var reader = feed!.Subscribe()!;
+        Assert.NotNull(_discovery.Transports.Single().TouchSink);
+        _discovery.Transports.Single().TouchSink!(new PanelTouchContact(1, TouchPhase.Down, 0.5, 0.25));
+        Assert.True(reader.TryRead(out var contact));
+        Assert.Equal(new PanelTouchContact(1, TouchPhase.Down, 0.5, 0.25), contact);
+
+        _discovery.Devices.Clear();
+        _nowMs += 61_000;
+        coordinator.TickOnce();
+        Assert.Null(coordinator.TryGetTouchFeed(assignment.SessionId));
+        Assert.True(reader.Completion.IsCompleted);
+    }
+
+    [Fact]
+    public void A_panel_without_touch_gets_no_feed()
+    {
+        _discovery.Devices.Add(Device());
+        var coordinator = Coordinator();
+
+        coordinator.TickOnce();
+
+        var assignment = Assert.Single(coordinator.GetAssignments().Assignments);
+        Assert.False(assignment.Touch);
+        Assert.Null(coordinator.TryGetTouchFeed(assignment.SessionId));
+        Assert.Null(_discovery.Transports.Single().TouchSink);
     }
 
     [Fact]
@@ -418,6 +729,207 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
         Assert.Contains(panelId, _panelChanges);
     }
 
+    private static StreamedPanelDeviceInfo SingleUnit(string serial) => new()
+    {
+        Serial = serial,
+        AdoptsFamilyRecords = true,
+        Profile = new StreamedPanelProfile { Kind = "fake-fs", Family = "fake-fs", DisplayName = "Fake Panel", Surface = "monitor", CssWidth = 640, CssHeight = 480, Fps = 30 },
+    };
+
+    private PanelDeviceRecord FamilyRecord(string name, long lastSeenAt)
+    {
+        var record = _registry.Allocate(name, new PanelDeviceCapabilities { Surface = "monitor", Family = "fake-fs" });
+        _config.Update(s => s.PanelDevices[record.Id].LastSeenAt = lastSeenAt);
+        return record;
+    }
+
+    [Fact]
+    public void A_single_unit_panel_keeps_the_most_recently_seen_family_record_and_removes_the_rest_through_the_shared_cleanup()
+    {
+        var older = FamilyRecord("older", 1_000);
+        var newer = FamilyRecord("newer", 2_000);
+        _store.Save(new Dictionary<string, StreamedPanelRecord>
+        {
+            ["365233833333"] = new() { PanelDeviceId = older.Id },
+            ["AsusTek Computer Inc."] = new() { PanelDeviceId = newer.Id },
+        });
+        var removed = new List<string>();
+        _coordinator = new StreamedPanelCoordinator(
+            new[] { _discovery }, _store, _registry, _gate, notifyOverlay: null, nowMs: () => _nowMs,
+            notifyPanelChanged: _panelChanges.Add, removePanel: id => { removed.Add(id); return _registry.Remove(id); });
+        _discovery.Devices.Add(SingleUnit("fixed-key"));
+
+        _coordinator.TickOnce();
+
+        Assert.Equal(newer.Id, Assert.Single(_coordinator.GetAssignments().Assignments).PanelDeviceId);
+        Assert.Equal(new[] { older.Id }, removed);
+        Assert.Equal(new[] { "fixed-key" }, _store.Load().Keys);
+    }
+
+    private void Touch(string id) => _config.Update(s => s.PanelDevices[id].AccentColor = "#010203");
+
+    [Fact]
+    public void The_customers_two_record_shape_keeps_the_record_with_a_stored_setting()
+    {
+        // Seen in the alpha.2 bundle: the older record carries an explicit setting and the later-seen one is bare.
+        var touched = FamilyRecord("touched", 2_000);
+        Touch(touched.Id);
+        var bare = FamilyRecord("bare", 1_000);
+        _store.Save(new Dictionary<string, StreamedPanelRecord>
+        {
+            ["365233833333"] = new() { PanelDeviceId = touched.Id },
+            ["AsusTek Computer Inc."] = new() { PanelDeviceId = bare.Id },
+        });
+        _discovery.Devices.Add(SingleUnit("fixed-key"));
+
+        Coordinator().TickOnce();
+
+        Assert.Equal(touched.Id, Assert.Single(_coordinator!.GetAssignments().Assignments).PanelDeviceId);
+        Assert.Null(_registry.Get(bare.Id));
+    }
+
+    [Fact]
+    public void A_customized_record_outranks_a_bare_one_that_was_streamed_to_last()
+    {
+        var customized = FamilyRecord("customized", 1_000);
+        _config.Update(s => s.PanelDevices[customized.Id].ThemeMode = "dark");
+        var bareLater = FamilyRecord("bare", 9_000);
+        _store.Save(new Dictionary<string, StreamedPanelRecord>
+        {
+            ["a"] = new() { PanelDeviceId = customized.Id },
+            ["b"] = new() { PanelDeviceId = bareLater.Id },
+        });
+        _discovery.Devices.Add(SingleUnit("fixed-key"));
+
+        Coordinator().TickOnce();
+
+        Assert.Equal(customized.Id, Assert.Single(_coordinator!.GetAssignments().Assignments).PanelDeviceId);
+        Assert.Null(_registry.Get(bareLater.Id));
+    }
+
+    [Fact]
+    public void A_record_whose_device_folder_holds_uploaded_media_counts_as_customized()
+    {
+        // Media files live outside the record, so the check is injected the way the service wires it.
+        var withMedia = FamilyRecord("media", 1_000);
+        var bareLater = FamilyRecord("bare", 9_000);
+        _store.Save(new Dictionary<string, StreamedPanelRecord>
+        {
+            ["a"] = new() { PanelDeviceId = withMedia.Id },
+            ["b"] = new() { PanelDeviceId = bareLater.Id },
+        });
+        _coordinator = new StreamedPanelCoordinator(
+            new[] { _discovery }, _store, _registry, _gate, notifyOverlay: null, nowMs: () => _nowMs,
+            notifyPanelChanged: _panelChanges.Add,
+            isCustomized: id => id == withMedia.Id || _registry.IsCustomized(id));
+        _discovery.Devices.Add(SingleUnit("fixed-key"));
+
+        _coordinator.TickOnce();
+
+        Assert.Equal(withMedia.Id, Assert.Single(_coordinator.GetAssignments().Assignments).PanelDeviceId);
+        Assert.Null(_registry.Get(bareLater.Id));
+    }
+
+    [Fact]
+    public void Two_customized_records_are_both_kept_and_only_one_takes_the_fixed_key()
+    {
+        var first = FamilyRecord("first", 1_000);
+        Touch(first.Id);
+        var second = FamilyRecord("second", 2_000);
+        _config.Update(s => s.PanelDevices[second.Id].ThemeMode = "dark");
+        var bare = FamilyRecord("bare", 3_000);
+        _store.Save(new Dictionary<string, StreamedPanelRecord>
+        {
+            ["fixed-key"] = new() { PanelDeviceId = first.Id },
+            ["serial-b"] = new() { PanelDeviceId = second.Id },
+            ["serial-c"] = new() { PanelDeviceId = bare.Id },
+        });
+        _discovery.Devices.Add(SingleUnit("fixed-key"));
+
+        Coordinator().TickOnce();
+
+        // The most recently seen customized record streams; nothing the user changed is deleted.
+        Assert.Equal(second.Id, Assert.Single(_coordinator!.GetAssignments().Assignments).PanelDeviceId);
+        Assert.NotNull(_registry.Get(first.Id));
+        Assert.NotNull(_registry.Get(second.Id));
+        Assert.Null(_registry.Get(bare.Id));
+        var stored = _store.Load();
+        Assert.Equal(second.Id, stored["fixed-key"].PanelDeviceId);
+        Assert.Contains(stored.Values, r => r.PanelDeviceId == first.Id);
+        Assert.DoesNotContain(stored.Values, r => r.PanelDeviceId == bare.Id);
+    }
+
+    [Fact]
+    public void A_customized_check_that_fails_keeps_every_record_and_does_not_escape()
+    {
+        var a = FamilyRecord("a", 1_000);
+        var b = FamilyRecord("b", 2_000);
+        _store.Save(new Dictionary<string, StreamedPanelRecord>
+        {
+            ["a"] = new() { PanelDeviceId = a.Id },
+            ["b"] = new() { PanelDeviceId = b.Id },
+        });
+        _coordinator = new StreamedPanelCoordinator(
+            new[] { _discovery }, _store, _registry, _gate, notifyOverlay: null, nowMs: () => _nowMs,
+            notifyPanelChanged: _panelChanges.Add, isCustomized: _ => throw new IOException("listing failed"));
+        _discovery.Devices.Add(SingleUnit("fixed-key"));
+
+        _coordinator.TickOnce();
+
+        Assert.Single(_coordinator.GetAssignments().Assignments);
+        Assert.NotNull(_registry.Get(a.Id));
+        Assert.NotNull(_registry.Get(b.Id));
+    }
+
+    [Fact]
+    public void The_customized_check_looks_at_the_stored_record_including_presets_a_clone_leaves_out()
+    {
+        var record = FamilyRecord("presets", 1_000);
+        _config.Update(s => s.PanelDevices[record.Id].ActivePresetId = "preset-1");
+
+        Assert.True(_registry.IsCustomized(record.Id));
+        Assert.False(PanelDeviceRegistry.IsCustomized(_registry.Get(record.Id)!));
+    }
+
+    [Fact]
+    public void A_stored_layout_makes_a_record_customized()
+    {
+        var record = FamilyRecord("calendar", 1_000);
+        _config.Update(s => s.PanelDevices[record.Id].Layout = new PanelLayoutDto { Surface = "lcd-square" });
+
+        Assert.True(PanelDeviceRegistry.IsCustomized(_registry.Get(record.Id)!));
+    }
+
+    [Fact]
+    public void A_fresh_record_is_not_customized_and_each_stored_field_makes_it_so()
+    {
+        var record = FamilyRecord("fresh", 1_000);
+        Assert.False(PanelDeviceRegistry.IsCustomized(_registry.Get(record.Id)!));
+
+        _config.Update(s => s.PanelDevices[record.Id].AccentColor = "#ff0000");
+
+        Assert.True(PanelDeviceRegistry.IsCustomized(_registry.Get(record.Id)!));
+    }
+
+    [Fact]
+    public void Adoption_runs_every_time_so_a_mix_of_fixed_and_serial_keys_is_merged()
+    {
+        var onFixedKey = FamilyRecord("fixed", 1_000);
+        var onSerial = FamilyRecord("serial", 3_000);
+        _store.Save(new Dictionary<string, StreamedPanelRecord>
+        {
+            ["fixed-key"] = new() { PanelDeviceId = onFixedKey.Id },
+            ["365233833333"] = new() { PanelDeviceId = onSerial.Id },
+        });
+        _discovery.Devices.Add(SingleUnit("fixed-key"));
+
+        Coordinator().TickOnce();
+
+        Assert.Equal(onSerial.Id, Assert.Single(_coordinator!.GetAssignments().Assignments).PanelDeviceId);
+        Assert.Null(_registry.Get(onFixedKey.Id));
+        Assert.Equal(new[] { "fixed-key" }, _store.Load().Keys);
+    }
+
     [Fact]
     public void Gate_off_closes_immediately_without_linger()
     {
@@ -465,59 +977,101 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
         Assert.Equal(first.PanelDeviceId, second.PanelDeviceId);
     }
 
+    [Theory]
+    [InlineData(20, 60, 20)]
+    [InlineData(30, 20, 20)]
+    [InlineData(null, 60, 60)]
+    public void Record_fps_cap_limits_the_assignment_to_the_model_rate(int? cap, int modelFps, int expected)
+    {
+        _discovery.Devices.Add(Device(fps: modelFps));
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+        var first = Assert.Single(coordinator.GetAssignments().Assignments);
+        Assert.Equal(modelFps, first.Fps);
+
+        if (cap is not null) _registry.Patch(first.PanelDeviceId, new PanelDevicePatch { FpsCap = cap });
+        coordinator.TickOnce();
+
+        Assert.Equal(expected, Assert.Single(coordinator.GetAssignments().Assignments).Fps);
+    }
+
+    [Fact]
+    public void Record_fps_cap_change_remints_live_session_at_the_new_rate()
+    {
+        _discovery.Devices.Add(Device(fps: 60));
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+        var first = Assert.Single(coordinator.GetAssignments().Assignments);
+
+        _registry.Patch(first.PanelDeviceId, new PanelDevicePatch { FpsCap = 10 });
+        coordinator.TickOnce();
+        var second = Assert.Single(coordinator.GetAssignments().Assignments);
+
+        Assert.Equal(60, first.Fps);
+        Assert.Equal(10, second.Fps);
+        Assert.NotEqual(first.SessionId, second.SessionId);
+
+        _registry.Patch(first.PanelDeviceId, new PanelDevicePatch { FpsCap = 0 });
+        coordinator.TickOnce();
+        Assert.Equal(60, Assert.Single(coordinator.GetAssignments().Assignments).Fps);
+        Assert.Null(_registry.Get(first.PanelDeviceId)!.FpsCap);
+    }
+
+    [Fact]
+    public void Fps_cap_is_per_record()
+    {
+        _discovery.Devices.Add(Device("a", fps: 60));
+        _discovery.Devices.Add(Device("b", fps: 40));
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+        var a = coordinator.GetAssignments().Assignments.Single(x => x.Fps == 60);
+
+        _registry.Patch(a.PanelDeviceId, new PanelDevicePatch { FpsCap = 15 });
+        coordinator.TickOnce();
+
+        Assert.Equal(new[] { 15, 40 }, coordinator.GetAssignments().Assignments.Select(x => x.Fps).OrderBy(x => x).ToArray());
+    }
+
     private static StreamedPanelDeviceInfo Sized(int width, int height, StreamCodec codec = StreamCodec.RawBgra) => new()
     {
         Serial = "sized",
         Profile = new StreamedPanelProfile { Kind = "sized", DisplayName = "Sized", Surface = "lcd-wide", CssWidth = width, CssHeight = height, Codec = codec },
     };
 
-    [Fact]
-    public void A_raw_panel_over_1000_px_renders_lower_until_its_record_asks_for_high_resolution()
+    [Theory]
+    [InlineData(2288, 1080)]
+    [InlineData(1920, 480)]
+    public void A_legacy_high_performance_setting_streams_at_native_and_never_re_mints_the_session(int width, int height)
     {
-        _discovery.Devices.Add(Sized(2288, 1080));
+        _discovery.Devices.Add(Sized(width, height));
         var coordinator = Coordinator();
         coordinator.TickOnce();
-        var half = Assert.Single(coordinator.GetAssignments().Assignments);
+        var first = Assert.Single(coordinator.GetAssignments().Assignments);
+        var panelId = first.PanelDeviceId;
 
-        Assert.Equal(0.5, half.Dpr);
-        Assert.Equal(2288, half.CssWidth);
-        Assert.Equal(1080, half.CssHeight);
-        var caps = _registry.Get(half.PanelDeviceId)!.Capabilities!;
-        Assert.True(caps.SupportsRenderScale);
-        Assert.Equal(1.0, caps.Dpr);
-
-        _registry.Patch(half.PanelDeviceId, new PanelDevicePatch { HighResolution = true });
+        // The retired Render mode PATCH field is accepted and has no effect.
+        _registry.Patch(panelId, new PanelDevicePatch { HighResolution = false });
         coordinator.TickOnce();
-        var full = Assert.Single(coordinator.GetAssignments().Assignments);
+        var patched = Assert.Single(coordinator.GetAssignments().Assignments);
 
-        Assert.Equal(1.0, full.Dpr);
-        Assert.NotEqual(half.SessionId, full.SessionId);
-        Assert.Equal(half.PanelDeviceId, full.PanelDeviceId);
+        Assert.Equal(first.SessionId, patched.SessionId);
+        Assert.Equal(1.0, patched.Dpr);
+        Assert.Equal(width, patched.CssWidth);
+        Assert.Equal(height, patched.CssHeight);
 
-        _registry.Patch(half.PanelDeviceId, new PanelDevicePatch { HighResolution = false });
-        coordinator.TickOnce();
-
-        Assert.Equal(0.5, Assert.Single(coordinator.GetAssignments().Assignments).Dpr);
-    }
-
-    [Fact]
-    public void A_record_that_asks_for_high_resolution_renders_native_from_the_first_session()
-    {
-        _discovery.Devices.Add(Sized(1920, 480));
-        var coordinator = Coordinator();
-        coordinator.TickOnce();
-        var panelId = Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId;
-        Assert.Equal(2.0 / 3, Assert.Single(coordinator.GetAssignments().Assignments).Dpr);
-        _registry.Patch(panelId, new PanelDevicePatch { HighResolution = true });
         _discovery.Devices.Clear();
         _nowMs += 120_000;
         coordinator.TickOnce();
         Assert.Empty(coordinator.GetAssignments().Assignments);
 
-        _discovery.Devices.Add(Sized(1920, 480));
+        _discovery.Devices.Add(Sized(width, height));
         coordinator.TickOnce();
+        var again = Assert.Single(coordinator.GetAssignments().Assignments);
 
-        Assert.Equal(1.0, Assert.Single(coordinator.GetAssignments().Assignments).Dpr);
+        Assert.Equal(panelId, again.PanelDeviceId);
+        Assert.Equal(1.0, again.Dpr);
+        Assert.Equal(width, again.CssWidth);
+        Assert.Equal(height, again.CssHeight);
     }
 
     [Theory]
@@ -533,7 +1087,6 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
         var assignment = Assert.Single(coordinator.GetAssignments().Assignments);
 
         Assert.Equal(1.0, assignment.Dpr);
-        Assert.Null(_registry.Get(assignment.PanelDeviceId)!.Capabilities!.SupportsRenderScale);
     }
 
     [Fact]
@@ -642,6 +1195,226 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
             _registry.Patch(panelId, new PanelDevicePatch { LcdBrightness = value });
         }
         return (coordinator, panelId, Assert.Single(_discovery.BrightnessTransports));
+    }
+
+    [Fact]
+    public void Preview_puts_the_level_on_the_display_without_writing_the_record()
+    {
+        var (coordinator, panelId, transport) = DimmablePanel(stored: 35);
+
+        Assert.True(coordinator.PreviewBrightness(panelId, 60));
+
+        Assert.Equal(60, transport.Applied);
+        Assert.Equal(35, _registry.Get(panelId)!.LcdBrightness);
+    }
+
+    [Fact]
+    public void Preview_is_clamped_and_cleared_by_the_persisted_write()
+    {
+        var (coordinator, panelId, transport) = DimmablePanel(stored: 35);
+
+        coordinator.PreviewBrightness(panelId, 250);
+        Assert.Equal(100, transport.Applied);
+
+        _registry.Patch(panelId, new PanelDevicePatch { LcdBrightness = 20 });
+        coordinator.ClearBrightnessPreview(panelId);
+        coordinator.ApplyBrightness(panelId);
+
+        Assert.Equal(20, transport.Applied);
+    }
+
+    [Fact]
+    public void A_lapsed_preview_is_persisted_and_the_device_stays_there()
+    {
+        var (coordinator, panelId, transport) = DimmablePanel(stored: null);
+        Assert.Null(transport.CurrentBrightness);
+
+        coordinator.PreviewBrightness(panelId, 55);
+        Advance(coordinator, (int)StreamedPanelCoordinator.PreviewIdleMs + 1);
+        coordinator.TickOnce();
+
+        Assert.Equal(55, _registry.Get(panelId)!.LcdBrightness);
+        Assert.Equal(55, transport.Applied);
+        coordinator.ApplyBrightness(panelId);
+        Assert.Equal(55, transport.Applied);
+    }
+
+    [Fact]
+    public void Lock_after_a_lapsed_preview_restores_the_persisted_level()
+    {
+        var (coordinator, panelId, transport) = DimmablePanel(stored: null);
+        coordinator.PreviewBrightness(panelId, 55);
+        Advance(coordinator, (int)StreamedPanelCoordinator.PreviewIdleMs + 1);
+        coordinator.TickOnce();
+
+        _lock.Set(true);
+        Advance(coordinator, 2000);
+        Assert.Equal(0, transport.LastApplied);
+        _lock.Set(false);
+        Advance(coordinator, 2000);
+
+        Assert.Equal(55, transport.Applied);
+        Assert.Equal(55, _registry.Get(panelId)!.LcdBrightness);
+    }
+
+    [Fact]
+    public void A_second_drag_after_a_lapse_previews_and_lapses_again()
+    {
+        var (coordinator, panelId, transport) = DimmablePanel(stored: null);
+        coordinator.PreviewBrightness(panelId, 55);
+        Advance(coordinator, (int)StreamedPanelCoordinator.PreviewIdleMs + 1);
+        coordinator.TickOnce();
+
+        coordinator.PreviewBrightness(panelId, 20);
+        Assert.Equal(20, transport.Applied);
+        Assert.Equal(55, _registry.Get(panelId)!.LcdBrightness);
+        Advance(coordinator, (int)StreamedPanelCoordinator.PreviewIdleMs + 1);
+        coordinator.TickOnce();
+
+        Assert.Equal(20, _registry.Get(panelId)!.LcdBrightness);
+        Assert.Equal(20, transport.Applied);
+    }
+
+    [Fact]
+    public async Task A_commit_racing_the_sweep_ends_at_the_committed_value()
+    {
+        var (coordinator, panelId, transport) = DimmablePanel(stored: null);
+        coordinator.PreviewBrightness(panelId, 55);
+        Advance(coordinator, (int)StreamedPanelCoordinator.PreviewIdleMs + 1);
+
+        using var inWrite = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var commit = Task.Run(() => coordinator.CommitBrightness(panelId, () =>
+        {
+            inWrite.Set();
+            release.Wait();
+            return _registry.Patch(panelId, new PanelDevicePatch { LcdBrightness = 20 });
+        }));
+        inWrite.Wait();
+        var sweep = Task.Run(() => coordinator.TickOnce());
+        release.Set();
+        await commit;
+        await sweep;
+
+        Assert.Equal(20, _registry.Get(panelId)!.LcdBrightness);
+        Assert.Equal(20, transport.Applied);
+    }
+
+    [Fact]
+    public async Task A_sweep_in_progress_does_not_overwrite_a_commit_that_follows()
+    {
+        var (coordinator, panelId, transport) = DimmablePanel(stored: null);
+        coordinator.PreviewBrightness(panelId, 55);
+        Advance(coordinator, (int)StreamedPanelCoordinator.PreviewIdleMs + 1);
+
+        using var parked = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        coordinator.TestHookBeforePreviewPersist = () =>
+        {
+            parked.Set();
+            release.Wait();
+        };
+        var sweep = Task.Run(() => coordinator.TickOnce());
+        parked.Wait();
+        var commit = Task.Run(() => coordinator.CommitBrightness(panelId, () =>
+            _registry.Patch(panelId, new PanelDevicePatch { LcdBrightness = 20 })));
+        // Gated, the commit cannot finish while the sweep is parked; ungated it would finish here.
+        await Task.WhenAny(commit, Task.Delay(500));
+        release.Set();
+        await sweep;
+        await commit;
+
+        Assert.Equal(20, _registry.Get(panelId)!.LcdBrightness);
+        Assert.Equal(20, transport.Applied);
+    }
+
+    [Fact]
+    public void A_failed_persist_keeps_the_preview_for_the_next_sweep()
+    {
+        var (coordinator, panelId, transport) = DimmablePanel(stored: null);
+        coordinator.PreviewBrightness(panelId, 55);
+        Advance(coordinator, (int)StreamedPanelCoordinator.PreviewIdleMs + 1);
+        coordinator.TestHookBeforePreviewPersist = () => throw new InvalidOperationException("store fault");
+
+        coordinator.TickOnce();
+
+        Assert.Null(_registry.Get(panelId)!.LcdBrightness);
+        Assert.Equal(55, transport.Applied);
+
+        coordinator.TestHookBeforePreviewPersist = null;
+        coordinator.TickOnce();
+
+        Assert.Equal(55, _registry.Get(panelId)!.LcdBrightness);
+    }
+
+    [Fact]
+    public void Preview_holds_while_it_keeps_being_refreshed()
+    {
+        var (coordinator, panelId, transport) = DimmablePanel(stored: 35);
+
+        for (var i = 0; i < 5; i++)
+        {
+            coordinator.PreviewBrightness(panelId, 60);
+            Advance(coordinator, (int)StreamedPanelCoordinator.PreviewIdleMs - 1000);
+        }
+        coordinator.ApplyBrightness(panelId);
+
+        Assert.Equal(60, transport.Applied);
+    }
+
+    [Fact]
+    public void Unlock_fade_ends_at_the_live_preview()
+    {
+        var (coordinator, panelId, transport) = DimmablePanel(stored: 35);
+        _lock.Set(true);
+        Advance(coordinator, 2000);
+        Assert.Equal(0, transport.LastApplied);
+
+        _lock.Set(false);
+        for (var i = 0; i < 5; i++)
+        {
+            coordinator.PreviewBrightness(panelId, 80);
+            Advance(coordinator, 500);
+        }
+
+        Assert.Equal(80, transport.Applied);
+    }
+
+    [Fact]
+    public void Lock_does_not_keep_a_previewed_level_as_the_restore_level()
+    {
+        var (coordinator, panelId, _) = DimmablePanel(stored: null);
+        coordinator.PreviewBrightness(panelId, 55);
+
+        _lock.Set(true);
+        Advance(coordinator, 2000);
+
+        Assert.Equal(StreamedPanelCoordinator.UnlockDefaultBrightness, _registry.Get(panelId)!.LockRestoreBrightness);
+    }
+
+    [Fact]
+    public void Lock_fade_starts_from_the_live_preview_not_the_stored_level()
+    {
+        var (coordinator, panelId, transport) = DimmablePanel(stored: 35);
+        coordinator.PreviewBrightness(panelId, 80);
+
+        _lock.Set(true);
+
+        Assert.Equal(80, transport.LastApplied);
+    }
+
+    [Fact]
+    public void Preview_does_not_light_a_panel_the_lock_has_darkened()
+    {
+        var (coordinator, panelId, transport) = DimmablePanel(stored: 35);
+        _lock.Set(true);
+        Advance(coordinator, 5000);
+        Assert.Equal(0, transport.LastApplied);
+
+        coordinator.PreviewBrightness(panelId, 80);
+
+        Assert.Equal(0, transport.LastApplied);
+        Assert.Equal(0, transport.Applied);
     }
 
     [Fact]
@@ -816,6 +1589,80 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
         Advance(coordinator, 5000);
         Assert.Equal(42, transport.LastApplied);
         Assert.Null(_registry.Get(panelId)!.LockRestoreBrightness);
+    }
+
+    [Fact]
+    public async Task A_followed_panel_with_no_recorded_slider_returns_to_its_hardware_level_after_a_lock()
+    {
+        var (coordinator, panelId, transport) = DimmablePanel(stored: null);
+        transport.Applied = 70;
+        var noon = new DateTime(2026, 6, 21, 12, 0, 0);
+        var key = StreamedPanelCoordinator.FollowKey(panelId);
+        _config.Update(s =>
+        {
+            s.Lighting.BrightnessSchedule = new()
+            {
+                Enabled = true,
+                SunShift = false,
+                Points = new() { new() { Hour = 0, Brightness = 50 }, new() { Hour = 12, Brightness = 50 } },
+            };
+            s.Devices.ScheduleFollowing.Add(key);
+        });
+        coordinator.ScheduleFollow = new Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowState(_config, () => noon);
+        var surface = new Nexus.Service.Lighting.ScheduleFollow.PanelLcdScheduleSurface(coordinator);
+
+        Assert.Null(surface.Slider(key));
+        var hardware = await surface.ReadHardwareAsync(key, default);
+        Assert.Equal(70, hardware);
+        surface.RememberSlider(key, hardware!.Value);
+        coordinator.ApplyBrightness(panelId);
+        Assert.Equal(50, transport.Applied);
+
+        _lock.Set(true);
+        Advance(coordinator, 5000);
+        Assert.Equal(0, transport.LastApplied);
+        _lock.Set(false);
+        Advance(coordinator, 5000);
+        Assert.Equal(50, transport.Applied);
+
+        _config.Update(s => s.Lighting.BrightnessSchedule.Enabled = false);
+        coordinator.ApplyBrightness(panelId);
+        Assert.Equal(70, transport.Applied);
+    }
+
+    [Fact]
+    public async Task A_panel_slept_by_a_lock_before_it_had_a_slider_keeps_its_level_as_the_slider_while_capped()
+    {
+        var (coordinator, panelId, transport) = DimmablePanel(stored: null);
+        transport.Applied = 70;
+        var noon = new DateTime(2026, 6, 21, 12, 0, 0);
+        var key = StreamedPanelCoordinator.FollowKey(panelId);
+        _config.Update(s =>
+        {
+            s.Lighting.BrightnessSchedule = new()
+            {
+                Enabled = true,
+                SunShift = false,
+                Points = new() { new() { Hour = 0, Brightness = 50 }, new() { Hour = 12, Brightness = 50 } },
+            };
+            s.Devices.ScheduleFollowing.Add(key);
+        });
+        coordinator.ScheduleFollow = new Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowState(_config, () => noon);
+        var surface = new Nexus.Service.Lighting.ScheduleFollow.PanelLcdScheduleSurface(coordinator);
+
+        _lock.Set(true);
+        Advance(coordinator, 5000);
+        Assert.Equal(70, _registry.Get(panelId)!.LockRestoreBrightness);
+        _lock.Set(false);
+        Advance(coordinator, 5000);
+
+        Assert.Equal(50, transport.Applied);
+        Assert.Equal(70, _registry.Get(panelId)!.LcdBrightness);
+        Assert.Null(await surface.ReadHardwareAsync(key, default));
+
+        _config.Update(s => s.Lighting.BrightnessSchedule.Enabled = false);
+        coordinator.ApplyBrightness(panelId);
+        Assert.Equal(70, transport.Applied);
     }
 
     [Fact]
@@ -1071,5 +1918,72 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
         _registry.Patch(panelId, new PanelDevicePatch { SecondaryMonitor = true });
 
         Assert.Single(coordinator.GetAssignments().Assignments);
+    }
+
+    [Fact]
+    public void A_cap_change_in_monitor_mode_keeps_the_session_and_its_transport()
+    {
+        _discovery.Devices.Add(Device(fps: 60, monitor: true));
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+        var panelId = Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId;
+        _registry.Patch(panelId, new PanelDevicePatch { SecondaryMonitor = true });
+        var transports = _discovery.Transports.Count;
+
+        _registry.Patch(panelId, new PanelDevicePatch { FpsCap = 10 });
+        coordinator.TickOnce();
+        _registry.Patch(panelId, new PanelDevicePatch { FpsCap = 5 });
+        coordinator.TickOnce();
+
+        Assert.Equal(transports, _discovery.Transports.Count);
+        Assert.Contains(panelId, coordinator.LivePanelDeviceIds());
+        Assert.Equal(5, _registry.Get(panelId)!.FpsCap);
+    }
+
+    [Fact]
+    public void Turning_the_monitor_on_with_a_cap_set_does_not_recreate_the_session()
+    {
+        _discovery.Devices.Add(Device(fps: 60, monitor: true));
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+        var panelId = Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId;
+        _registry.Patch(panelId, new PanelDevicePatch { FpsCap = 10 });
+        coordinator.TickOnce();
+        var transports = _discovery.Transports.Count;
+
+        _registry.Patch(panelId, new PanelDevicePatch { SecondaryMonitor = true });
+        coordinator.TickOnce();
+
+        Assert.Equal(transports, _discovery.Transports.Count);
+    }
+
+    [Fact]
+    public void A_cap_change_outside_monitor_mode_still_remints_the_session()
+    {
+        _discovery.Devices.Add(Device(fps: 60, monitor: true));
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+        var panelId = Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId;
+        var transports = _discovery.Transports.Count;
+
+        _registry.Patch(panelId, new PanelDevicePatch { FpsCap = 10 });
+        coordinator.TickOnce();
+
+        Assert.Equal(transports + 1, _discovery.Transports.Count);
+    }
+
+    [Fact]
+    public void A_stale_monitor_flag_on_a_panel_that_cannot_show_one_does_not_freeze_the_cap()
+    {
+        _discovery.Devices.Add(Device(fps: 60));
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+        var panelId = Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId;
+        _registry.Patch(panelId, new PanelDevicePatch { SecondaryMonitor = true });
+
+        _registry.Patch(panelId, new PanelDevicePatch { FpsCap = 10 });
+        coordinator.TickOnce();
+
+        Assert.Equal(10, Assert.Single(coordinator.GetAssignments().Assignments).Fps);
     }
 }

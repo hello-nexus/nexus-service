@@ -10,24 +10,22 @@ namespace Nexus.Service.Platform;
 /// Appends to nexus-helper.log. The helper runs in the user session, so its
 /// stdout/stderr go nowhere visible and this file is the only record of what
 /// it did. Co-located with nexus-service.log under the canonical logs dir;
-/// the user session owns the file it creates.
+/// the user session owns the file it creates, and falls back to its own
+/// LocalAppData when that file is not writable. Lines use <see cref="LogLineFormat"/>.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class HelperLog
 {
-    public static void Write(string message)
+    public static void Write(string message) => Append(LogLineFormat.Info, message);
+
+    public static void Warn(string message) => Append(LogLineFormat.Warn, message);
+
+    private static void Append(string level, string message)
     {
         try
         {
-            var dir = ServiceLog.LogsDirectory;
-            Directory.CreateDirectory(dir);
-            using var fs = new FileStream(
-                Path.Combine(dir, "nexus-helper.log"),
-                FileMode.Append,
-                FileAccess.Write,
-                FileShare.ReadWrite);
-            var bytes = Encoding.UTF8.GetBytes($"{DateTime.Now:HH:mm:ss.fff} [{Environment.ProcessId}] {message}\n");
-            fs.Write(bytes, 0, bytes.Length);
+            var bytes = Encoding.UTF8.GetBytes(LogLineFormat.Line(DateTime.UtcNow, level, "helper", message, Environment.ProcessId, newline: true));
+            ServiceLog.AppendUserSessionLog("nexus-helper.log", bytes);
         }
         catch { }
     }

@@ -3,12 +3,26 @@ using Microsoft.AspNetCore.Http;
 
 namespace Nexus.Service.Security;
 
-// Per-response cache-control + CSP headers for the SPA shell and any HTML
-// payload.
+// Per-response cache-control and CSP headers for the SPA shell and HTML payloads, and revalidate-always for the pairing and liveness answers.
 internal static class SecurityHeadersMiddleware
 {
     private static readonly HashSet<string> NoCacheShellPaths =
-        new(StringComparer.OrdinalIgnoreCase) { "/", "/index.html", "/sw.js", "/manifest.webmanifest", "/panel-phone.webmanifest" };
+        new(StringComparer.OrdinalIgnoreCase) { "/", "/index.html", "/sw.js", "/manifest.webmanifest", "/panel-phone.webmanifest", "/sandbox.html" };
+
+    // Isolated opaque-origin CSP for /sandbox.html (hosts SDK widget and Canvas
+    // renderer workers). Enforces an opaque origin even if navigated to directly,
+    // blocks all network origins (no 'self', http:, https:, ws:), and limits scripts/
+    // workers to the inline bootstrapper plus opaque blob: module URLs passed from the host.
+    internal const string SandboxContentSecurityPolicy =
+        "sandbox allow-scripts; " +
+        "default-src 'none'; " +
+        "script-src 'unsafe-inline' blob: 'wasm-unsafe-eval'; " +
+        "worker-src blob:; " +
+        "connect-src blob: data:;";
+
+    // Always revalidated, never no-store: a no-store answer cannot overwrite an entry an old build left in the Q60 host's OkHttp cache.
+    private static readonly HashSet<string> RevalidateApiPaths =
+        new(StringComparer.OrdinalIgnoreCase) { "/pair", "/ping", "/ready" };
 
     // CSP: applied to HTML responses (the panel SPA + any /panel/* shell).
     // Module workers inherit their creator document's CSP, so a policy here
@@ -38,30 +52,30 @@ internal static class SecurityHeadersMiddleware
     // screenshot exporter (PanelEmbedFrame capture) re-reads every rendered
     // image and @font-face binary through fetch() to inline them, so any
     // source img-src/font-src can display must also be connectable or the
-    // export degrades. blob: additionally covers three.js's GLTFLoader, which
-    // loads a GLB's embedded textures by fetch()ing blob: object URLs
-    // (ImageBitmapLoader) - without it avatar models render untextured.
+    // export degrades. blob: additionally covers three.js's GLTFLoader (the 3D
+    // lighting scene, and app Canvas renderer workers, which inherit this
+    // policy), which loads a GLB's embedded textures by fetch()ing blob: object
+    // URLs (ImageBitmapLoader) - without it the models render untextured.
     private const string ContentSecurityPolicy =
         "default-src 'self'; " +
-        // wasm-unsafe-eval: the meshopt decoder (compressed avatar/GLB packs)
+        // wasm-unsafe-eval: a Canvas renderer's meshopt decoder (compressed GLB)
         // instantiates its WASM module from inline bytes.
         "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; " +
         "worker-src 'self' blob:; " +
         "child-src 'self' blob:; " +
-        // frame-src: otherwise child-src governs frames and the YouTube embed the
-        // avatar immersive view docks is refused. Path-scoped to the embed player,
-        // the same allowlist as EMBED_HOSTS in nexus-web src/sandbox/ui/avatarStickers.ts.
+        // frame-src: otherwise child-src governs frames and the SDK YouTube
+        // primitive (nexus-web src/sandbox/ui/LayerStage.tsx) is refused.
+        // Path-scoped to the embed player.
         // build.hellonexus.com: the Build app iframes the portal; its frame-ancestors must list the dashboard origins.
         "frame-src 'self' blob: https://www.youtube.com/embed/ https://www.youtube-nocookie.com/embed/ https://build.hellonexus.com; " +
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
-        "font-src 'self' data: https://fonts.gstatic.com; " +
+        "style-src 'self' 'unsafe-inline'; " +
+        "font-src 'self' data:; " +
         "img-src 'self' data: blob: " +
         "https://*.steamstatic.com https://media.steampowered.com " +
         "https://cdn.discordapp.com https://media.discordapp.net " +
         "https://usercontent.hellonexus.com; " +
         "media-src 'self' data: blob:; " +
         "connect-src 'self' ws: wss: blob: https://api.hellonexus.com " +
-        "https://fonts.googleapis.com https://fonts.gstatic.com " +
         "https://*.steamstatic.com https://media.steampowered.com " +
         "https://cdn.discordapp.com https://media.discordapp.net " +
         "https://usercontent.hellonexus.com; " +
@@ -69,12 +83,22 @@ internal static class SecurityHeadersMiddleware
         "base-uri 'self'; " +
         "object-src 'none'";
 
+    internal static string NormalizeHeaderPath(string? raw)
+    {
+        var p = (raw ?? string.Empty).Replace('\\', '/');
+        while (p.Contains("//", StringComparison.Ordinal))
+            p = p.Replace("//", "/", StringComparison.Ordinal);
+        if (p.Length > 1 && p[^1] == '/')
+            p = p[..^1];
+        return p;
+    }
+
     public static IApplicationBuilder UseNexusSecurityHeaders(this IApplicationBuilder app) =>
         app.Use(async (ctx, next) =>
         {
             ctx.Response.OnStarting(() =>
             {
-                var path = ctx.Request.Path.Value ?? string.Empty;
+                var path = NormalizeHeaderPath(ctx.Request.Path.Value);
                 // Panel-background assets are immutable (content-addressed by id);
                 // they carry their own long-lived Cache-Control from the route so
                 // the WebView caches them after one fetch (the Q60 streams over USB-FFS).
@@ -93,9 +117,20 @@ internal static class SecurityHeadersMiddleware
                     ctx.Response.Headers.Expires = "0";
                 }
 
+                if (!noCacheShell && RevalidateApiPaths.Contains(path.Length > 1 ? path.TrimEnd('/') : path))
+                {
+                    ctx.Response.Headers.CacheControl = "private, no-cache";
+                }
+
                 var contentType = ctx.Response.ContentType ?? string.Empty;
                 var isHtml = contentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase);
-                if (isHtml || noCacheShell)
+                var isSandboxHost = path.Equals("/sandbox.html", StringComparison.OrdinalIgnoreCase);
+                if (isSandboxHost)
+                {
+                    ctx.Response.Headers["Content-Security-Policy"] = SandboxContentSecurityPolicy;
+                    ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+                }
+                else if (isHtml || noCacheShell)
                 {
                     ctx.Response.Headers["Content-Security-Policy"] = ContentSecurityPolicy;
                     ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";

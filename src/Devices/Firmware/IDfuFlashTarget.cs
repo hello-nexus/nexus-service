@@ -26,6 +26,18 @@ public interface IDfuFlashTarget
     bool CanFlash(string firmwareType);
 
     /// <summary>
+    /// The connected board's USB serial, which its bootloader reports unchanged, or empty
+    /// when unknown. Lets a recovery tie a flash to one physical board.
+    /// </summary>
+    string Serial => "";
+
+    /// <summary>
+    /// How many boards of this device's family the hub discovery lists right now. Counted from
+    /// the discovery, not the merged USB list, which folds same-named boards into one entry.
+    /// </summary>
+    int BoardsPresent => 0;
+
+    /// <summary>
     /// Release the COM port and send the in-app DFU-entry handshake. After this
     /// the device reboots into the bootloader and re-enumerates as 3402:0a00.
     /// Returns true if the handshake was sent.

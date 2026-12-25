@@ -29,10 +29,14 @@ namespace Nexus.Service.Lifecycle;
 internal static class UserHelperBootstrapper
 {
     private const int LaunchAttempts = 3;
+    /// <summary>Marks a helper started during OOBE with no user; it skips the per-user autostart sync.</summary>
+    internal const string OobeHelperArg = "--oobe";
     // Not shorter than the helper's pipe reconnect backoff cap
     // (HelperClientLoop): a helper that is alive but backing off would
     // otherwise read as a failed spawn.
     private static readonly TimeSpan ConnectWait = TimeSpan.FromSeconds(30);
+    // A task run that produced no process at all is detected here instead of waiting out ConnectWait.
+    private static readonly TimeSpan SpawnProbe = TimeSpan.FromSeconds(6);
 
     // A drop is only acted on after this long, so a helper that reconnects or a service
     // stop that is already underway settles first.
@@ -45,17 +49,29 @@ internal static class UserHelperBootstrapper
     private static HelperRegistry? s_registry;
     // Set by the SCM stop path, which does not cancel ApplicationStopping.
     private static volatile bool s_serviceStopping;
+    private static CancellationToken s_stopToken;
     private static int s_launchInProgress;
     private static int s_rerunRequested;
 
     public static void EnsureLaunched(HelperRegistry registry, CancellationToken serviceStopping)
     {
         s_registry = registry;
+        s_stopToken = serviceStopping;
 
         // A helper that drops while the service runs (a crash, a kill from Task Manager) is
         // replaced; every deliberate helper exit also stops the service.
         registry.Disconnected += conn =>
         {
+            // A setup-session helper ended on purpose when a real user signed in is not a crash.
+            if (OobeSessionLaunch.TakeReaped(conn.Pid))
+            {
+                // The real user has no helper until one starts; this is not a relaunch after a crash.
+                if (OobePanelPolicy.IsRealUser(ResolveActiveConsoleUsername()) && !HelperConnected())
+                {
+                    _ = Task.Run(() => LaunchAndVerifyAsync("setup-helper-ended"));
+                }
+                return;
+            }
             if (conn.SessionId == (int)WTSGetActiveConsoleSessionId())
             {
                 _ = Task.Run(() => RelaunchAfterDropAsync(serviceStopping));
@@ -67,6 +83,8 @@ internal static class UserHelperBootstrapper
         // leave the session helper-less until the next service start. The SCM
         // delivers the logon on its control-handler thread, so hop off it
         // before touching WTS or schtasks.
+        registry.Connected += conn => OobeSessionLaunch.ClearReaped(conn.SessionId);
+        OobeSessionLaunch.ServiceTokenLaunchesReplaced += () => _ = Task.Run(() => LaunchAndVerifyAsync("oobe-user"));
         WindowsServiceHost.SessionLogon += () => _ = Task.Run(() => LaunchAndVerifyAsync("logon"));
 
         // Cold boot: the service starts seconds after power-on, before the
@@ -84,6 +102,13 @@ internal static class UserHelperBootstrapper
                 if (!string.IsNullOrEmpty(ResolveActiveConsoleUsername()))
                 {
                     await LaunchAndVerifyAsync("startup");
+                    return;
+                }
+                // No user yet: during OOBE the helper starts without one.
+                if (OobePanelPolicy.Decide(string.Empty, OobeSessionLaunch.ConsoleSessionExists(), OobeDetector.IsInOobe)
+                    == ConsoleLaunchPlan.OobeNoUser)
+                {
+                    await LaunchAndVerifyAsync("oobe");
                     return;
                 }
                 if (DateTime.UtcNow >= deadline)
@@ -110,8 +135,14 @@ internal static class UserHelperBootstrapper
             return;
         }
         if (s_serviceStopping || serviceStopping.IsCancellationRequested || HelperConnected()) return;
-        // A logoff also drops the helper; the logon hook launches the next one.
-        if (string.IsNullOrEmpty(ResolveActiveConsoleUsername())) return;
+        // A logoff also drops the helper; the logon hook launches the next one. During
+        // OOBE with nobody signed in, the helper started there is replaced.
+        if (string.IsNullOrEmpty(ResolveActiveConsoleUsername())
+            && OobePanelPolicy.Decide(string.Empty, OobeSessionLaunch.ConsoleSessionExists(), OobeDetector.IsInOobe)
+                != ConsoleLaunchPlan.OobeNoUser)
+        {
+            return;
+        }
         lock (s_relaunches)
         {
             var now = DateTime.UtcNow;
@@ -130,12 +161,13 @@ internal static class UserHelperBootstrapper
     /// <summary>
     /// Spawns the helper in the active console session and waits for its pipe
     /// to connect, retrying a bounded number of times. A <c>schtasks /Run</c>
-    /// that returns 0 has only had the request accepted; one field boot showed
-    /// it produce no process at all, so the pipe connection is the success
-    /// signal (process presence is ambiguous: every one-shot and every
-    /// mutex-losing duplicate is also Nexus.exe). The task is deleted only
-    /// after that wait so a launch the scheduler has queued is never pulled
-    /// out from under it. One launch runs at a time; a trigger that arrives
+    /// that returns 0 has only had the request accepted, so the pipe connection
+    /// is the success signal. Only a run that leaves no Nexus.exe in the session,
+    /// before or after, is retried early (the same task is run again); a helper
+    /// process that exists may be in its reconnect backoff, so it gets the full
+    /// wait. The task is deleted only after an attempt's full wait ends or the
+    /// pipe connects, so a launch the scheduler has queued is never pulled out
+    /// from under it. One launch runs at a time; a trigger that arrives
     /// while one is running asks it to go round once more, so a logon during
     /// the final wait is not lost.
     /// </summary>
@@ -166,59 +198,167 @@ internal static class UserHelperBootstrapper
 
     private static async Task LaunchOnceAsync(string trigger)
     {
-        for (var attempt = 1; attempt <= LaunchAttempts; attempt++)
+        // The task outlives a fast retry so the scheduler's own queued launch is never pulled out from under it;
+        // it is deleted once an attempt's full wait has ended, or on the way out.
+        string? liveTask = null;
+        string? liveTaskUser = null;
+        void DeleteLive()
         {
-            if (HelperConnected()) return;
-            var tag = $"({trigger}, attempt {attempt}/{LaunchAttempts})";
+            if (liveTask is null) return;
+            Schtasks("/Delete", "/TN", liveTask, "/F");
+            liveTask = null;
+        }
 
-            var username = ResolveActiveConsoleUsername();
-            if (string.IsNullOrEmpty(username))
+        try
+        {
+            for (var attempt = 1; attempt <= LaunchAttempts; attempt++)
             {
-                Console.WriteLine($"[helper-bootstrap] no active console user; skipping {tag}");
-                await Task.Delay(5000);
-                continue;
-            }
+                // Setup-session processes end before "already connected" is believed; HelperConnected
+                // ignores a connection whose process was ended, whichever caller ended it.
+                OobeSessionLaunch.ReapIfOobeOver();
+                OobeSessionLaunch.ReplaceServiceTokenLaunchesForTempUser();
+                if (HelperConnected()) return;
+                var tag = $"({trigger}, attempt {attempt}/{LaunchAttempts})";
 
-            var exePath = Path.Combine(AppContext.BaseDirectory, "Nexus.exe");
-            if (!File.Exists(exePath))
-            {
-                Console.Error.WriteLine($"[helper-bootstrap] Nexus.exe not found at {exePath} {tag}");
-                return;
-            }
-
-            var taskName = $"NexusHelperBootstrap_{Environment.ProcessId}_{DateTime.UtcNow.Ticks}";
-            var launched = false;
-            var connected = false;
-            try
-            {
-                launched = CreateAndRun(taskName, username, $"\"{exePath}\" {HelperSpawnArg()}");
-                if (launched)
+                var username = ResolveActiveConsoleUsername();
+                var plan = OobePanelPolicy.Decide(
+                    username, OobeSessionLaunch.ConsoleSessionExists(), OobeDetector.IsInOobe, OobeSessionLaunch.ConsoleUserIsLocal);
+                if (plan is ConsoleLaunchPlan.OobeNoUser or ConsoleLaunchPlan.OobeTempUser)
                 {
-                    Console.WriteLine($"[helper-bootstrap] launched --helper as {username} {tag}");
-                    connected = await WaitForHelperAsync(ConnectWait);
+                    var oobeExe = Path.Combine(AppContext.BaseDirectory, "Nexus.exe");
+                    using var started = File.Exists(oobeExe)
+                        ? OobeSessionLaunch.Start(oobeExe, HelperSpawnArg() + " " + OobeHelperArg, AppContext.BaseDirectory, "helper",
+                            plan)
+                        : null;
+                    if (started is not null)
+                    {
+                        if (await WaitForHelperAsync(ConnectWait)) return;
+                        // One OOBE helper only; a drop is relaunched by RelaunchAfterDropAsync.
+                        Console.Error.WriteLine($"[helper-bootstrap] no OOBE helper connected within {ConnectWait.TotalSeconds:0}s {tag}");
+                        return;
+                    }
+                    // No token for the setup session: nothing is launched untracked, the next trigger retries.
+                    Console.Error.WriteLine($"[helper-bootstrap] OOBE helper not started {tag}");
+                    await Task.Delay(5000);
+                    continue;
                 }
-                else
+                if (string.IsNullOrEmpty(username))
                 {
-                    Console.Error.WriteLine($"[helper-bootstrap] schtasks could not start --helper as {username} {tag}");
+                    Console.WriteLine($"[helper-bootstrap] no active console user; skipping {tag}");
+                    await Task.Delay(5000);
+                    continue;
                 }
+
+                var exePath = Path.Combine(AppContext.BaseDirectory, "Nexus.exe");
+                if (!File.Exists(exePath))
+                {
+                    Console.Error.WriteLine($"[helper-bootstrap] Nexus.exe not found at {exePath} {tag}");
+                    return;
+                }
+
+                // A logon notification precedes the user's shell; a task run before it is accepted but starts nothing.
+                var consoleSession = (int)WTSGetActiveConsoleSessionId();
+                await UserSessionReadiness.WaitForShellAsync(consoleSession, trigger == "logon", s_stopToken, () => s_serviceStopping);
+                if (StopRequested()) return;
+
+                var before = NexusPidsInSession(consoleSession);
+                var launched = false;
+                var connected = false;
+                var fastRetry = false;
+                try
+                {
+                    if (liveTask is not null && !string.Equals(liveTaskUser, username, StringComparison.OrdinalIgnoreCase)) DeleteLive();
+                    if (liveTask is not null)
+                    {
+                        launched = Schtasks("/Run", "/TN", liveTask);
+                    }
+                    else
+                    {
+                        liveTask = $"NexusHelperBootstrap_{Environment.ProcessId}_{DateTime.UtcNow.Ticks}";
+                        liveTaskUser = username;
+                        launched = CreateAndRun(liveTask, username, $"\"{exePath}\" {HelperSpawnArg()}");
+                    }
+                    if (launched)
+                    {
+                        Console.WriteLine($"[helper-bootstrap] launched --helper as {username} {tag}");
+                        var (probeConnected, appeared) = await ProbeSpawnAsync(consoleSession, before);
+                        connected = probeConnected;
+                        if (!connected)
+                        {
+                            // A Nexus.exe already in the session may be a helper in its reconnect backoff or a
+                            // slow one; a duplicate exits on the per-session mutex. Only the absence of any
+                            // helper process, before or after the run, shows the scheduler started nothing.
+                            fastRetry = HelperSpawnProbe.ShouldFastRetry(before.Count > 0, appeared, attempt == LaunchAttempts);
+                            if (!fastRetry && !StopRequested()) connected = await WaitForHelperAsync(ConnectWait - SpawnProbe);
+                        }
+                    }
+                    else
+                    {
+                        Console.Error.WriteLine($"[helper-bootstrap] schtasks could not start --helper as {username} {tag}");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[helper-bootstrap] launch threw: {ex.Message} {tag}");
+                }
+                if (connected || StopRequested()) return;
+                if (fastRetry)
+                {
+                    Console.Error.WriteLine($"[helper-bootstrap] no helper process in the session {SpawnProbe.TotalSeconds:0}s after the task run; running it again {tag}");
+                    continue;
+                }
+                DeleteLive();
+                if (launched) Console.Error.WriteLine($"[helper-bootstrap] no helper connected within {ConnectWait.TotalSeconds:0}s {tag}");
+                else await Task.Delay(5000);
             }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"[helper-bootstrap] launch threw: {ex.Message} {tag}");
-            }
-            finally
-            {
-                Schtasks("/Delete", "/TN", taskName, "/F");
-            }
-            if (connected) return;
-            if (launched) Console.Error.WriteLine($"[helper-bootstrap] no helper connected within {ConnectWait.TotalSeconds:0}s {tag}");
-            else await Task.Delay(5000);
+        }
+        finally
+        {
+            DeleteLive();
         }
 
         // Distinguishes "never launched" from "alive but silent" (a stale
         // mutex holder, a pipe that cannot be reached) in the next bundle.
         Console.Error.WriteLine($"[helper-bootstrap] giving up after {LaunchAttempts} attempts ({trigger}); Nexus.exe processes in the console session: {CountNexusProcessesInConsoleSession()}");
     }
+
+    private static List<int> NexusPidsInSession(int sessionId)
+    {
+        var pids = new List<int>();
+        try
+        {
+            foreach (var p in Process.GetProcessesByName("Nexus"))
+            {
+                using (p)
+                {
+                    try { if (p.SessionId == sessionId) pids.Add(p.Id); }
+                    catch { /* exited while enumerating */ }
+                }
+            }
+        }
+        catch { /* best-effort */ }
+        return pids;
+    }
+
+    /// <summary>
+    /// Waits up to <see cref="SpawnProbe"/> for the helper pipe. <c>appeared</c> is true when a Nexus.exe not in
+    /// <paramref name="before"/> showed up in the session at any poll, even if it has exited since: a duplicate
+    /// that lost the per-session mutex means a helper exists, which is not a failed spawn.
+    /// </summary>
+    private static async Task<(bool connected, bool appeared)> ProbeSpawnAsync(int sessionId, List<int> before)
+    {
+        var deadline = DateTime.UtcNow + SpawnProbe;
+        var appeared = false;
+        while (DateTime.UtcNow < deadline && !StopRequested())
+        {
+            if (HelperConnected()) return (true, appeared);
+            appeared |= NexusPidsInSession(sessionId).Exists(pid => !before.Contains(pid));
+            await Task.Delay(100);
+        }
+        return (HelperConnected(), appeared);
+    }
+
+    private static bool StopRequested() => s_serviceStopping || s_stopToken.IsCancellationRequested;
 
     private static async Task<bool> WaitForHelperAsync(TimeSpan timeout)
     {
@@ -237,7 +377,7 @@ internal static class UserHelperBootstrapper
     {
         var sessionId = WTSGetActiveConsoleSessionId();
         if (sessionId == 0xFFFFFFFF) return false;
-        return s_registry?.GetForSession((int)sessionId) is not null;
+        return s_registry?.GetForSession((int)sessionId) is { } conn && !OobeSessionLaunch.IsReapedHelper(conn.Pid);
     }
 
     private static int CountNexusProcessesInConsoleSession()
@@ -259,18 +399,20 @@ internal static class UserHelperBootstrapper
 
     /// <summary>
     /// Mirror of <see cref="EnsureLaunched"/> for the "open the dashboard window"
-    /// hotline. The desktop widget context menu's "Open dashboard" entry hits
+    /// hotline. The panel widget context menu's "Open dashboard" entry hits
     /// <c>POST /service/open-app</c>; the service handler runs as LocalSystem
     /// in Session 0 and cannot spawn an interactive Edge --app on its own,
     /// so we delegate to a one-shot <c>Nexus.exe --open-app</c> in the active
     /// console session, which then runs the same Edge --app spawn path the
     /// helper uses.
     /// </summary>
-    public static void LaunchOpenApp()
+    public static void LaunchOpenApp(string? route = null)
     {
         try
         {
-            SpawnInUserSession("--open-app", "open-app", "NexusOpenApp");
+            // The route is already validated to characters that need no quoting on a command line.
+            var arg = Nexus.Service.Platform.OpenAppRoute.Normalize(route) is { } safe ? "--open-app " + safe : "--open-app";
+            SpawnInUserSession(arg, "open-app", "NexusOpenApp");
         }
         catch (Exception ex)
         {
@@ -344,7 +486,8 @@ internal static class UserHelperBootstrapper
     private static bool CreateAndRun(string taskName, string username, string command, bool elevated = false)
     {
         var (userId, runAs) = UserSessionTaskXml.TaskPrincipal(
-            username, Environment.MachineName, ConsoleSessionAccount.TryResolve);
+            username, Environment.MachineName, ConsoleSessionAccount.TryResolve,
+            ConsoleSessionAccount.ConsoleDomainFor(username));
         try
         {
             if (CreateFromXml(taskName, userId, command, elevated))

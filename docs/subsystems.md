@@ -21,6 +21,18 @@ runtime data directory).
   preference, applied through LibreHardwareMonitor's
   `StorageDevice.SmartUpdateCycleCount`. A SMART read is an ATA pass-through
   that reloads a parked head, which is why the interval is per drive.
+- Performance overlay (Windows, off by default): settings at `GET`/`POST
+  /perf-overlay` (`NexusSettings.PerfOverlay`, workstation-level) and
+  `GET /overlay/perf` polled by nexus-overlay, which draws it natively and
+  keeps it up while on. The Windows built-in hotkey `builtin:perf-overlay-toggle`
+  (Ctrl+Alt+F10, nexus op `perfOverlayToggle`) flips the same `enabled`
+  setting. The feed reuses the FPS ETW session (demand source `perf-overlay`,
+  dropped while off) and a fixed present-timestamp ring for frame times,
+  average and 1% low; temperature colors follow the built-in alert limits.
+- Built-in hotkeys are seeded once (`HotkeySettings.DefaultsSeeded`); one added
+  later is listed in `HotkeyDefaults.AddedLater` and seeded once more per
+  install (`SeededLaterDefaults`), unbound if its combo is already taken, so a
+  deleted or rebound built-in never comes back.
 - Each 1 Hz history sample, appended event, and privacy-session upsert also
   pushes live on the `monitoring/history-tail`, `monitoring/events`, and
   `monitoring/privacy` WebSocket topics, alongside HTTP polling.
@@ -29,10 +41,16 @@ runtime data directory).
 
 Fan curves, pump speed, and AIO control. The curve engine, calibration runner,
 and safety limits live in `Cooling/`; each hub or cooler family contributes an
-`ICoolingProvider` (Asiahorse Umbra, Corsair LINK, Galahad II, Kraken, Lian Li, Q-series
-coolers, SL wireless, SmartHub, NP50, MiniHub, plus the OS-level Windows, macOS,
-Linux hwmon, liquidctl and NVIDIA providers). `QSeries/` holds the transport to
+`ICoolingProvider` (Asiahorse Umbra, Corsair LINK, Galahad II, Kraken, Lian Li,
+Lian Li EDGE Hub ADV (Windows, read-only temperatures), Q-series coolers, SL
+wireless, SmartHub, NP50, MiniHub, plus the OS-level Windows, macOS, Linux
+hwmon, liquidctl and NVIDIA providers). `QSeries/` holds the transport to
 Q-series screens.
+
+`Cooling/CoolingChangeLog.cs` writes one log line when the preset or a fan's
+assigned curve changes, with the old value, the new value and the cause. Code
+that changes cooling settings outside a client request opens a
+`CoolingChangeCause` scope, or the line says `unknown`.
 
 ## Lighting
 
@@ -49,6 +67,13 @@ Q-series screens.
   items) sample the effect canvas where a camera sees them. The scene lives in
   its own machine-local files; the view (on/off + camera) lives in settings and
   layout presets. Unplaced devices keep their 2D frame.
+- Shared PC setup (`Lighting/Scene/PcSetup*`, `/system/setup`): one record
+  (`pc-setup.json`, machine-local, revisioned) that the Build portal and the
+  3D lighting scene share. Build writes the whole record (`PUT`); lighting may
+  only move and turn existing items (`PATCH /system/setup/placements`). Once the
+  record has resolved objects, `GET /lighting/scene` serves them in place of the
+  scene file's objects. Changes ping the `system/setup` topic, and the record
+  rides the manual profile Back up.
 - Key reactions (`Lighting/KeyReactive/`, `/lighting/key-reactive*`): per-key
   keyboards light up as keys are pressed (ripple, sweeps, heatmap, sparks,
   lightning and more), painted by the engine over any effect. One config per
@@ -73,14 +98,19 @@ Q-series screens.
   where that app is installed.
 - First-party drivers under `Peripherals/`: HYTE Keeb, CNVS, hubs, Y70,
   Q-series; iBUYPOWER keyboards and mice; the Lian Li Uni fan family, Galahad
-  II AIO, Strimer, SL wireless; Corsair iCUE LINK and Xeneon Edge; NZXT Kraken;
+  II AIO, Strimer, SL wireless; Corsair iCUE LINK and Xeneon Edge; NZXT Kraken and RGB & Fan
+  Controller (fans);
   iBUYPOWER AW5; Tryx; Nollie ARGB channel controllers (the 32-channel
   board's two Strimer connectors present as one port each, pre-wired with
   the Lian Li cable; what a board runs once Nexus lets go is set through
-  `/devices/nollie`, `Routes/NollieRoutes.cs`); the Asiahorse Umbra V2 ARGB/PWM
+  `/devices/nollie`, `Routes/NollieRoutes.cs`); the Asiahorse Umbra (V1, V2) ARGB/PWM
   controller (`Peripherals/AsiahorseUmbra/`, `Routes/AsiahorseUmbraRoutes.cs`),
   whose LED zones and fan channel exist only in the modes that hand them to
-  Nexus. The curated
+  Nexus; the Logitech G560 speaker's G HUB pages (Acoustics, Surround
+  sound) through Logitech's speaker audio effect and a HID++ subwoofer level
+  (`Peripherals/LogitechAudio/`, `Routes/LogitechSpeakerRoutes.cs`,
+  `/devices/logitech-speaker`, Windows only; a dev-tools simulator sits
+  under `/dev/sim/logitech-speaker`). The curated
   supported-hardware catalogs sit behind `/peripherals/supported` and
   `/peripherals/all-supported`.
 - `Conflicts/` detects competing vendor software, tracks which app owns a
@@ -102,7 +132,7 @@ media uploads via `POST /tryx/media`.
   elgato-streamdeck references.
 - Dials, touch strip and screens: Plus and Plus XL (dials under an
   800x100 / 1200x100 touch strip), Neo (info screen and two touch keys),
-  Studio (two dials with LED rings) and the Corsair Galleon K100 SD (screen
+  Studio (two dials with LED rings) and the Corsair Galleon 100 SD (screen
   and two dials). A `DeckPage` or folder carries `dials`; the connection
   worker dispatches turns, presses and touches (`StreamDeckConnectionWorker.
   Dials.cs`), `Rendering/DeckStripRenderer.cs` draws the segments, and
@@ -159,7 +189,10 @@ drive health, Windows event-log incidents (WHEA, bugchecks, TDRs, disk errors,
 app and game crashes), GPU throttle telemetry via the driver's NVML, AIO pump
 and fan stall detection, Windows Memory Diagnostic scheduling, and a PnP problem
 sweep. Aggregated into per-component health verdicts with tray alerts and a
-support-bundle ZIP export.
+support-bundle ZIP export. The bundle names the motherboard maker and model and
+the BIOS vendor, version and release date (`Diagnostics/BoardFirmware.cs`), with
+"not available" for a value the OS does not give and no serial numbers, and the
+log notes a BIOS version that differs from the last recorded one.
 
 ## Panels
 
@@ -173,7 +206,10 @@ support-bundle ZIP export.
   (`Bundled/macos/overlay-helper/streamhost.swift`: an off-screen WKWebView
   captured by ScreenCaptureKit, raw frames only, needs the Screen Recording
   grant). Bulk-pipe screens open over WinUSB on Windows and IOUSBHost on macOS
-  (`Peripherals/BulkPanels/`). The ArtInChip D213 reference transport is
+  (`Peripherals/BulkPanels/`). A glass that reports touch (driver `HasTouch` plus
+  a `CreateTouchDecoder`) streams its contacts back to the render host on
+  `GET /panel/streams/{sessionId}/touch`; the Windows host replays them as CDP
+  touch events, the macOS host as mouse events under `touchViaPointer=injected`. The ArtInChip D213 reference transport is
   dev-tools only.
 
 ## Apps and the store
@@ -219,6 +255,48 @@ support-bundle ZIP export.
   fleet retries, FPS upload, OTA polling, cloud device reports). An opt-in
   extra puts every Nexus-rendered panel display to sleep. One mode is active
   at a time, by list order.
+- Calendar (`Calendar/`, `/api/calendar/*`, live on the `calendar` topic, a
+  revision ping with no event data): read-only subscriptions to ICS feed URLs.
+  Sources live in `<NexusRoot>/calendar/sources.json` (not `NexusSettings`, so
+  support bundles, settings exports and cloud backup never see them); the URL
+  is stored through `SecretProtector` and no route returns it, only its host.
+  `CalendarSyncWorker` ticks every 30 s and syncs what is due (service-wide
+  interval of 5, 15, 30 or 60 min; exponential backoff to 2 h on errors; manual
+  refresh throttled to 30 s). Parsed feeds are cached per source and read on
+  startup; recurrence is expanded at query time from the cached masters, so
+  any range works. Titles, locations, notes and URLs are never logged: a sync
+  logs only the source id, status code, byte count and error code. The hand
+  written parser (`Calendar/Ics/`) resolves TZIDs through the host database,
+  a Windows/IANA name map, then the feed's own VTIMEZONE, because invariant
+  globalization drops the ICU id conversion on Windows.
+- Reminders (`Reminders/`, `/api/reminders/*`, live on the `reminders` topic, a
+  revision ping with no data): local lists and items, no external sync. The
+  store lives in `<NexusRoot>/reminders/reminders.json` (not `NexusSettings`)
+  and every mutation is written atomically under a single lock before it is
+  acknowledged. A failed write rolls the change back and the route answers 500
+  `saveFailed`, with no topic ping (a staged `.tmp` left by the failed write is
+  deleted). One invariant governs loading: a file that exists is never
+  overwritten or seeded over unless it parsed into a usable store (at least one
+  list) or was moved aside as `.corrupt-*` first. A missing or unusable main
+  file is replaced by promoting, with a move, the `.bak` (the last acknowledged
+  state), else the staged `.tmp` (an unacknowledged attempt, used only when no
+  usable `.bak` exists; a failed File.Replace can leave one after the client got
+  `saveFailed`). The other sibling stays in place. Unusable
+  siblings are moved aside too. The seed is written only when main, `.tmp` and
+  `.bak` are all absent. A file that cannot be read (a lock,
+  access denied) or cannot be moved aside is left untouched and the routes
+  answer 503 `unavailable` for reads and writes until a later load succeeds; the
+  load is retried lazily on requests, at most once per 10 s by monotonic time,
+  so a cleared lock recovers without a restart. A fresh store seeds one list
+  named Reminders. All routes are panel reachable so phones and panels can tick
+  items off. Caps: 100 lists, 5000 items, 500 char titles, 10000 char notes,
+  100 char list names, 2048 char URLs, `order` 0 to 1000000. URLs must be
+  http or https; a list icon is a Lucide-style name (letters, digits, `-`, `_`) or
+  `emoji:<glyph>` (glyph capped at 32 UTF-16 code units, ZWJ, variation selectors and tag
+  characters allowed inside a sequence but not alone; no control, whitespace,
+  invisible formatting, unassigned or private-use characters), 64 characters in all; the last
+  list cannot be deleted. A reorder must name exactly the list's current items
+  or it fails `stale`. Titles, notes and URLs are never logged.
 - Volume mixer (`Audio/AudioMixerService.cs`, `/system/audio/mixer/*`, live on
   `audio/mixer`): per-application levels on the default output, one strip per
   process. Windows only: the Core Audio session walk runs in the user-session
@@ -280,7 +358,8 @@ base URL.
   diagnostics (health verdict, SMART, GPU throttling, crash incidents, driver
   problems, conflicts, updates) and history (sensors, temperatures, apps,
   screen time, game FPS sessions), and control cooling, lighting and profiles,
-  over a dedicated loopback listener speaking Streamable HTTP.
+  over a dedicated listener speaking Streamable HTTP, loopback unless the
+  user opts into remote connections (`AllowRemote`, then all interfaces).
 - A bearer token separate from the dashboard's pairing token; per-capability
   consent (telemetry, cooling, lighting, profiles, history) checked live on
   every call; every non-read-only call audited to an append-only binary log

@@ -80,6 +80,7 @@ public static class RelayHttpAllowlist
         "/system/pick-path", // opens a native OS dialog on the host - desktop-only, never relayed
         "/devices/firmware/flash", // irreversible flash - brick risk over a lossy tunnel
         "/panel/phone/pair-qr", // mints pair tokens - the desktop dashboard only
+        "/panel/phone/public-network", // host firewall setting - loopback desktop only
         "/system/input/keys", // raw keystroke injection - desktop-token only
         "/system/input/text",
         "/system/audio/play", // plays an arbitrary local file - desktop-token only
@@ -135,6 +136,9 @@ public static class RelayHttpAllowlist
             if (MatchesPrefix(p, denied))
                 return false;
         }
+        // Assignment edits are admin-only on the console; the relay carries no per-request identity.
+        if (p.StartsWith("/profiles/", StringComparison.OrdinalIgnoreCase) && p.EndsWith("/assignment", StringComparison.OrdinalIgnoreCase))
+            return false;
 
         foreach (var allowed in AllowedPrefixes)
         {

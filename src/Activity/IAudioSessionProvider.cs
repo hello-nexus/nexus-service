@@ -4,6 +4,13 @@ using Nexus.Service.Models.Activity;
 
 namespace Nexus.Service.Activity;
 
+/// <summary>Per-app audio sessions paired with the default render endpoint id
+/// they were enumerated against.</summary>
+public readonly record struct AudioSessionSnapshot(IReadOnlyList<AudioSessionDto> Sessions, string DefaultEndpointId)
+{
+    public static readonly AudioSessionSnapshot Empty = new(Array.Empty<AudioSessionDto>(), "");
+}
+
 /// <summary>
 /// Per-application audio levels: one strip per process, collapsing every
 /// session across every active render endpoint (see
@@ -19,8 +26,13 @@ public interface IAudioSessionProvider
 
     IReadOnlyList<AudioSessionDto> GetSessions();
 
-    /// <summary>Applies to every session the strip covers. <paramref name="volume"/> is 0-1.</summary>
-    void SetVolume(string id, double volume);
+    /// <summary>Latest sessions together with the default render endpoint id
+    /// they were enumerated against.</summary>
+    AudioSessionSnapshot GetSnapshot() => new(GetSessions(), "");
+
+    /// <summary>Applies to every session the strip covers, or only those on the
+    /// default output when <paramref name="defaultOnly"/> is set. <paramref name="volume"/> is 0-1.</summary>
+    void SetVolume(string id, double volume, bool defaultOnly = false);
 
     void SetMuted(string id, bool muted);
 
@@ -43,7 +55,7 @@ public sealed class StubAudioSessionProvider : IAudioSessionProvider
 
     public bool Supported => false;
     public IReadOnlyList<AudioSessionDto> GetSessions() => None;
-    public void SetVolume(string id, double volume) { }
+    public void SetVolume(string id, double volume, bool defaultOnly = false) { }
     public void SetMuted(string id, bool muted) { }
     public void StartStreaming() { }
     public void StopStreaming() { }

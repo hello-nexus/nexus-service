@@ -8,6 +8,7 @@ using Nexus.Service.Cooling;
 using Nexus.Service.Devices;
 using Nexus.Service.Models.Sensors;
 using Nexus.Service.Peripherals.Hid;
+using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 using Nexus.Service.Sensors;
 
@@ -34,8 +35,10 @@ public sealed class StartupDiagnosticsDumpService : BackgroundService
     private readonly ICoolingProvider _cooling;
     private readonly IMonitorEnumerator _monitors;
     private readonly IHidEnumerator _hid;
+    private readonly IHidWholeBusEnumerator _hidAll;
     private readonly IConflictDetector _conflicts;
     private readonly IConflictAppInstallProbe _conflictInstalls;
+    private readonly IConfigStore _store;
 
     public StartupDiagnosticsDumpService(
         SystemSpecsCollector specs,
@@ -44,8 +47,10 @@ public sealed class StartupDiagnosticsDumpService : BackgroundService
         ICoolingProvider cooling,
         IMonitorEnumerator monitors,
         IHidEnumerator hid,
+        IHidWholeBusEnumerator hidAll,
         IConflictDetector conflicts,
-        IConflictAppInstallProbe conflictInstalls)
+        IConflictAppInstallProbe conflictInstalls,
+        IConfigStore store)
     {
         _specs = specs;
         _devices = devices;
@@ -53,8 +58,10 @@ public sealed class StartupDiagnosticsDumpService : BackgroundService
         _cooling = cooling;
         _monitors = monitors;
         _hid = hid;
+        _hidAll = hidAll;
         _conflicts = conflicts;
         _conflictInstalls = conflictInstalls;
+        _store = store;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -94,6 +101,17 @@ public sealed class StartupDiagnosticsDumpService : BackgroundService
             Emit($"network: {specs.NetworkCard}");
         }
 
+        try
+        {
+            var firmware = BoardFirmware.Read();
+            Emit($"firmware: {firmware.Describe()}");
+            if (firmware.RecordVersionChange(_store) is { } changed)
+            {
+                Emit(changed);
+            }
+        }
+        catch (Exception ex) { Emit($"firmware read failed: {ex.Message}"); }
+
 #if WINDOWS
         try { Emit($"boot: {BootTypeProbe.Describe()}"); }
         catch (Exception ex) { Emit($"boot read failed: {ex.Message}"); }
@@ -109,11 +127,11 @@ public sealed class StartupDiagnosticsDumpService : BackgroundService
             // Read before the device blocks: GetConflicts forces the watcher's first
             // scan, whose own line would otherwise land inside another section.
             var installed = _conflictInstalls.InstalledAppIds();
-            var running = _conflicts.GetConflicts();
+            var running = _conflicts.GetAllRunning();
             Emit($"conflicts ({installed.Count} installed, {running.Count} running):");
             foreach (var def in ConflictAppCatalog.All)
             {
-                if (!installed.Contains(def.Id, StringComparer.OrdinalIgnoreCase)) continue;
+                if (def.IsSetting || !installed.Contains(def.Id, StringComparer.OrdinalIgnoreCase)) continue;
                 var live = running.FirstOrDefault(c => string.Equals(c.Id, def.Id, StringComparison.OrdinalIgnoreCase));
                 var state = live is null ? "installed" : $"running pid={live.Pid}";
                 Emit($"  - [{def.Category}] {def.DisplayName} id={def.Id} {state}");
@@ -121,9 +139,10 @@ public sealed class StartupDiagnosticsDumpService : BackgroundService
             // A portable build registers no service, so it only ever shows up here.
             foreach (var c in running)
             {
-                if (installed.Contains(c.Id, StringComparer.OrdinalIgnoreCase)) continue;
+                if (c.IsSetting || installed.Contains(c.Id, StringComparer.OrdinalIgnoreCase)) continue;
                 Emit($"  - [{c.Category}] {c.DisplayName} id={c.Id} running pid={c.Pid} (no service)");
             }
+            Emit($"  - windows dynamic lighting: {WindowsDynamicLighting.Describe()}");
         }
         catch (Exception ex) { Emit($"conflicts read failed: {ex.Message}"); }
 
@@ -164,7 +183,7 @@ public sealed class StartupDiagnosticsDumpService : BackgroundService
             // Every present HID collection, not just a recognized family - the
             // usage-page/usage/report-length detail an unsupported device's
             // OpenRGB driver needs, which the usb block above does not carry.
-            var hid = _hid.FindAll().OrderBy(d => d.VendorId).ThenBy(d => d.ProductId).ToList();
+            var hid = _hidAll.FindAllForDiagnostics().OrderBy(d => d.VendorId).ThenBy(d => d.ProductId).ToList();
             Emit($"hid ({hid.Count} device(s)):");
             foreach (var d in hid)
             {

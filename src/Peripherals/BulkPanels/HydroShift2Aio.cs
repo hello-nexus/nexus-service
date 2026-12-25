@@ -16,6 +16,9 @@ public sealed class HydroShift2Aio : BackgroundService
     private const int TickMs = 250;
     private const int ParamsPollMs = 1000;
 
+    /// <summary>Settle before the overlay wipe after an unlock, so the push does not race the link coming back.</summary>
+    public const int WakeOverlaySettleMs = 1500;
+
     /// <summary>L-Connect resends pump/fan on this cadence; a single low pump target drifted back up within seconds (measured).</summary>
     private const int PumpFanResendMs = 3600;
 
@@ -32,10 +35,28 @@ public sealed class HydroShift2Aio : BackgroundService
     private const int RingRetryMs = 5000;
     private const int RingRetryMaxMs = 40_000;
 
+    /// <summary>
+    /// At a cold boot the firmware draws its coolant overlay after the connect-time wipe, so the
+    /// wipe is sent once more this long after the unit is first read.
+    /// </summary>
+    internal const int ConnectRewipeMs = 5000;
+
+    /// <summary>A unit that lost power in sleep reboots to its own screen behind an open pipe, so the wipe is sent again once it has settled.</summary>
+    internal const int ResumeRewipeMs = 12_000;
+
+    /// <summary>An unanswered scheduled wipe is retried this many times, spaced past the stall it causes.</summary>
+    internal const int RewipeRetries = 3;
+    internal const int RewipeRetryMs = RingRetryMs;
+
+    /// <summary>Longest wait after a unit attaches for the dongle to report before its ring is uploaded anyway.</summary>
+    internal const int OwnershipWaitMaxMs = 15_000;
+
     private readonly BulkPanelHub _hub;
     private readonly HydroShift2LcdDriver _driver;
     private readonly Func<string?, bool> _wirelessOwns;
     private readonly Func<string, bool> _nexusWidgets;
+    private readonly Func<long> _ownershipMark;
+    private readonly Func<long, bool> _ownershipSettledSince;
 
     private readonly object _lock = new();
     private HydroShift2Params? _params;
@@ -58,14 +79,27 @@ public sealed class HydroShift2Aio : BackgroundService
     private bool _wasAvailable;
     private bool _driving;
     private volatile bool _overlayClear;
+    private long _overlayClearNotBefore;
+    private bool _rewipeArmed = true;
+    private long _rewipeAt;
+    private int _rewipeRetriesLeft;
+    private volatile bool _resumed;
+    private long _ringResendAt;
+    private long _attachedAt;
+    private long _attachMark;
+    private int _attachGeneration;
 
     /// <summary>Whether the glass showed the AIO's own screen at the last check; null until a reading after connect names the unit.</summary>
     private bool? _ownScreen;
 
     /// <param name="wirelessOwns">True while a wireless dongle Nexus drives has this unit (by radio MAC; null before the first reading) bound; that link then owns pump, fans and ring.</param>
+    /// <param name="ownershipMark">The dongle's poll counter, recorded when the unit attaches; null counts as always settled.</param>
+    /// <param name="ownershipSettledSince">True once the dongle has reported what it has bound since that mark, or is known absent. Until then (or the cap) no ring is uploaded, because a unit bound to the dongle stops answering for the session after one.</param>
     /// <param name="nexusWidgets">False for a unit (by radio MAC) whose glass the user gave to its own wireless screen; null keeps Nexus widgets on every unit.</param>
-    public HydroShift2Aio(BulkPanelHub hub, HydroShift2LcdDriver driver, Func<string?, bool> wirelessOwns, Func<string, bool>? nexusWidgets = null)
+    public HydroShift2Aio(BulkPanelHub hub, HydroShift2LcdDriver driver, Func<string?, bool> wirelessOwns, Func<string, bool>? nexusWidgets = null, Func<long>? ownershipMark = null, Func<long, bool>? ownershipSettledSince = null)
     {
+        _ownershipMark = ownershipMark ?? (() => 0);
+        _ownershipSettledSince = ownershipSettledSince ?? (_ => true);
         _hub = hub;
         _driver = driver;
         _wirelessOwns = wirelessOwns;
@@ -84,7 +118,17 @@ public sealed class HydroShift2Aio : BackgroundService
     public event Action<string, bool>? ScreenOwnerChanged;
 
     /// <summary>Wipes what the firmware drew over the glass once the unit is read, unless it shows its own screen by then.</summary>
-    public void ClearScreenOverlay() => _overlayClear = true;
+    public void ClearScreenOverlay() => ClearScreenOverlay(0);
+
+    /// <summary>Same wipe, held back for a settle so the first push after an unlock does not land on a link still coming up.</summary>
+    public void ClearScreenOverlay(int settleMs)
+    {
+        Volatile.Write(ref _overlayClearNotBefore, settleMs > 0 ? Environment.TickCount64 + settleMs : 0);
+        _overlayClear = true;
+    }
+
+    /// <summary>Called on a system resume; the loop wipes the overlay again and re-sends the ring once the unit has settled.</summary>
+    public void OnSystemResumed() => _resumed = true;
 
     /// <summary>Connected over USB and not handed to the wireless link.</summary>
     public bool IsAvailable => _hub.IsConnected && !_wirelessOwns(Params?.Mac);
@@ -93,6 +137,9 @@ public sealed class HydroShift2Aio : BackgroundService
 
     /// <summary>The connected head is the round LCD-C.</summary>
     public bool Round => _driver.Round;
+
+    /// <summary>Streamed-panel store key for this unit's glass.</summary>
+    public string StreamSerial => _hub.StreamSerial;
 
     /// <summary>Raised from the loop when <see cref="IsAvailable"/> flips.</summary>
     public event Action? AvailabilityChanged;
@@ -118,6 +165,20 @@ public sealed class HydroShift2Aio : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Service stop: lets go of the pump and every fan, then sends the hand-back at once rather than on a tick that
+    /// never comes. Sends nothing when Nexus was not driving the unit.
+    /// </summary>
+    public void HandBackForShutdown()
+    {
+        SetPumpDuty(null);
+        for (int slot = 0; slot < HydroShift2Protocol.FanSlots; slot++)
+        {
+            SetFanDuty(slot, null);
+        }
+        SendPumpFanIfDue(Environment.TickCount64);
+    }
+
     public void SetFanDuty(int slot, int? dutyPercent)
     {
         lock (_lock)
@@ -131,16 +192,17 @@ public sealed class HydroShift2Aio : BackgroundService
     /// <summary>Sets the ring to one still frame of packed RGB; unchanged colours are not re-sent.</summary>
     public void SetRing(ReadOnlySpan<byte> rgb) => SetRingAnimation(rgb, 1, 1);
 
-    /// <summary>Sets the ring to an animation the firmware loops (packed RGB frames, interval in 0.625 ms ticks); an unchanged one is not re-sent.</summary>
-    public void SetRingAnimation(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks)
+    /// <summary>Sets the ring to an animation the firmware loops (packed RGB frames, interval in 0.625 ms ticks); an unchanged one is not re-sent. Returns true when a new animation was queued.</summary>
+    public bool SetRingAnimation(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks)
     {
         lock (_lock)
         {
-            if (_ring is not null && _ringFrames == frameCount && _ringInterval == intervalTicks && frames.SequenceEqual(_ring)) return;
+            if (_ring is not null && _ringFrames == frameCount && _ringInterval == intervalTicks && frames.SequenceEqual(_ring)) return false;
             _ring = frames.ToArray();
             _ringFrames = frameCount;
             _ringInterval = intervalTicks;
             _ringDirty = true;
+            return true;
         }
     }
 
@@ -172,24 +234,27 @@ public sealed class HydroShift2Aio : BackgroundService
     {
         if (!_hub.IsConnected)
         {
-            // Cleared even while the dongle owns the unit, so a reconnect starts without a hold.
-            _ringHoldUntil = 0;
-            _ringRetryMs = 0;
-            _wirelessHeld = false;
-            _overlayClear = false;
-            _ownScreen = null;
-            // A reconnect reads the unit again, even while the dongle owns it and OnDisconnected is skipped.
-            lock (_lock)
-            {
-                _params = null;
-            }
-            _lastParamsAt = 0;
-            if (_wasAvailable)
-            {
-                OnDisconnected();
-                RaiseAvailabilityChanged();
-            }
+            _attachGeneration = 0;
+            ResetConnectionState(notifyAvailability: true);
             return;
+        }
+
+        var generation = _hub.AttachGeneration;
+        if (generation != _attachGeneration)
+        {
+            // A fast detach+reattach can complete between ticks; reset state as if disconnected
+            // so the new device instance gets fresh params, overlay wipe, pump/fan, and ring writes.
+            if (_attachGeneration != 0)
+            {
+                ResetConnectionState(notifyAvailability: false);
+            }
+            _attachGeneration = generation;
+        }
+
+        if (_attachedAt == 0)
+        {
+            _attachedAt = now;
+            _attachMark = _ownershipMark();
         }
 
         if (now - _lastParamsAt >= ParamsPollMs)
@@ -212,6 +277,20 @@ public sealed class HydroShift2Aio : BackgroundService
         if (Params is { } current)
         {
             var own = ShowsOwnScreen;
+            if (_rewipeArmed)
+            {
+                _rewipeArmed = false;
+                _rewipeAt = now + ConnectRewipeMs;
+                _rewipeRetriesLeft = RewipeRetries;
+            }
+            if (_resumed)
+            {
+                _resumed = false;
+                _rewipeAt = now + ResumeRewipeMs;
+                _rewipeRetriesLeft = RewipeRetries;
+                _ringResendAt = now + ResumeRewipeMs;
+                ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] resumed; wiping the firmware overlay again once the display settles");
+            }
             if (own != _ownScreen)
             {
                 // Nexus widgets taking the glass back wipe the AIO's screen; after a connect the handshake already did.
@@ -222,12 +301,40 @@ public sealed class HydroShift2Aio : BackgroundService
                 _ownScreen = own;
                 RaiseScreenOwnerChanged(current.Mac, own);
             }
-            if (_overlayClear)
+            var rewipe = _rewipeAt != 0 && now >= _rewipeAt;
+            if (rewipe)
             {
-                _overlayClear = false;
-                if (!own)
+                _rewipeAt = 0;
+            }
+            var clearDue = _overlayClear && now >= Volatile.Read(ref _overlayClearNotBefore);
+            if (clearDue || rewipe)
+            {
+                if (clearDue)
                 {
-                    _hub.Exchange(pipe => _driver.ClearOverlay(pipe), false);
+                    _overlayClear = false;
+                }
+                var attempted = false;
+                if (!own && !_hub.Exchange(pipe => { attempted = true; return _driver.ClearOverlay(pipe); }, false) && attempted)
+                {
+                    ServiceLog.Warn($"[{HydroShift2LcdDriver.Id}] overlay wipe unanswered");
+                    if (_ringResendAt != 0)
+                    {
+                        // An upload right behind an unanswered wipe would eat the spacing its retry relies on.
+                        _ringResendAt = Math.Max(_ringResendAt, now + RewipeRetryMs);
+                    }
+                    if (rewipe && _rewipeRetriesLeft > 0)
+                    {
+                        _rewipeRetriesLeft--;
+                        _rewipeAt = now + RewipeRetryMs;
+                    }
+                }
+            }
+            if (_ringResendAt != 0 && now >= _ringResendAt && _rewipeAt == 0)
+            {
+                _ringResendAt = 0;
+                lock (_lock)
+                {
+                    _ringDirty = _ring is not null;
                 }
             }
         }
@@ -308,6 +415,12 @@ public sealed class HydroShift2Aio : BackgroundService
             {
                 return;
             }
+            // A ring upload sent before the dongle's chain list names this unit wedges a bound
+            // unit for the session. Only the ring waits; pump and fan writes are never held.
+            if (now - _attachedAt < OwnershipWaitMaxMs && !_ownershipSettledSince(_attachMark))
+            {
+                return;
+            }
             ring = _ring;
             frames = _ringFrames;
             interval = _ringInterval;
@@ -351,6 +464,36 @@ public sealed class HydroShift2Aio : BackgroundService
         catch (Exception ex)
         {
             ServiceLog.Warn($"[{HydroShift2LcdDriver.Id}] screen owner subscriber failed: {ex.Message}");
+        }
+    }
+
+    private void ResetConnectionState(bool notifyAvailability)
+    {
+        // Cleared even while the dongle owns the unit, so a reconnect starts without a hold.
+        _ringHoldUntil = 0;
+        _ringRetryMs = 0;
+        _wirelessHeld = false;
+        _overlayClear = false;
+        _rewipeArmed = true;
+        _rewipeAt = 0;
+        _rewipeRetriesLeft = 0;
+        _resumed = false;
+        _ringResendAt = 0;
+        _ownScreen = null;
+        _attachedAt = 0;
+        // A reconnect reads the unit again, even while the dongle owns it and OnDisconnected is skipped.
+        lock (_lock)
+        {
+            _params = null;
+        }
+        _lastParamsAt = 0;
+        if (_wasAvailable)
+        {
+            OnDisconnected();
+            if (notifyAvailability)
+            {
+                RaiseAvailabilityChanged();
+            }
         }
     }
 

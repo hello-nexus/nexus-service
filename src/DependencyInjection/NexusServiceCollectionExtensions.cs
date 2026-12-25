@@ -46,6 +46,10 @@ public static class NexusServiceCollectionExtensions
 #endif
         services.AddSingleton<IConfigStore, JsonConfigStore>();
         services.AddSingleton<TokenService>();
+        services.AddSingleton<ILoopbackPeerResolver, OsLoopbackPeerResolver>();
+        services.AddSingleton<DesktopCallerAuthority>();
+        services.AddSingleton<SupportSessionManager>();
+        services.AddSingleton<ISupportSessionState>(sp => sp.GetRequiredService<SupportSessionManager>());
         services.AddSingleton<Nexus.Service.Lifecycle.FeatureGates>();
         services.AddSingleton<Nexus.Service.Lifecycle.FeatureReconciler>();
 
@@ -60,6 +64,8 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Monitoring.MonitoringBroadcaster>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Monitoring.MonitoringBroadcaster>());
         services.AddHostedService<Nexus.Service.Activity.MediaTopicPublisher>();
+        services.AddSingleton<Nexus.Service.Lifecycle.RestrictedModePublisher>();
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Lifecycle.RestrictedModePublisher>());
         // ConflictWatcher polls the running process list against
         // ConflictAppCatalog and publishes to the "conflicts" multiplex
         // topic. OpenRgbProcessManager is only registered on Win/Mac, so
@@ -71,7 +77,8 @@ public static class NexusServiceCollectionExtensions
                 sp.GetService<Nexus.Service.Lighting.Rgb.OpenRgbProcessManager>(),
                 sp.GetRequiredService<Nexus.Service.Lifecycle.FeatureGates>(),
                 handler => sp.GetService<Nexus.Service.Devices.DeviceManager>()?.IsDisplayInUse(handler) == true,
-                handler => sp.GetService<Nexus.Service.Devices.DeviceManager>()?.IsHandlerInUse(handler) == true));
+                handler => sp.GetService<Nexus.Service.Devices.DeviceManager>()?.IsHandlerInUse(handler) == true,
+                handler => sp.GetService<Nexus.Service.Devices.DeviceManager>()?.IsHandlerPresent(handler) == true));
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Conflicts.ConflictWatcher>());
         services.AddSingleton<Nexus.Service.Conflicts.IConflictDetector>(
             sp => sp.GetRequiredService<Nexus.Service.Conflicts.ConflictWatcher>());
@@ -80,6 +87,10 @@ public static class NexusServiceCollectionExtensions
         // singleton the rest of the service reads, and as a singleton in its
         // own right so the Windows tray bootstrap can subscribe to its
         // AppsTerminated event.
+        // The one way a competing app is ended from the sweep, the dashboard and the notice: a graceful close first, a hard kill as the fallback.
+        services.AddSingleton(sp => new Nexus.Service.Conflicts.ConflictGracefulEnd(
+            sp.GetService<Nexus.Service.Conflicts.IAppSessionEnder>(),
+            message => Nexus.Service.Platform.ServiceLog.Info($"[conflicts] {message}")));
         services.AddSingleton<Nexus.Service.Conflicts.ConflictStartupShutdown>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Conflicts.ConflictStartupShutdown>());
         services.AddHostedService<Nexus.Service.Devices.VendorAppControlPause>();
@@ -88,6 +99,19 @@ public static class NexusServiceCollectionExtensions
 
     public static IServiceCollection AddNexusSensors(this IServiceCollection services)
     {
+        services.AddSingleton(sp =>
+        {
+            var astral = new Nexus.Service.Sensors.Astral.AstralMonitor(
+                sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+                sp.GetRequiredService<Nexus.Service.Platform.Power.ISystemPowerProvider>());
+            // Resolved at raise time: the alert service sits behind the sensors in the graph.
+            astral.AlertSink = notice => sp.GetRequiredService<Nexus.Service.Diagnostics.DiagnosticsAlertService>()
+                .Raise(notice, ignoreMaster: notice.Kind == Nexus.Service.Sensors.Astral.AstralMonitor.CountdownKind);
+            return astral;
+        });
+#if DEV_TOOLS
+        services.AddSingleton<Nexus.Service.Dev.AstralSim>();
+#endif
 #if WINDOWS
         services.AddSingleton<ISensorProvider, LibreHardwareSensorProvider>();
 #elif MACOS
@@ -98,7 +122,7 @@ public static class NexusServiceCollectionExtensions
 #error No ISensorProvider for this target - wire one when adding a platform.
 #endif
         // Idle until a lighting shader reads a sensor uniform; see SensorFeed.
-        services.AddSingleton(sp => new Nexus.Service.Lighting.Engine.SensorFeed(sp.GetRequiredService<ISensorProvider>()));
+        services.AddSingleton(sp => new Nexus.Service.Lighting.Engine.SensorFeed(sp.GetRequiredService<ISensorProvider>(), () => sp.GetService<IFanControlProvider>()));
         services.AddSingleton<ProcessMonitor>();
         services.AddHostedService(sp => sp.GetRequiredService<ProcessMonitor>());
         services.AddSingleton<Nexus.Service.Activity.GpuProcessMonitor>();
@@ -125,9 +149,9 @@ public static class NexusServiceCollectionExtensions
         // Anonymous fleet heartbeat - post-boot, off the critical path, gated by
         // the collect-anonymous-data setting (default on).
         services.AddHostedService<Nexus.Service.Telemetry.HeartbeatService>();
-        // Product telemetry - anonymous events to PostHog, same opt-out + install
+        // Product telemetry - anonymous events to nexus-api, same opt-out + install
         // id as the heartbeat. Inject ITelemetry and call Capture(...). The flush
-        // worker stays dormant until a PostHog key is configured (PostHogOptions).
+        // worker stays dormant until a sink is enabled (official builds only).
         services.AddSingleton<Nexus.Service.Telemetry.TelemetryClient>();
 #if DEV_TOOLS
         // Dev-tools simulated events: in-memory read-path overlays, never fan or settings writes.
@@ -156,7 +180,7 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<Nexus.Service.Telemetry.TelemetryClient>(),
             () => !sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>().Load().Telemetry.CollectAnonymousData
                 ? "opted_out"
-                : sp.GetRequiredService<Nexus.Service.Telemetry.PostHogOptions>().ProjectApiKey.Length == 0 ? "off" : "on"));
+                : Nexus.Service.Common.ClientCredential.IsOfficial ? "on" : "off"));
         services.AddSingleton<Nexus.Service.Telemetry.ITelemetry>(
             sp => sp.GetRequiredService<Nexus.Service.Telemetry.AppEventRecorder>());
         services.AddSingleton(new Nexus.Service.Telemetry.AppTelemetryRateLimiter(60));
@@ -164,12 +188,9 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Telemetry.ITelemetry>(
             sp => sp.GetRequiredService<Nexus.Service.Telemetry.TelemetryClient>());
 #endif
-        services.AddSingleton<Nexus.Service.Telemetry.PostHogOptions>();
-        // Usage sink first: it only enqueues, so a slow or cancelled PostHog send after it cannot lose the drained batch.
         services.AddSingleton(new Nexus.Service.Telemetry.UsageTelemetrySink(Nexus.Service.Common.ClientCredential.IsOfficial));
         services.AddSingleton<Nexus.Service.Telemetry.ITelemetrySink>(
             sp => sp.GetRequiredService<Nexus.Service.Telemetry.UsageTelemetrySink>());
-        services.AddSingleton<Nexus.Service.Telemetry.ITelemetrySink, Nexus.Service.Telemetry.PostHogSink>();
         if (Nexus.Service.Common.ClientCredential.IsOfficial)
         {
             services.AddSingleton<Nexus.Service.Telemetry.IUsageTransport, Nexus.Service.Telemetry.UsageTransport>();
@@ -177,7 +198,7 @@ public static class NexusServiceCollectionExtensions
         }
         services.AddHostedService<Nexus.Service.Telemetry.TelemetryFlushService>();
         // Attaches the hardware/system profile (specs + recognized connected
-        // devices) to the anonymous person via $set. Post-boot, refreshed.
+        // devices) to the anonymous person via Identify. Post-boot, refreshed.
         services.AddHostedService<Nexus.Service.Telemetry.SystemProfileService>();
         // Fleet events (install / specs / opt_out / opt_in) to nexus-api, with
         // persisted per-event delivered state retried at boot and hourly. The
@@ -232,6 +253,13 @@ public static class NexusServiceCollectionExtensions
         // engine and routes see motherboard + NP50 channels through one shape.
 #if WINDOWS
         services.AddSingleton<WindowsFanControlProvider>();
+        // Windows only: Linux keeps its liquidctl path for this family.
+        services.AddSingleton<Nexus.Service.Cooling.CommanderCoreCoolingProvider>(sp => new Nexus.Service.Cooling.CommanderCoreCoolingProvider(
+            new Nexus.Service.Cooling.RgbBridgeCommanderCoreSource(() => sp.GetRequiredService<Nexus.Service.Lighting.Rgb.RgbBridge>()),
+            sp.GetRequiredService<Nexus.Service.Lighting.Rgb.IRgbController>() as Nexus.Service.Lighting.Rgb.INexusCoolingTransport
+                ?? new Nexus.Service.Lighting.Rgb.NoNexusCoolingTransport(),
+            sp.GetRequiredService<IConfigStore>()));
+        services.AddHostedService<Nexus.Service.Cooling.CommanderCoreCoolingWorker>();
         services.AddSingleton<IFanControlProvider>(sp => new CompositeFanControlProvider(
             sp.GetRequiredService<WindowsFanControlProvider>(),
             sp.GetRequiredService<Np50CoolingProvider>(),
@@ -253,6 +281,8 @@ public static class NexusServiceCollectionExtensions
             new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.HydroShift2CoolingProvider.IsHydroShift2Id, sp.GetRequiredService<Nexus.Service.Cooling.HydroShift2CoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
+                Nexus.Service.Cooling.RyujinCoolingProvider.IsRyujinId, sp.GetRequiredService<Nexus.Service.Cooling.RyujinCoolingProvider>()),
+            new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.HydroShift2CurveCoolingProvider.IsHydroShift2CurveId, sp.GetRequiredService<Nexus.Service.Cooling.HydroShift2CurveCoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.Galahad2LcdCoolingProvider.IsGalahad2LcdId, sp.GetRequiredService<Nexus.Service.Cooling.Galahad2LcdCoolingProvider>()),
@@ -267,7 +297,30 @@ public static class NexusServiceCollectionExtensions
             new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.TryxCoolingProvider.IsTryxId, sp.GetRequiredService<Nexus.Service.Cooling.TryxCoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
-                Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider.IsUmbraId, sp.GetRequiredService<Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider>())));
+                Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider.IsUmbraId, sp.GetRequiredService<Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider>()),
+            new CompositeFanControlProvider.FanSource(
+                Nexus.Service.Cooling.NzxtFanControllerCoolingProvider.IsNzxtFanControllerId, sp.GetRequiredService<Nexus.Service.Cooling.NzxtFanControllerCoolingProvider>()),
+            new CompositeFanControlProvider.FanSource(
+                Nexus.Service.Cooling.CorsairPsuCoolingProvider.IsCorsairPsuId, sp.GetRequiredService<Nexus.Service.Cooling.CorsairPsuCoolingProvider>()),
+            new CompositeFanControlProvider.FanSource(
+                Nexus.Service.Cooling.CommanderCoreCoolingProvider.IsCommanderCoreId, sp.GetRequiredService<Nexus.Service.Cooling.CommanderCoreCoolingProvider>()),
+            new CompositeFanControlProvider.FanSource(
+                Nexus.Service.Cooling.LianLiEdgeHubAdvCoolingProvider.IsEdgeHubAdvId, sp.GetRequiredService<Nexus.Service.Cooling.LianLiEdgeHubAdvCoolingProvider>())));
+        services.AddSingleton<Nexus.Service.Peripherals.LianLiEdgeHubAdv.LianLiEdgeHubAdvHub>(sp =>
+            new Nexus.Service.Peripherals.LianLiEdgeHubAdv.LianLiEdgeHubAdvHub(
+                sp.GetRequiredService<Nexus.Service.Peripherals.Hid.IHidEnumerator>(),
+                sp.GetRequiredService<Nexus.Service.Devices.Detection.HardwarePresence>()));
+        services.AddSingleton<Nexus.Service.Cooling.LianLiEdgeHubAdvCoolingProvider>();
+        services.AddHostedService<Nexus.Service.Peripherals.LianLiEdgeHubAdv.LianLiEdgeHubAdvWorker>();
+        services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.LianLiEdgeHubAdvHandler>();
+        services.AddSingleton<Nexus.Service.Cooling.CorsairPsuCoolingProvider>(sp =>
+        {
+            var lhm = sp.GetService<LhmComputer>();
+            return new Nexus.Service.Cooling.CorsairPsuCoolingProvider(
+                new Nexus.Service.Peripherals.Corsair.Psu.HidCorsairPsuTransport(sp.GetRequiredService<Nexus.Service.Peripherals.Hid.IHidEnumerator>(), sp.GetRequiredService<Nexus.Service.Devices.Detection.HardwarePresence>()),
+                () => lhm is null || lhm.OpenTask.IsCompleted,
+                psuTemperatures: () => lhm?.PsuTemperatures() ?? System.Array.Empty<Nexus.Service.Cooling.PsuTemperature>());
+        });
         services.AddSingleton<ICoolingProvider>(sp => (ICoolingProvider)sp.GetRequiredService<IFanControlProvider>());
 #elif MACOS
         services.AddSingleton<MacFanControlProvider>();
@@ -292,6 +345,8 @@ public static class NexusServiceCollectionExtensions
             new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.HydroShift2CoolingProvider.IsHydroShift2Id, sp.GetRequiredService<Nexus.Service.Cooling.HydroShift2CoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
+                Nexus.Service.Cooling.RyujinCoolingProvider.IsRyujinId, sp.GetRequiredService<Nexus.Service.Cooling.RyujinCoolingProvider>()),
+            new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.HydroShift2CurveCoolingProvider.IsHydroShift2CurveId, sp.GetRequiredService<Nexus.Service.Cooling.HydroShift2CurveCoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.Galahad2LcdCoolingProvider.IsGalahad2LcdId, sp.GetRequiredService<Nexus.Service.Cooling.Galahad2LcdCoolingProvider>()),
@@ -306,13 +361,18 @@ public static class NexusServiceCollectionExtensions
             new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.TryxCoolingProvider.IsTryxId, sp.GetRequiredService<Nexus.Service.Cooling.TryxCoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
-                Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider.IsUmbraId, sp.GetRequiredService<Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider>())));
+                Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider.IsUmbraId, sp.GetRequiredService<Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider>()),
+            new CompositeFanControlProvider.FanSource(
+                Nexus.Service.Cooling.NzxtFanControllerCoolingProvider.IsNzxtFanControllerId, sp.GetRequiredService<Nexus.Service.Cooling.NzxtFanControllerCoolingProvider>())));
         services.AddSingleton<ICoolingProvider>(sp => (ICoolingProvider)sp.GetRequiredService<IFanControlProvider>());
 #elif LINUX
         // hwmon (motherboard + AMD GPU via amdgpu) + liquidctl USB coolers
         // + NVIDIA GPU fans, layered onto the same composite the routes see.
         services.AddSingleton<LinuxFanControlProvider>();
-        services.AddSingleton<LinuxLiquidctlProvider>();
+        services.AddSingleton(sp => new LinuxLiquidctlProvider(
+            sp.GetRequiredService<IConfigStore>(),
+            sp.GetRequiredService<Nexus.Service.Lighting.Rgb.RgbBridge>(),
+            sp.GetRequiredService<Nexus.Service.Peripherals.Nzxt.KrakenHub>()));
         services.AddSingleton<LinuxNvidiaFanProvider>();
         services.AddSingleton<IFanControlProvider>(sp => new CompositeFanControlProvider(
             sp.GetRequiredService<LinuxFanControlProvider>(),
@@ -339,6 +399,8 @@ public static class NexusServiceCollectionExtensions
             new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.HydroShift2CoolingProvider.IsHydroShift2Id, sp.GetRequiredService<Nexus.Service.Cooling.HydroShift2CoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
+                Nexus.Service.Cooling.RyujinCoolingProvider.IsRyujinId, sp.GetRequiredService<Nexus.Service.Cooling.RyujinCoolingProvider>()),
+            new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.HydroShift2CurveCoolingProvider.IsHydroShift2CurveId, sp.GetRequiredService<Nexus.Service.Cooling.HydroShift2CurveCoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.Galahad2LcdCoolingProvider.IsGalahad2LcdId, sp.GetRequiredService<Nexus.Service.Cooling.Galahad2LcdCoolingProvider>()),
@@ -353,7 +415,9 @@ public static class NexusServiceCollectionExtensions
             new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.TryxCoolingProvider.IsTryxId, sp.GetRequiredService<Nexus.Service.Cooling.TryxCoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
-                Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider.IsUmbraId, sp.GetRequiredService<Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider>())));
+                Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider.IsUmbraId, sp.GetRequiredService<Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider>()),
+            new CompositeFanControlProvider.FanSource(
+                Nexus.Service.Cooling.NzxtFanControllerCoolingProvider.IsNzxtFanControllerId, sp.GetRequiredService<Nexus.Service.Cooling.NzxtFanControllerCoolingProvider>())));
         services.AddSingleton<ICoolingProvider>(sp => (ICoolingProvider)sp.GetRequiredService<IFanControlProvider>());
 #else
         services.AddSingleton<IFanControlProvider>(sp => new CompositeFanControlProvider(
@@ -377,6 +441,8 @@ public static class NexusServiceCollectionExtensions
             new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.HydroShift2CoolingProvider.IsHydroShift2Id, sp.GetRequiredService<Nexus.Service.Cooling.HydroShift2CoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
+                Nexus.Service.Cooling.RyujinCoolingProvider.IsRyujinId, sp.GetRequiredService<Nexus.Service.Cooling.RyujinCoolingProvider>()),
+            new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.HydroShift2CurveCoolingProvider.IsHydroShift2CurveId, sp.GetRequiredService<Nexus.Service.Cooling.HydroShift2CurveCoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.Galahad2LcdCoolingProvider.IsGalahad2LcdId, sp.GetRequiredService<Nexus.Service.Cooling.Galahad2LcdCoolingProvider>()),
@@ -391,7 +457,9 @@ public static class NexusServiceCollectionExtensions
             new CompositeFanControlProvider.FanSource(
                 Nexus.Service.Cooling.TryxCoolingProvider.IsTryxId, sp.GetRequiredService<Nexus.Service.Cooling.TryxCoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
-                Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider.IsUmbraId, sp.GetRequiredService<Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider>())));
+                Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider.IsUmbraId, sp.GetRequiredService<Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider>()),
+            new CompositeFanControlProvider.FanSource(
+                Nexus.Service.Cooling.NzxtFanControllerCoolingProvider.IsNzxtFanControllerId, sp.GetRequiredService<Nexus.Service.Cooling.NzxtFanControllerCoolingProvider>())));
         services.AddSingleton<ICoolingProvider>(sp => (ICoolingProvider)sp.GetRequiredService<IFanControlProvider>());
 #endif
         services.AddSingleton<Np50CoolingProvider>();
@@ -400,6 +468,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<QSeriesCoolerCoolingProvider>();
         services.AddSingleton<ICurveProvider>(sp => sp.GetRequiredService<StubCoolingProvider>());
         services.AddSingleton<ThermalGuardController>();
+        services.AddSingleton(sp => new CoolingChangeLog(sp.GetRequiredService<IConfigStore>()));
         services.AddSingleton<CurveEngine>();
         services.AddHostedService(sp => sp.GetRequiredService<CurveEngine>());
         services.AddSingleton<CalibrationRunner>();
@@ -439,6 +508,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Diagnostics.Gpu.GpuHealthMonitor>();
         services.AddSingleton<Nexus.Service.Diagnostics.Memory.MemoryDiagnosticOrchestrator>();
         services.AddSingleton<Nexus.Service.Diagnostics.SystemInfo.PnpProblemScanner>();
+        services.AddSingleton<Nexus.Service.Diagnostics.SystemInfo.HostHealthProbe>();
 
         services.AddSingleton<Nexus.Service.Diagnostics.Cooling.CoolingStallDetector>();
         services.AddSingleton<Nexus.Service.Diagnostics.Cooling.CoolingStallFeeder>();
@@ -455,7 +525,26 @@ public static class NexusServiceCollectionExtensions
             sp => sp.GetRequiredService<Nexus.Service.Diagnostics.Storage.SmartHealthMonitor>());
 
         services.AddSingleton<Nexus.Service.Diagnostics.DiagnosticsHealthModel>();
+        services.AddSingleton(sp =>
+        {
+            var engine = new Nexus.Service.Diagnostics.Alerts.SensorAlertEngine(
+                sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+                sp.GetRequiredService<Nexus.Service.Sensors.ISensorProvider>(),
+                sp.GetRequiredService<Nexus.Service.Diagnostics.Storage.ISmartHealthSource>(),
+                sp.GetService<Nexus.Service.Cooling.IFanControlProvider>());
+            // Resolved at raise time: the alert service sits behind the health model, which reads this engine.
+            engine.NoticeSink = (notice, key) =>
+                sp.GetRequiredService<Nexus.Service.Diagnostics.DiagnosticsAlertService>().RaiseCooled(key, notice);
+            engine.MobileSink = (notice, key) =>
+                _ = sp.GetRequiredService<Nexus.Service.Diagnostics.Alerts.SensorAlertPushSender>().Raise(key, notice);
+            return engine;
+        });
+        // The sampler records every enabled rule's reading as a tracked-sensor series.
+        services.AddSingleton<Nexus.Service.Monitoring.History.ISensorSeriesSource>(
+            sp => sp.GetRequiredService<Nexus.Service.Diagnostics.Alerts.SensorAlertEngine>());
+        services.AddHostedService<Nexus.Service.Diagnostics.Alerts.SensorAlertEvaluator>();
         services.AddSingleton<Nexus.Service.Diagnostics.DiagnosticsAlertService>();
+        services.AddSingleton<Nexus.Service.Diagnostics.Alerts.SensorAlertPushSender>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Diagnostics.DiagnosticsAlertService>());
 
         services.AddSingleton<Nexus.Service.Routes.SteamGameLibraryCache>();
@@ -481,14 +570,33 @@ public static class NexusServiceCollectionExtensions
     public static IServiceCollection AddNexusMonitoringHistory(this IServiceCollection services)
     {
         services.AddSingleton<Nexus.Service.Monitoring.History.NetworkRateReader>();
-        services.AddSingleton<Nexus.Service.Monitoring.History.DiskRateReader>();
+        services.AddSingleton(sp =>
+        {
+            var config = sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+            return new Nexus.Service.Monitoring.History.DiskRateReader(() => config.Load().Monitoring.LiveDriveActivity);
+        });
         services.AddSingleton<Nexus.Service.Monitoring.History.IMetricsSource, Nexus.Service.Monitoring.History.SystemMetricsSource>();
         services.AddSingleton<Nexus.Service.Monitoring.History.MetricsSampleBuffer>();
-        services.AddSingleton<Nexus.Service.Monitoring.History.IMetricsHistoryStore>(_ =>
+        services.AddSingleton<Nexus.Service.Monitoring.History.IMetricsHistoryStore>(sp =>
         {
+            var retentionConfig = sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+            Nexus.Service.Monitoring.History.MetricsHistory.RetentionProvider = () => retentionConfig.Load().Monitoring.HistoryRetentionDays;
             try
             {
-                return new Nexus.Service.Monitoring.History.Binary.BinaryMetricsHistoryStore();
+                var store = new Nexus.Service.Monitoring.History.Binary.BinaryMetricsHistoryStore();
+                // Tracked-sensor series left by a deleted rule (a crash, or an older build) would otherwise count toward the series cap forever.
+                try
+                {
+                    var ruleIds = new HashSet<string>(StringComparer.Ordinal);
+                    sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>().Read(
+                        s => ruleIds.UnionWith((s.Diagnostics.SensorAlerts ?? new()).Where(r => r.BuiltIn is null).Select(r => r.Id)));
+                    store.PruneSensorSeries(ruleIds);
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[metrics-history-store] sensor series prune skipped: {ex.Message}");
+                }
+                return store;
             }
             catch (Exception ex)
             {
@@ -556,17 +664,31 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Games.IGameArtResolver, Nexus.Service.Games.GameArtResolver>();
         services.AddSingleton(_ => new Nexus.Service.Games.BinaryFpsSessionStore(
             System.IO.Path.Combine(NexusDataPaths.DatabaseDir(), "fps")));
+        services.AddSingleton(_ => new Nexus.Service.Games.GameReportStore(
+            System.IO.Path.Combine(NexusDataPaths.DatabaseDir(), "game-reports")));
 
         // Every platform: the game trigger is Windows-only, the modes are not.
         services.AddSingleton<Nexus.Service.FocusModes.FocusModeState>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.FocusModes.FocusModeState>());
-        services.AddSingleton(sp => new Nexus.Service.FocusModes.FocusModeEffects(
-            sp.GetRequiredService<Nexus.Service.FocusModes.FocusModeState>(),
-            sp.GetRequiredService<IConfigStore>(),
-            sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>(),
-            sp.GetRequiredService<Nexus.Service.Peripherals.Y70.IY70Provider>(),
-            sp.GetRequiredService<Nexus.Service.Panel.PanelKioskLauncher>(),
-            sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>()));
+        services.AddSingleton(sp =>
+        {
+            Action? wakeOverlay = null;
+#if WINDOWS
+            var helperRegistry = sp.GetService<Nexus.Service.Helper.HelperRegistry>();
+            if (helperRegistry is not null)
+            {
+                wakeOverlay = () => Nexus.Service.Helper.Domains.LifecycleCommands.NotifyOverlayPrefsChangedAsync(helperRegistry).ObserveFaults();
+            }
+#endif
+            return new Nexus.Service.FocusModes.FocusModeEffects(
+                sp.GetRequiredService<Nexus.Service.FocusModes.FocusModeState>(),
+                sp.GetRequiredService<IConfigStore>(),
+                sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>(),
+                sp.GetRequiredService<Nexus.Service.Peripherals.Y70.IY70Provider>(),
+                sp.GetRequiredService<Nexus.Service.Panel.PanelKioskLauncher>(),
+                sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>(),
+                wakeOverlay);
+        });
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.FocusModes.FocusModeEffects>());
         services.AddHostedService(sp => new Nexus.Service.FocusModes.FocusObsTrigger(
             sp.GetRequiredService<Nexus.Service.FocusModes.FocusModeState>(),
@@ -575,6 +697,8 @@ public static class NexusServiceCollectionExtensions
 #if WINDOWS
         services.AddSingleton<Nexus.Service.Games.FpsSessionRecorder>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Games.FpsSessionRecorder>());
+        services.AddSingleton<Nexus.Service.Games.GameReportRecorder>();
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Games.GameReportRecorder>());
 
         // Uploads pending fps sessions to nexus-api, consent-gated the same
         // way fleet telemetry is; skipped entirely in an unofficial build
@@ -593,6 +717,27 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Lighting.DevicePinTracker>();
         services.AddSingleton<Nexus.Service.Lighting.LedColorLockTracker>();
         services.AddSingleton<Nexus.Service.Lighting.KeyReactive.KeyReactiveOverlay>();
+#if LINUX
+        services.AddHostedService(sp =>
+        {
+            var gate = new Nexus.Service.Platform.Linux.LinuxKeyInputGate(
+                sp.GetService<Nexus.Service.Platform.Linux.DBus.DBusConnection>());
+            // Block at once on a lock or suspend; polling reopens once logind says the session is unlocked.
+            if (sp.GetService<Nexus.Service.Lighting.SessionLockListener>() is { } lockListener)
+            {
+                lockListener.LockChanged += locked =>
+                {
+                    if (locked) gate.ForceBlocked("locked");
+                };
+            }
+            if (sp.GetService<Nexus.Service.Platform.Linux.LinuxResumeListener>() is { } resume)
+            {
+                resume.Suspending += () => gate.ForceBlocked("suspending");
+            }
+            return new Nexus.Service.Platform.Linux.LinuxKeyPressWatcher(
+                sp.GetRequiredService<Nexus.Service.Lighting.KeyReactive.KeyReactiveOverlay>(), gate);
+        });
+#endif
         services.AddSingleton<LightingEngine>(sp =>
         {
             // Property, not ctor: the engine is constructed directly in tests
@@ -601,10 +746,22 @@ public static class NexusServiceCollectionExtensions
             engine.Pins = sp.GetRequiredService<Nexus.Service.Lighting.DevicePinTracker>();
             engine.LedColorLocks = sp.GetRequiredService<Nexus.Service.Lighting.LedColorLockTracker>();
             engine.KeyReactive = sp.GetRequiredService<Nexus.Service.Lighting.KeyReactive.KeyReactiveOverlay>();
-            engine.SetStackSlots(sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>().Load().Lighting.DeviceStacks);
+            var areaSettings = sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>().Load();
+            engine.SetStackSlots(areaSettings.Lighting.DeviceStacks);
+            var modeStore = sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+            engine.SamplingModeSource = () => modeStore.Load().Devices.SamplingModes;
+            engine.ColorSamplingModeSource = () => modeStore.Load().Devices.ColorSamplingModes;
             return engine;
         });
-        services.AddSingleton<Nexus.Service.Lighting.Scene.LightingSceneStore>();
+        services.AddSingleton<Nexus.Service.Lighting.Scene.LightingSceneStore>(sp =>
+        {
+            var scene = new Nexus.Service.Lighting.Scene.LightingSceneStore();
+            Nexus.Service.Routes.PcSetupRoutes.WireTopic(scene.Setup, sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>());
+            Nexus.Service.Routes.CoolingLayoutRoutes.WireTopic(scene.Cooling, sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>());
+            return scene;
+        });
+        services.AddSingleton(sp => sp.GetRequiredService<Nexus.Service.Lighting.Scene.LightingSceneStore>().Setup);
+        services.AddSingleton(sp => sp.GetRequiredService<Nexus.Service.Lighting.Scene.LightingSceneStore>().Cooling);
         services.AddSingleton<Nexus.Service.Lighting.CustomEffects.CustomEffectStore>();
         services.AddSingleton<Nexus.Service.Lighting.CustomEffects.CustomFragCompiler>(sp =>
         {
@@ -652,12 +809,27 @@ public static class NexusServiceCollectionExtensions
         services.AddHostedService(sp =>
             sp.GetRequiredService<Nexus.Service.Integrations.HomeAssistant.HomeAssistantHub>());
 
+        services.AddSingleton(Nexus.Service.Lighting.LightingWriteHealth.Shared);
+        services.AddHostedService<Nexus.Service.Lighting.LightingWriteHealthBroadcaster>();
+
         if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() || OperatingSystem.IsLinux())
         {
             services.AddSingleton<Nexus.Service.Lighting.Rgb.OpenRgbProcessManager>();
-            services.AddSingleton<Nexus.Service.Lighting.Rgb.IRgbController>(_ =>
-                new Nexus.Service.Lighting.Rgb.OpenRgbController());
+            services.AddSingleton<Nexus.Service.Lighting.Rgb.IRgbController>(sp =>
+                new Nexus.Service.Lighting.Rgb.OpenRgbController(
+                    authTokenProvider: () => sp.GetRequiredService<Nexus.Service.Lighting.Rgb.OpenRgbProcessManager>().AuthToken));
             services.AddSingleton<Nexus.Service.Lighting.Rgb.RgbBridge>();
+            services.AddSingleton(sp => new Nexus.Service.Lighting.Rgb.OpenRgbWriteHealthPoller(
+                sp.GetRequiredService<Nexus.Service.Lighting.LightingWriteHealth>(),
+                sp.GetRequiredService<Nexus.Service.Lighting.Rgb.IRgbController>() as Nexus.Service.Lighting.Rgb.IOpenRgbWriteHealthTransport
+                    ?? new Nexus.Service.Lighting.Rgb.NoOpenRgbWriteHealthTransport()));
+            services.AddHostedService<Nexus.Service.Lighting.Rgb.OpenRgbWriteHealthWorker>();
+            services.AddSingleton(sp => new Nexus.Service.Lighting.Rgb.MouseDpiStageService(
+                () => sp.GetRequiredService<Nexus.Service.Lighting.Rgb.RgbBridge>().Devices,
+                sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+                sp.GetRequiredService<Nexus.Service.Lighting.Rgb.IRgbController>() as Nexus.Service.Lighting.Rgb.IOpenRgbDpiTransport
+                    ?? new Nexus.Service.Lighting.Rgb.NoOpenRgbDpiTransport()));
+            services.AddHostedService<Nexus.Service.Lighting.Rgb.MouseDpiStageWorker>();
             // The conflict catalog is Windows-only; elsewhere the poll would enumerate processes for nothing.
             if (OperatingSystem.IsWindows())
             {
@@ -689,7 +861,24 @@ public static class NexusServiceCollectionExtensions
         services.AddHostedService<Nexus.Service.Lighting.IdleDim.IdleDimHost>();
 
         if (OperatingSystem.IsWindows())
+        {
+            // Windows only: the trigger needs the SMBus mutex, which the probe reports as n/a elsewhere.
+            services.AddSingleton(sp =>
+            {
+                var lifetime = sp.GetRequiredService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>();
+                var flasher = sp.GetRequiredService<Nexus.Service.Devices.Firmware.FirmwareFlasher>();
+                var updates = sp.GetRequiredService<Nexus.Service.Update.UpdateService>();
+                return new Nexus.Service.Lifecycle.ResumeSelfRestart(
+                    System.IO.Path.Combine(Nexus.Service.Persistence.JsonConfigStore.ResolveDataDirectory(), "resume-self-restart.stamp"),
+                    () => Nexus.Service.Lifecycle.ResumeSelfRestart.Perform(
+                        () => flasher.IsFlashing,
+                        updates.TryHoldInstallGate,
+                        updates.ReleaseInstallGate,
+                        () => Nexus.Service.Lifecycle.FactoryReset.Begin(wipe: false),
+                        lifetime.StopApplication));
+            });
             services.AddHostedService<Nexus.Service.Lighting.Rgb.PowerEventListener>();
+        }
 
         // Session-lock blanking. One hosted service on every desktop platform;
         // which source it uses is a compile-time branch inside it.
@@ -719,6 +908,15 @@ public static class NexusServiceCollectionExtensions
     private static Nexus.Service.Peripherals.Nzxt.KrakenHub BindKrakenLock(IServiceProvider sp, Nexus.Service.Peripherals.Nzxt.KrakenHub hub)
     {
         var store = sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+        if (sp.GetService<Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowState>() is { } follow)
+        {
+            const string key = Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowKeys.KrakenLcd;
+            hub.BindSchedule(
+                slider => follow.Scale(key, slider),
+                () => store.Load().Devices.DisplaySliderBrightness.TryGetValue(key, out var v) ? v : null,
+                level => store.Update(st => st.Devices.DisplaySliderBrightness[key] = level),
+                () => follow.Follows(store.Load(), key) || follow.NeedsRestore(key));
+        }
         if (sp.GetService<Nexus.Service.Lighting.LcdLockState>() is { } lockState)
         {
             hub.BindLockSleep(
@@ -869,6 +1067,17 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Lighting.QSeriesLightingFrameWriter>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Lighting.QSeriesLightingFrameWriter>());
 
+        // Y70 GT backlight: Y70DisplayHub owns the panel's serial port, so this
+        // provider surfaces the 5x7 matrix card (only while the connected variant
+        // is the GT) and the writer streams 30 Hz frames through the hub.
+        services.AddSingleton<Nexus.Service.Lighting.Y70GtLightingDeviceProvider>();
+        services.AddSingleton<Nexus.Service.Lighting.ILightingFrameContributor>(
+            sp => sp.GetRequiredService<Nexus.Service.Lighting.Y70GtLightingDeviceProvider>());
+        services.AddSingleton<Nexus.Service.Lighting.Zones.IDeviceStructureSource>(
+            sp => sp.GetRequiredService<Nexus.Service.Lighting.Y70GtLightingDeviceProvider>());
+        services.AddSingleton<Nexus.Service.Lighting.Y70GtLightingFrameWriter>();
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Lighting.Y70GtLightingFrameWriter>());
+
         // Keeb TKL lighting: KeebHub owns the keyboard's vendor HID interface
         // (OpenRGB's "HYTE Keeb TKL" detector is disabled), this provider
         // surfaces the keys + underglow zones, and the writer streams 30 Hz
@@ -908,6 +1117,33 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<Nexus.Service.Devices.DeviceControlGate>(),
             sp.GetRequiredService<Nexus.Service.Lighting.IbpPeripheralLightingDeviceProvider>()));
 
+        // Corsair Galleon 100 SD keyboard (1B1C:2B0C): native direct lighting; the bundled OpenRGB has no detector for this PID.
+        // Its dial lamps (1B1C:2B18, HID LampArray collection) ride on the same lighting provider as a second device.
+        services.AddSingleton<Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdHub>();
+        services.AddSingleton<Nexus.Service.Lighting.GalleonSdLightingDeviceProvider>();
+        services.AddSingleton<Nexus.Service.Lighting.ILightingFrameContributor>(
+            sp => sp.GetRequiredService<Nexus.Service.Lighting.GalleonSdLightingDeviceProvider>());
+        services.AddSingleton<Nexus.Service.Lighting.Zones.IDeviceStructureSource>(
+            sp => sp.GetRequiredService<Nexus.Service.Lighting.GalleonSdLightingDeviceProvider>());
+        services.AddSingleton<Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdDialsHub>();
+        services.AddSingleton<Nexus.Service.Lighting.GalleonSdLightingFrameWriter>();
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Lighting.GalleonSdLightingFrameWriter>());
+        services.AddSingleton<Nexus.Service.Lighting.GalleonSdDialsFrameWriter>();
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Lighting.GalleonSdDialsFrameWriter>());
+        services.AddHostedService(sp => new Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdConnectionWorker(
+            sp.GetRequiredService<Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdHub>(),
+            sp.GetRequiredService<Nexus.Service.Devices.Detection.HardwarePresence>(),
+            sp.GetRequiredService<Nexus.Service.Devices.DeviceControlGate>(),
+            sp.GetRequiredService<Nexus.Service.Lighting.GalleonSdLightingDeviceProvider>()));
+        // The dial lamps yield to the Stream Deck driver, which lights the same rings. Registered directly: AddHostedService de-duplicates by implementation type and would drop this second worker.
+        services.AddSingleton<Microsoft.Extensions.Hosting.IHostedService, Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdConnectionWorker>(sp => new Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdConnectionWorker(
+            sp.GetRequiredService<Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdDialsHub>(),
+            sp.GetRequiredService<Nexus.Service.Devices.Detection.HardwarePresence>(),
+            sp.GetRequiredService<Nexus.Service.Devices.DeviceControlGate>(),
+            sp.GetRequiredService<Nexus.Service.Lighting.GalleonSdLightingDeviceProvider>(),
+            productId: Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdProtocol.StreamDeckProductId,
+            yieldToHandlerId: Nexus.Service.Devices.Handlers.StreamDeckHandler.HandlerId));
+
         // Stream Deck: gen1-protocol button decks (Mini bench-verified
         // 2026-07-10). Peripheral, not lighting - no frame contributor, no
         // 30 Hz tick. The
@@ -927,8 +1163,13 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton(sp => new System.Lazy<Nexus.Service.Deck.IDeckSurfaceControl>(
             () => sp.GetRequiredService<Nexus.Service.Peripherals.StreamDeck.StreamDeckConnectionWorker>()));
         services.AddSingleton<Nexus.Service.Audio.AudioFilePlayer>();
+        services.AddSingleton(sp => new Nexus.Service.Soundpad.SoundpadService(sp));
         services.AddSingleton<Nexus.Service.Audio.AudioMixerService>();
         services.AddSingleton<Nexus.Service.Activity.VolumeTargetResolver>();
+        // The Deck's device setting key and the device settings routes write through the
+        // adapter registry (the IDeviceSettingsAdapter singletons AddNexusMcp registers); the
+        // MCP tools keep their own instance so their consent filter stays on their path only.
+        services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService>();
         // Explicit factory, not convention: RgbBridge is registered on the
         // desktop platforms only, so the executor's layout-preset branch has to
         // resolve it optionally the way AppPresetSwitcher and the route do.
@@ -948,9 +1189,29 @@ public static class NexusServiceCollectionExtensions
             sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>(),
             sp.GetRequiredService<Nexus.Service.Lighting.Smart.SmartLightProvider>(),
             sp.GetRequiredService<Nexus.Service.Lighting.Engine.LightingEngine>(),
-            sp.GetRequiredService<Nexus.Service.Lifecycle.FeatureGates>()));
+            sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRegistry>(),
+            sp.GetRequiredService<Nexus.Service.Lifecycle.FeatureGates>(),
+            sp.GetRequiredService<Nexus.Service.Soundpad.SoundpadService>(),
+            sp.GetRequiredService<Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub>(),
+            sp.GetRequiredService<Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService>()));
         services.AddSingleton<Nexus.Service.Deck.IDeckActionExecutor>(sp =>
             sp.GetRequiredService<Nexus.Service.Deck.DeckActionExecutor>());
+        // Global hotkeys: OS-level registration only (Carbon on macOS, the user
+        // helper's RegisterHotKey on Windows); Linux reports unsupported.
+#if MACOS
+        // No AppKit run loop drains the main queue in a test host, so the Carbon registrar would only time out there.
+        if (Environment.GetEnvironmentVariable("NEXUS_TEST_HOST") == "1")
+            services.AddSingleton<Nexus.Service.Hotkeys.IHotkeyRegistrar, Nexus.Service.Hotkeys.UnsupportedHotkeyRegistrar>();
+        else
+            services.AddSingleton<Nexus.Service.Hotkeys.IHotkeyRegistrar, Nexus.Service.Platform.Mac.MacHotkeyRegistrar>();
+#elif WINDOWS
+        services.AddSingleton<Nexus.Service.Hotkeys.IHotkeyRegistrar>(sp =>
+            new Nexus.Service.Platform.Windows.HelperHotkeyRegistrar(sp.GetRequiredService<Nexus.Service.Helper.HelperRegistry>()));
+#else
+        services.AddSingleton<Nexus.Service.Hotkeys.IHotkeyRegistrar, Nexus.Service.Hotkeys.UnsupportedHotkeyRegistrar>();
+#endif
+        services.AddSingleton<Nexus.Service.Hotkeys.HotkeyService>();
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Hotkeys.HotkeyService>());
         services.AddSingleton<Nexus.Service.Deck.IDeckDialValues>(sp => new Nexus.Service.Deck.DeckDialValueService(
             sp.GetRequiredService<Nexus.Service.Activity.IVolumeProvider>(),
             sp.GetRequiredService<Nexus.Service.Activity.IAudioDeviceProvider>(),
@@ -1093,8 +1354,51 @@ public static class NexusServiceCollectionExtensions
 #else
                 port => new Nexus.Service.Peripherals.LianLiWireless.Slv3Transport(port.PortName, port.Role),
 #endif
-                lockState: sp.GetService<Nexus.Service.Lighting.LcdLockState>());
+                lockState: sp.GetService<Nexus.Service.Lighting.LcdLockState>(),
+                holderLookup: Nexus.Service.Conflicts.AccessDeniedHolder.Find);
+#if WINDOWS
+            wirelessHub.TxPortCycler = new Nexus.Service.Peripherals.LianLiWireless.WindowsSlv3TxPortCycler();
+            wirelessHub.DisplayWatch = new Nexus.Service.Peripherals.LianLiWireless.WindowsDisplayStateWatch(wirelessHub.OnDisplayState);
+#endif
             wirelessHub.WiredOwned = mac => sp.GetService<Nexus.Service.Peripherals.LianLiFlex.FlexHub>()?.Find(mac) is not null;
+            if (sp.GetService<Nexus.Service.Peripherals.LianLiFlex.FlexHub>() is { } flexHub)
+            {
+                // A receiver that is removed and plugged back is the reset a USB unit's rebind is tied to.
+                var knownFlex = new HashSet<string>(Array.ConvertAll(flexHub.Units, u => u.Mac), StringComparer.OrdinalIgnoreCase);
+                flexHub.UnitsChanged += () =>
+                {
+                    var now = new HashSet<string>(Array.ConvertAll(flexHub.Units, u => u.Mac), StringComparer.OrdinalIgnoreCase);
+                    lock (flexHub)
+                    {
+                        foreach (var mac in now)
+                        {
+                            if (!knownFlex.Contains(mac)) wirelessHub.NoteWiredArrival(mac);
+                        }
+                        knownFlex = now;
+                    }
+                };
+            }
+            wirelessHub.ChainReleased = mac => sp.GetService<Nexus.Service.Lighting.Np50IdentifyTracker>()?.ClearPrefix(Nexus.Service.Lighting.Slv3LightingDeviceProvider.DeviceIdFor(mac));
+#if WINDOWS
+            wirelessHub.Diag.StartWriter(Nexus.Service.Platform.ServiceLog.LogsDirectory, Nexus.Service.Peripherals.LianLiWireless.Slv3UsbParent.Resolve);
+            // Which hub or controller the dongle and the HydroShift II sit behind, once, so a shared one shows in the log.
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    foreach (var line in Nexus.Service.Peripherals.LianLiWireless.Slv3UsbParent.DescribeTopology())
+                    {
+                        Nexus.Service.Platform.ServiceLog.Info($"[lianli-wireless] usb topology: {line}");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Nexus.Service.Platform.ServiceLog.Info($"[lianli-wireless] usb topology unavailable: {ex.Message}");
+                }
+            });
+#else
+            wirelessHub.Diag.StartWriter(Nexus.Service.Platform.ServiceLog.LogsDirectory);
+#endif
             return wirelessHub;
         });
         services.AddSingleton<Nexus.Service.Cooling.Slv3CoolingProvider>(sp =>
@@ -1111,6 +1415,18 @@ public static class NexusServiceCollectionExtensions
                     Nexus.Service.Sensors.SummarySensors.Value(sensors, Nexus.Service.Sensors.SummarySensorKind.GpuUsage));
             };
             var store = sp.GetRequiredService<IConfigStore>();
+            hub.FlexLcd = () => Nexus.Service.Routes.Slv3FlexLcdRoutes.BuildFrame(
+                store,
+                kind => Nexus.Service.Sensors.SummarySensors.Value(sp.GetRequiredService<Nexus.Service.Sensors.ISensorProvider>(), kind));
+            if (sp.GetService<Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowState>() is { } aioFollow)
+            {
+                hub.ScheduleScale = (mac, slider) =>
+                {
+                    var aioKey = Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowKeys.Slv3AioPrefix + mac;
+                    aioFollow.Track(aioKey);
+                    return aioFollow.Scale(aioKey, slider);
+                };
+            }
             hub.AioScreens = () =>
             {
                 var screens = new Dictionary<string, Nexus.Service.Peripherals.LianLiWireless.Slv3AioScreen>(StringComparer.Ordinal);
@@ -1131,16 +1447,47 @@ public static class NexusServiceCollectionExtensions
             var usbAio = new Lazy<Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio?>(
                 () => sp.GetService<Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio>());
             hub.UsbAioMac = () => usbAio.Value?.Params?.Mac;
+            var streamedStore = sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelStore>();
+            var streamedPanels = new Lazy<Nexus.Service.Panel.Streams.StreamedPanelCoordinator?>(
+                () => sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>());
+            string? lastUsbAioPanelId = null;
+            hub.UsbAioLockDark = () =>
+            {
+                if (streamedStore is null || streamedPanels.Value is not { } panels)
+                {
+                    return false;
+                }
+                string? panelId = null;
+                if (usbAio.Value is { } aio && streamedStore.TryGetPanelId(aio.StreamSerial, out var currentPanelId))
+                {
+                    panelId = currentPanelId;
+                    Volatile.Write(ref lastUsbAioPanelId, currentPanelId);
+                }
+                else
+                {
+                    panelId = Volatile.Read(ref lastUsbAioPanelId);
+                }
+                return panelId is not null && panels.IsLockSleeping(panelId);
+            };
+            hub.SleepBlackoutEnabled = () => store.Load().Lighting.SleepBlackout;
+            var presence = sp.GetService<Nexus.Service.Devices.Detection.HardwarePresence>();
+            hub.UsbAioPresent = () => presence?.UsbPresent(
+                Nexus.Service.Peripherals.BulkPanels.HydroShift2Protocol.VendorId,
+                Nexus.Service.Peripherals.BulkPanels.HydroShift2Protocol.ProductIdSquare,
+                Nexus.Service.Peripherals.BulkPanels.HydroShift2Protocol.ProductIdCircle) == true;
             return new Nexus.Service.Cooling.Slv3CoolingProvider(hub);
         });
         services.AddHostedService<Nexus.Service.Peripherals.LianLiWireless.Slv3ConnectionWorker>();
 
         // SL-LCD Wireless fan screens: independent wired USB devices (not the
-        // RF link). Windows-only for v1, same discovery-stub pattern as the
-        // dongles above.
+        // RF link). Discovered on Windows and Linux; other platforms use the
+        // same discovery stub as the dongles above.
 #if WINDOWS
         services.AddSingleton<Nexus.Service.Peripherals.LianLiWireless.ISlv3LcdDiscovery,
                               Nexus.Service.Peripherals.LianLiWireless.WindowsSlv3LcdDiscovery>();
+#elif LINUX
+        services.AddSingleton<Nexus.Service.Peripherals.LianLiWireless.ISlv3LcdDiscovery,
+                              Nexus.Service.Peripherals.LianLiWireless.LinuxSlv3LcdDiscovery>();
 #else
         services.AddSingleton<Nexus.Service.Peripherals.LianLiWireless.ISlv3LcdDiscovery,
                               Nexus.Service.Peripherals.LianLiWireless.StubSlv3LcdDiscovery>();
@@ -1148,7 +1495,11 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Peripherals.LianLiWireless.Slv3LcdHub>(sp =>
             new Nexus.Service.Peripherals.LianLiWireless.Slv3LcdHub(
                 sp.GetRequiredService<Nexus.Service.Peripherals.LianLiWireless.ISlv3LcdDiscovery>(),
+#if LINUX
+                port => new Nexus.Service.Peripherals.LianLiWireless.LinuxSlv3LcdTransport(port.PortName),
+#else
                 port => new Nexus.Service.Peripherals.LianLiWireless.Slv3LcdTransport(port.PortName),
+#endif
                 sp.GetService<Nexus.Service.Lighting.LcdLockState>()));
         services.AddHostedService<Nexus.Service.Peripherals.LianLiWireless.Slv3LcdConnectionWorker>();
         services.AddSingleton<Nexus.Service.Peripherals.LianLiWireless.Slv3LcdMediaLibrary>();
@@ -1178,16 +1529,21 @@ public static class NexusServiceCollectionExtensions
 #else
             _ => throw new System.PlatformNotSupportedException()));
 #endif
-        services.AddSingleton(sp => new Nexus.Service.Peripherals.LianLiFlex.FlexLcdHub(
+        services.AddSingleton(sp =>
+        {
+            var flexScreenDiscovery = new Nexus.Service.Peripherals.LianLiFlex.FlexScreenDiscovery(
+                sp.GetRequiredService<Nexus.Service.Peripherals.LianLiFlex.IFlexDiscovery>());
+            return new Nexus.Service.Peripherals.LianLiFlex.FlexLcdHub(
             new Nexus.Service.Peripherals.LianLiWireless.Slv3LcdHub(
-                new Nexus.Service.Peripherals.LianLiFlex.FlexScreenDiscovery(
-                    sp.GetRequiredService<Nexus.Service.Peripherals.LianLiFlex.IFlexDiscovery>()),
+                flexScreenDiscovery,
 #if WINDOWS
-                port => new Nexus.Service.Peripherals.LianLiFlex.FlexLcdTransport(port.PortName),
+                port => new Nexus.Service.Peripherals.LianLiFlex.FlexLcdTransport(port.PortName, port.Serial),
 #else
                 port => new Nexus.Service.Peripherals.LianLiWireless.Slv3LcdTransport(port.PortName),
 #endif
-                sp.GetService<Nexus.Service.Lighting.LcdLockState>())));
+                sp.GetService<Nexus.Service.Lighting.LcdLockState>()),
+                flexScreenDiscovery);
+        });
         services.AddHostedService<Nexus.Service.Peripherals.LianLiFlex.FlexConnectionWorker>();
         services.AddHostedService<Nexus.Service.Peripherals.LianLiFlex.FlexLcdConnectionWorker>();
         services.AddSingleton(sp => new Nexus.Service.Peripherals.LianLiFlex.FlexScreens(
@@ -1226,6 +1582,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Peripherals.LianLiTl.TlFanHub>();
         services.AddSingleton<Nexus.Service.Cooling.LianLiTlCoolingProvider>();
         services.AddHostedService<Nexus.Service.Peripherals.LianLiTl.TlFanConnectionWorker>();
+        services.AddSingleton<Nexus.Service.Lighting.TlArgbSyncSizer>();
         services.AddHostedService<Nexus.Service.Lighting.TlLightingFrameWriter>();
 
         // Lian Li Galahad II Trinity AIO: hub + cooling provider + lighting + connection worker.
@@ -1240,6 +1597,11 @@ public static class NexusServiceCollectionExtensions
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Lighting.Galahad2LightingFrameWriter>());
         services.AddHostedService<Nexus.Service.Peripherals.Galahad2.Galahad2ConnectionWorker>();
 
+        // ASUS ROG Ryujin III Extreme pump and fan: its own HID handle, apart from the LCD worker.
+        services.AddSingleton<Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub>();
+        services.AddSingleton<Nexus.Service.Cooling.RyujinCoolingProvider>();
+        services.AddHostedService<Nexus.Service.Peripherals.Ryujin.RyujinCoolingWorker>();
+
         // Asiahorse Umbra V2 ARGB/PWM controller: hub + cooling provider + lighting + connection worker.
         services.AddSingleton<Nexus.Service.Peripherals.AsiahorseUmbra.UmbraHub>();
         services.AddSingleton<Nexus.Service.Cooling.AsiahorseUmbraCoolingProvider>();
@@ -1252,14 +1614,19 @@ public static class NexusServiceCollectionExtensions
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Lighting.AsiahorseUmbraLightingFrameWriter>());
         services.AddHostedService<Nexus.Service.Peripherals.AsiahorseUmbra.UmbraConnectionWorker>();
 
-        // NZXT Kraken Elite V2: HID control + WinUSB bulk LCD, cooling + per-LED lighting.
+        // NZXT Kraken Elite V2: HID control + bulk LCD (WinUSB / usbfs), cooling + per-LED lighting.
 #if WINDOWS
         services.AddSingleton<Nexus.Service.Peripherals.Nzxt.IKrakenLcdTransportFactory,
                               Nexus.Service.Peripherals.Nzxt.WindowsKrakenLcdTransportFactory>();
         services.AddSingleton(sp => BindKrakenLock(sp, new Nexus.Service.Peripherals.Nzxt.KrakenHub(
             sp.GetRequiredService<Nexus.Service.Peripherals.Nzxt.IKrakenLcdTransportFactory>())));
+#elif LINUX
+        services.AddSingleton<Nexus.Service.Peripherals.Nzxt.IKrakenLcdTransportFactory,
+                              Nexus.Service.Peripherals.Nzxt.LinuxKrakenLcdTransportFactory>();
+        services.AddSingleton(sp => BindKrakenLock(sp, new Nexus.Service.Peripherals.Nzxt.KrakenHub(
+            sp.GetRequiredService<Nexus.Service.Peripherals.Nzxt.IKrakenLcdTransportFactory>())));
 #else
-        // No bulk pipe off Windows: HID control still works, LCD upload reports unavailable.
+        // No bulk pipe off Windows and Linux: HID control still works, LCD upload reports unavailable.
         services.AddSingleton(sp => BindKrakenLock(sp, new Nexus.Service.Peripherals.Nzxt.KrakenHub(null)));
 #endif
         services.AddSingleton<Nexus.Service.Cooling.KrakenCoolingProvider>();
@@ -1271,6 +1638,12 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Lighting.KrakenLightingFrameWriter>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Lighting.KrakenLightingFrameWriter>());
         services.AddHostedService<Nexus.Service.Peripherals.Nzxt.KrakenConnectionWorker>();
+
+        // NZXT RGB & Fan Controller: fans only. Its lighting stays with OpenRGB.
+        services.AddSingleton<Nexus.Service.Peripherals.Nzxt.NzxtFanControllerHub>();
+        services.AddSingleton<Nexus.Service.Devices.DeviceInventoryService>();
+        services.AddSingleton<Nexus.Service.Cooling.NzxtFanControllerCoolingProvider>();
+        services.AddHostedService<Nexus.Service.Peripherals.Nzxt.NzxtFanControllerConnectionWorker>();
 
         // JPEG-over-HID cooler LCDs. One hub, worker, panel discovery and device row per
         // model; the hub is created here and captured so all four share it. Plain HID, so
@@ -1343,10 +1716,10 @@ public static class NexusServiceCollectionExtensions
                 sp.GetRequiredService<Nexus.Service.Peripherals.JpegPanels.TlLcdScreens>(),
                 sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>()));
 
-        // Bulk-pipe cooler LCDs (ASUS Ryujin, Thermalright, Lian Li Universal Screen 8.8, ZMatrices,
+        // Bulk-pipe LCDs (ASUS Ryujin, Thermalright, Lian Li Universal Screen 8.8, ZMatrices incl. Arc,
         // Lian Li HydroShift II). Their pixels ride a USB bulk endpoint rather than HID: Windows
-        // reaches them where WinUSB is bound, macOS through IOUSBHost, and on Linux the factory
-        // is a null object so the workers never find a panel. Ryujin, Thermalright and the Screen
+        // reaches them where WinUSB is bound, macOS through IOUSBHost, and on Linux through usbfs
+        // for the Screen 8.8 only; the other panels get no pipe there. Ryujin, Thermalright and the Screen
         // 8.8 are transcribed and untested and the Lian Li units contend with L-Connect, so
         // those default OFF.
         // Only the Windows host can create a monitor; elsewhere the setting is not offered.
@@ -1360,6 +1733,8 @@ public static class NexusServiceCollectionExtensions
             new Nexus.Service.Peripherals.BulkPanels.WindowsBulkUsbPipeFactory()
 #elif MACOS
             new Nexus.Service.Peripherals.BulkPanels.MacBulkUsbPipeFactory()
+#elif LINUX
+            new Nexus.Service.Peripherals.BulkPanels.LinuxBulkUsbPipeFactory()
 #else
             new Nexus.Service.Peripherals.BulkPanels.NullBulkUsbPipeFactory()
 #endif
@@ -1367,9 +1742,12 @@ public static class NexusServiceCollectionExtensions
         foreach (var bulkPanelDriver in new Nexus.Service.Peripherals.BulkPanels.IBulkPanelDriver[]
         {
             new Nexus.Service.Peripherals.BulkPanels.ThermalrightPanelDriver(),
+            new Nexus.Service.Peripherals.BulkPanels.TrofeoVisionPanelDriver(),
             new Nexus.Service.Peripherals.BulkPanels.RyujinPanelDriver(),
             new Nexus.Service.Peripherals.BulkPanels.UniversalScreen88Driver(),
-            new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(),
+            new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.GlacierMatrix),
+            new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.MaxE87),
+            new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.Arc),
             new Nexus.Service.Peripherals.BulkPanels.HydroShift2LcdDriver(),
             new Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver(),
         })
@@ -1388,7 +1766,8 @@ public static class NexusServiceCollectionExtensions
                     sp.GetRequiredService<Nexus.Service.Peripherals.BulkPanels.IBulkUsbPipeFactory>(),
                     bulkPanelHub,
                     sp.GetRequiredService<Nexus.Service.Devices.DeviceControlGate>(),
-                    sp.GetRequiredService<Nexus.Service.Devices.Detection.HardwarePresence>());
+                    sp.GetRequiredService<Nexus.Service.Devices.Detection.HardwarePresence>(),
+                    holderLookup: Nexus.Service.Conflicts.AccessDeniedHolder.Find);
             });
             services.AddSingleton<Nexus.Service.Panel.Streams.IStreamedPanelDiscovery>(sp =>
             {
@@ -1407,7 +1786,13 @@ public static class NexusServiceCollectionExtensions
                     listedWhileWithheld: bulkPanelDriver is Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver);
             });
             services.AddSingleton<IDeviceHandler>(
-                _ => new Nexus.Service.Devices.Handlers.BulkPanelHandler(bulkPanelHub));
+                _ => new Nexus.Service.Devices.Handlers.BulkPanelHandler(
+                    bulkPanelHub,
+                    bulkPanelDriver is Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver
+                        ? new[] { new Nexus.Service.Devices.UsbId(
+                            Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveProtocol.BoardVendorId,
+                            Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveProtocol.BoardProductId) }
+                        : null));
             if (bulkPanelDriver is Nexus.Service.Peripherals.BulkPanels.HydroShift2LcdDriver hydroShift2)
             {
                 AddHydroShift2Aio(services, bulkPanelHub, hydroShift2);
@@ -1417,6 +1802,92 @@ public static class NexusServiceCollectionExtensions
                 AddHydroShift2Curve(services, bulkPanelHub, curve);
             }
         }
+
+        // ROG Crosshair X870E Glacial LCD: native modes over HID, plus a streamed-panel path that
+        // uploads frames as the panel's stored custom picture. The two share one link so only one
+        // of them talks to the panel at a time. The device row is the native handler's; the stream
+        // driver adds no handler of its own, so the Nexus Control switch is the same one.
+        var glacialLink = new Nexus.Service.Peripherals.BulkPanels.GlacialLcdLink();
+        services.AddSingleton(sp =>
+        {
+            bool nexusPanelOn = false;
+            sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>().Read(s => nexusPanelOn = s.Devices.GlacialLcdNexusPanel);
+            glacialLink.NexusPanelEnabled = nexusPanelOn;
+            return glacialLink;
+        });
+        var glacialStreamDriver = new Nexus.Service.Peripherals.BulkPanels.GlacialLcdPanelDriver(glacialLink);
+        var glacialStreamHub = new Nexus.Service.Peripherals.BulkPanels.BulkPanelHub(glacialStreamDriver);
+        services.AddSingleton(glacialStreamHub);
+        // Hidden setting, read at start: off, the stream driver never connects and an install that
+        // had the Nexus panel mode is moved to the native modes before the coordinator starts.
+        services.AddSingleton<Microsoft.Extensions.Hosting.IHostedService>(sp =>
+        {
+            var cfg = sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+            sp.GetRequiredService<Nexus.Service.Peripherals.BulkPanels.GlacialLcdLink>();
+            bool on = glacialLink.NexusPanelEnabled;
+            return new Nexus.Service.Peripherals.BulkPanels.GlacialLcdNexusPanelMigrationService(() =>
+            {
+                if (!on)
+                {
+                    Nexus.Service.Peripherals.BulkPanels.GlacialLcdNexusPanelMigration.Run(
+                        cfg,
+                        sp.GetRequiredService<Nexus.Service.Panel.Streams.StreamedPanelStore>(),
+                        sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRegistry>().Get,
+                        sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRemover>().Remove);
+                }
+            });
+        });
+        services.AddSingleton<Microsoft.Extensions.Hosting.IHostedService>(sp =>
+        {
+            var gateStore = sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+            bool nexusPanel = false;
+            gateStore.Read(s => nexusPanel = s.Devices.GlacialLcdNexusPanel);
+            if (!nexusPanel)
+            {
+                return new Nexus.Service.Peripherals.BulkPanels.GlacialLcdNexusPanelMigrationService(() => { });
+            }
+            glacialStreamDriver.BindMemory(new Nexus.Service.Peripherals.BulkPanels.ConfigStoreLcdUploadMemory(
+                sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>()));
+            // Hidden: percent of the captured vendor pacing, read at the start of each upload.
+            var paceStore = sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+            glacialStreamDriver.BindPaceScale(() =>
+            {
+                int stored = 0;
+                paceStore.Read(s => stored = s.Devices.GlacialLcdUploadPacePercent);
+                return Nexus.Service.Persistence.DevicesSettings.ResolveGlacialLcdUploadPace(stored);
+            });
+            return new Nexus.Service.Peripherals.BulkPanels.BulkPanelConnectionWorker(
+                sp.GetRequiredService<Nexus.Service.Peripherals.Hid.IHidEnumerator>(),
+                sp.GetRequiredService<Nexus.Service.Peripherals.BulkPanels.IBulkUsbPipeFactory>(),
+                glacialStreamHub,
+                sp.GetRequiredService<Nexus.Service.Devices.DeviceControlGate>(),
+                sp.GetRequiredService<Nexus.Service.Devices.Detection.HardwarePresence>(),
+                holderLookup: Nexus.Service.Conflicts.AccessDeniedHolder.Find);
+        });
+        services.AddSingleton<Nexus.Service.Panel.Streams.IStreamedPanelDiscovery>(sp =>
+            new Nexus.Service.Panel.Streams.BulkPanelDiscovery(
+                glacialStreamHub,
+                sp.GetService<Nexus.Service.Panel.Streams.IVirtualMonitorHost>(),
+                // The display is the stream's only when the user has picked the Nexus Panel mode; until then it keeps its own modes.
+                withheld: () =>
+                {
+                    bool chosen = false;
+                    sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>().Read(
+                        s => chosen = s.Devices.GlacialLcdNexusPanel
+                            && Nexus.Service.Persistence.GlacialLcdSettings.StreamChosen(s.Devices.GlacialLcd));
+                    return !chosen;
+                },
+                listedWhileWithheld: true));
+        services.AddSingleton<Nexus.Service.Peripherals.BulkPanels.GlacialLcdWorker>();
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Peripherals.BulkPanels.GlacialLcdWorker>());
+        services.AddSingleton<IDeviceHandler>(sp => new Nexus.Service.Devices.Handlers.GlacialLcdHandler(
+            sp.GetRequiredService<Nexus.Service.Peripherals.BulkPanels.GlacialLcdWorker>()));
+
+        // DeepCool Mystique AIO screen: bulk-pipe worker keeping it on live sensor data.
+        services.AddSingleton<Nexus.Service.Peripherals.DeepCool.MystiqueWorker>();
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Peripherals.DeepCool.MystiqueWorker>());
+        services.AddSingleton<IDeviceHandler>(sp => new Nexus.Service.Devices.Handlers.DeepCoolMystiqueHandler(
+            sp.GetRequiredService<Nexus.Service.Peripherals.DeepCool.MystiqueWorker>()));
 
         // Corsair iCUE LINK System Hub: HID connection worker + lighting + cooling.
         // Auto-detects the daisy chain; no composition (each device is one fixed zone).
@@ -1429,7 +1900,8 @@ public static class NexusServiceCollectionExtensions
             sp => sp.GetRequiredService<Nexus.Service.Lighting.CorsairLinkLightingDeviceProvider>());
         services.AddSingleton<Nexus.Service.Lighting.CorsairLinkLightingFrameWriter>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Lighting.CorsairLinkLightingFrameWriter>());
-        services.AddHostedService<Nexus.Service.Peripherals.CorsairLink.CorsairLinkConnectionWorker>();
+        services.AddSingleton<Nexus.Service.Peripherals.CorsairLink.CorsairLinkConnectionWorker>();
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Peripherals.CorsairLink.CorsairLinkConnectionWorker>());
         services.AddSingleton<Nexus.Service.Peripherals.CorsairLink.CorsairLinkLcd>();
         services.AddSingleton<Nexus.Service.Peripherals.CorsairLink.CorsairLinkLcdMediaLibrary>();
         services.AddHostedService<Nexus.Service.Peripherals.CorsairLink.CorsairLinkLcdWorker>();
@@ -1447,7 +1919,7 @@ public static class NexusServiceCollectionExtensions
                 sp.GetRequiredService<Nexus.Service.Peripherals.CorsairLink.CorsairLinkLcd>()));
 
         // Lian Li Strimer Plus: HID connection worker + lighting.
-        services.AddSingleton<Nexus.Service.Peripherals.Strimer.StrimerHub>();
+        services.AddSingleton<Nexus.Service.Peripherals.Strimer.StrimerUnits>();
         services.AddSingleton<Nexus.Service.Lighting.StrimerLightingDeviceProvider>();
         services.AddSingleton<Nexus.Service.Lighting.ILightingFrameContributor>(
             sp => sp.GetRequiredService<Nexus.Service.Lighting.StrimerLightingDeviceProvider>());
@@ -1474,7 +1946,15 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Lighting.Smart.Drivers.Govee.GoveeDriver>();
         services.AddSingleton<Nexus.Service.Lighting.Smart.ILightDriver>(
             sp => sp.GetRequiredService<Nexus.Service.Lighting.Smart.Drivers.Govee.GoveeDriver>());
-        services.AddSingleton<Nexus.Service.Lighting.Smart.SmartLightProvider>();
+        services.AddSingleton<Nexus.Service.Lighting.Smart.SmartLightProvider>(sp =>
+        {
+            var provider = new Nexus.Service.Lighting.Smart.SmartLightProvider(
+                sp.GetServices<Nexus.Service.Lighting.Smart.ILightDriver>(),
+                sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+                sp.GetRequiredService<Nexus.Service.Lighting.Smart.NetworkSendThrottle>());
+            provider.EffectRunning = () => sp.GetRequiredService<LightingEngine>().CurrentEffect is not null;
+            return provider;
+        });
         services.AddSingleton<Nexus.Service.Lighting.ILightingFrameContributor>(
             sp => sp.GetRequiredService<Nexus.Service.Lighting.Smart.SmartLightProvider>());
         services.AddSingleton<Nexus.Service.Lighting.Zones.IDeviceStructureSource>(
@@ -1509,6 +1989,8 @@ public static class NexusServiceCollectionExtensions
                 sp.GetRequiredService<Nexus.Service.Lighting.Galahad2LcdLightingProvider>(),
                 sp.GetRequiredService<Nexus.Service.Lighting.HydroShiftLcdLightingProvider>(),
                 sp.GetRequiredService<Nexus.Service.Lighting.AsiahorseUmbraLightingDeviceProvider>(),
+                sp.GetRequiredService<Nexus.Service.Lighting.GalleonSdLightingDeviceProvider>(),
+                sp.GetRequiredService<Nexus.Service.Lighting.Y70GtLightingDeviceProvider>(),
                 sp.GetRequiredService<Nexus.Service.Peripherals.LianLiTl.TlFanHub>(),
                 sp.GetRequiredService<Nexus.Service.Lighting.Smart.SmartLightProvider>(),
                 sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
@@ -1538,6 +2020,8 @@ public static class NexusServiceCollectionExtensions
                 sp.GetRequiredService<Nexus.Service.Lighting.Galahad2LcdLightingProvider>(),
                 sp.GetRequiredService<Nexus.Service.Lighting.HydroShiftLcdLightingProvider>(),
                 sp.GetRequiredService<Nexus.Service.Lighting.AsiahorseUmbraLightingDeviceProvider>(),
+                sp.GetRequiredService<Nexus.Service.Lighting.GalleonSdLightingDeviceProvider>(),
+                sp.GetRequiredService<Nexus.Service.Lighting.Y70GtLightingDeviceProvider>(),
                 sp.GetRequiredService<Nexus.Service.Peripherals.LianLiTl.TlFanHub>(),
                 sp.GetRequiredService<Nexus.Service.Lighting.Smart.SmartLightProvider>(),
                 sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
@@ -1545,6 +2029,7 @@ public static class NexusServiceCollectionExtensions
         }
 
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.CnvsHandler>();
+        services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.AstralHandler>();
         // The chipset SMBus as a device (present on Windows only): its Nexus
         // Control toggle is what lets a user hand the DIMMs to iCUE or another
         // vendor app. LhmComputer and OpenRgbProcessManager consult the gate.
@@ -1554,6 +2039,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.KeebHandler>();
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.IbpKeyboardHandler>();
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.IbpMouseHandler>();
+        services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.GalleonSdHandler>();
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.FanHubHandler>();
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.Aw5Handler>();
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.Np50Handler>();
@@ -1568,12 +2054,15 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.LianLiWirelessHandler>();
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.LianLiFlexHandler>();
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.Galahad2Handler>();
+        services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.RyujinExtremeHandler>();
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.KrakenHandler>();
+        services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.NzxtFanControllerHandler>();
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.CorsairLinkHandler>();
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.StrimerHandler>();
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.NollieHandler>();
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.AsiahorseUmbraHandler>();
         services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.TryxHandler>();
+        services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.LogitechSpeakerHandler>();
         // Registered as itself (not just IDeviceHandler) - StreamDeckRoutes.cs
         // injects the concrete type directly for GetWarning's detectedDevices.
         services.AddSingleton<Nexus.Service.Devices.Handlers.StreamDeckHandler>();
@@ -1718,6 +2207,9 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Peripherals.Hyte.Y70Display.Y70DisplayHeartbeatWorker>();
         services.AddHostedService(sp =>
             sp.GetRequiredService<Nexus.Service.Peripherals.Hyte.Y70Display.Y70DisplayHeartbeatWorker>());
+#if WINDOWS
+        services.AddHostedService<Nexus.Service.Peripherals.Hyte.Y70Display.Y70HelperConnectHook>();
+#endif
 
         // Tryx Panorama AIO: current firmware enumerates as a Windows usbprint
         // device (VID 0x391A, "RK PANO"); Linux/other platforms still see the
@@ -1742,7 +2234,8 @@ public static class NexusServiceCollectionExtensions
 #endif
                 sp.GetRequiredService<Nexus.Service.Sensors.ISensorProvider>(),
                 sp.GetRequiredService<Nexus.Service.Fps.IFpsProvider>(),
-                sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>())));
+                sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+                () => sp.GetService<IFanControlProvider>())));
         services.AddSingleton<Nexus.Service.Cooling.TryxCoolingProvider>();
         services.AddSingleton<Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHeartbeatWorker>();
         services.AddHostedService(sp =>
@@ -1753,8 +2246,14 @@ public static class NexusServiceCollectionExtensions
         // Registered as the concrete type too: UsbDeviceChangeNotifier drives
         // Invalidate/SetTtl on the cache when PnP notifications are available.
         services.AddSingleton<Nexus.Service.Devices.Detection.CachingUsbEnumerator>(sp =>
-            new Nexus.Service.Devices.Detection.CachingUsbEnumerator(
-                sp.GetRequiredService<Nexus.Service.Devices.Detection.WindowsUsbEnumerator>()));
+        {
+            var cache = new Nexus.Service.Devices.Detection.CachingUsbEnumerator(
+                sp.GetRequiredService<Nexus.Service.Devices.Detection.WindowsUsbEnumerator>());
+            // The Dynamic Lighting LampArray count re-walks HID only when this bus signature changes.
+            Nexus.Service.Conflicts.WindowsDynamicLighting.BusSignature =
+                () => Nexus.Service.Conflicts.WindowsDynamicLighting.UsbBusSignature(cache.Enumerate());
+            return cache;
+        });
         services.AddSingleton<Nexus.Service.Devices.Detection.IUsbEnumerator>(sp =>
             sp.GetRequiredService<Nexus.Service.Devices.Detection.CachingUsbEnumerator>());
         services.AddHostedService(sp =>
@@ -1811,7 +2310,7 @@ public static class NexusServiceCollectionExtensions
                 {
                     recordId = null;
                 }
-                portrait = record?.Portrait == true;
+                portrait = record is not null && Nexus.Service.Panel.PanelRotation.IsPortrait(record.Rotation ?? 0);
             }
             catch (Exception ex)
             {
@@ -1838,12 +2337,25 @@ public static class NexusServiceCollectionExtensions
                 && Array.Exists(wireless.State.Fans, f => f.BoundToUs
                     && Nexus.Service.Peripherals.LianLiWireless.Slv3Protocol.IsHydroShiftDevType((byte)f.DevType)
                     && (mac is null || string.Equals(f.Mac, mac, StringComparison.OrdinalIgnoreCase))),
-                mac => !store.Load().Devices.LianLiWireless.AioScreens.TryGetValue(mac, out var screen) || screen.NexusWidgets);
+                mac => !store.Load().Devices.LianLiWireless.AioScreens.TryGetValue(mac, out var screen) || screen.NexusWidgets,
+                ownershipMark: () => wireless.PollMark,
+                ownershipSettledSince: wireless.OwnershipSettledSince);
             // Each switch to RF control redraws the AIO's own screen over the glass, so Nexus
             // widgets wipe it again. A change of owner stops or starts the stream now; the AIO's
             // own screen gets a fresh switch, acknowledged a drive tick or more after the stream
             // closes, since the frames and the connect handshake wipe what an earlier one drew.
             wireless.AioSwitched += _ => aio.ClearScreenOverlay();
+            // The USB link survives a lock sleep, so the firmware redraws its own layer over the stream until a push wipes it.
+            if (sp.GetService<Nexus.Service.Lighting.LcdLockState>() is { } lockState)
+            {
+                lockState.Changed += locked =>
+                {
+                    if (!locked)
+                    {
+                        aio.ClearScreenOverlay(Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio.WakeOverlaySettleMs);
+                    }
+                };
+            }
             aio.ScreenOwnerChanged += (mac, ownScreen) =>
             {
                 sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>()?.Wake();
@@ -1887,6 +2399,23 @@ public static class NexusServiceCollectionExtensions
             return player;
         });
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Peripherals.BulkPanels.HydroShift2CurvePlayer>());
+        services.AddSingleton(sp => new Nexus.Service.Peripherals.BulkPanels.DesktopModeExit(
+            sp.GetRequiredService<Nexus.Service.Peripherals.Hid.IHidEnumerator>(),
+            sp.GetRequiredService<Nexus.Service.Devices.Detection.HardwarePresence>(),
+            () =>
+            {
+                var detector = sp.GetRequiredService<Nexus.Service.Conflicts.IConflictDetector>();
+                var running = detector.IsAppRunning("lian-li-l-connect");
+                return detector.DetectionReady ? running : null;
+            },
+            handler =>
+            {
+                var gate = sp.GetRequiredService<Nexus.Service.Devices.DeviceControlGate>();
+                return gate.IsChosenOn(handler) || gate.HeldForMonitor(handler);
+            },
+            Nexus.Service.Peripherals.BulkPanels.DesktopModeExit.DescribeParents,
+            exited: _ => driver.RequestReboot()));
+        services.AddHostedService<Nexus.Service.Peripherals.BulkPanels.DesktopModeExitWorker>();
         services.AddSingleton<Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveBoard>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveBoard>());
         services.AddSingleton<Nexus.Service.Cooling.HydroShift2CurveCoolingProvider>();
@@ -1903,6 +2432,35 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Platform.Weather.IWeatherProvider, Nexus.Service.Platform.Weather.OpenMeteoWeatherProvider>();
         services.AddSingleton<Nexus.Service.Lighting.Sun.SunLocationResolver>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Lighting.Sun.SunLocationResolver>());
+        return services;
+    }
+
+    public static IServiceCollection AddNexusCalendar(this IServiceCollection services)
+    {
+        services.AddSingleton<Nexus.Service.Calendar.ICalendarFetcher, Nexus.Service.Calendar.HttpCalendarFetcher>();
+        services.AddSingleton(sp =>
+        {
+            var calendar = new Nexus.Service.Calendar.CalendarService(
+                Nexus.Service.Persistence.NexusDataPaths.NexusRoot(),
+                sp.GetRequiredService<Nexus.Service.Calendar.ICalendarFetcher>());
+            var hub = sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>();
+            calendar.Changed += () => Nexus.Service.Sockets.PanelTopics.BroadcastCalendar(hub);
+            return calendar;
+        });
+        services.AddHostedService<Nexus.Service.Calendar.CalendarSyncWorker>();
+        return services;
+    }
+
+    /// <param name="root">Data root override for tests; defaults to the machine's Nexus root.</param>
+    public static IServiceCollection AddNexusReminders(this IServiceCollection services, string? root = null)
+    {
+        services.AddSingleton(sp =>
+        {
+            var reminders = new Nexus.Service.Reminders.ReminderService(root ?? Nexus.Service.Persistence.NexusDataPaths.NexusRoot());
+            var hub = sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>();
+            reminders.Changed += () => Nexus.Service.Sockets.PanelTopics.BroadcastReminders(hub);
+            return reminders;
+        });
         return services;
     }
 
@@ -1923,6 +2481,13 @@ public static class NexusServiceCollectionExtensions
 #else
         services.AddSingleton<Nexus.Service.Peripherals.Hid.IHidEnumerator, Nexus.Service.Peripherals.Hid.StubHidEnumerator>();
 #endif
+        // Same instance as IHidEnumerator; every platform implementation carries the whole-bus interface.
+        services.AddSingleton<Nexus.Service.Peripherals.Hid.IHidWholeBusEnumerator>(sp =>
+        {
+            var hid = sp.GetRequiredService<Nexus.Service.Peripherals.Hid.IHidEnumerator>();
+            return hid as Nexus.Service.Peripherals.Hid.IHidWholeBusEnumerator
+                ?? throw new System.InvalidOperationException($"{hid.GetType().Name} must implement IHidWholeBusEnumerator");
+        });
         // Real HID-backed keeb provider. StubKeebProvider stays registered only
         // as the IInputterProvider fallback on platforms without a native inputter.
         services.AddSingleton<StubKeebProvider>();
@@ -1944,6 +2509,42 @@ public static class NexusServiceCollectionExtensions
 #endif
 
         services.AddSingleton<Nexus.Service.Transfer.TransferInbox>();
+
+        // Clipboard history lives where the user's clipboard is visible: the user-session helper on a
+        // Windows service, this process everywhere else (interactive Windows, macOS agent, Linux daemon
+        // reaching the session user's clipboard tools).
+#if WINDOWS
+        services.AddSingleton<Nexus.Service.Platform.Clipboard.History.IClipboardHistory>(sp =>
+        {
+            if (!System.Environment.UserInteractive)
+            {
+                return new Nexus.Service.Platform.Clipboard.History.HelperRoutedClipboardHistory(
+                    sp.GetRequiredService<Nexus.Service.Helper.HelperRegistry>(),
+                    sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
+            }
+            var local = Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory.WithPersistedPause(new Nexus.Service.Platform.Clipboard.History.WindowsClipboardSurface(), sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
+            local.Start();
+            return local;
+        });
+#elif MACOS
+        services.AddSingleton<Nexus.Service.Platform.Clipboard.History.IClipboardHistory>(sp =>
+        {
+            var local = Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory.WithPersistedPause(new Nexus.Service.Platform.Clipboard.History.MacClipboardSurface(), sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
+            local.Start();
+            return local;
+        });
+#elif LINUX
+        services.AddSingleton<Nexus.Service.Platform.Clipboard.History.IClipboardHistory>(sp =>
+        {
+            var local = Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory.WithPersistedPause(new Nexus.Service.Platform.Clipboard.History.LinuxClipboardSurface(), sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
+            local.Start();
+            return local;
+        });
+#else
+        services.AddSingleton<Nexus.Service.Platform.Clipboard.History.IClipboardHistory>(
+            _ => new Nexus.Service.Platform.Clipboard.History.LocalClipboardHistory(new Nexus.Service.Platform.Clipboard.History.NullClipboardSurface()));
+#endif
+        services.AddHostedService<Nexus.Service.Platform.Clipboard.History.ClipboardHistoryPublisher>();
 
         // Real Y70 control (serial brightness/power + DDC/CI fallback). Degrades
         // to persist-only when no panel is attached (hub disconnected + no DDC
@@ -1989,6 +2590,10 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Platform.Displays.IEdgeSwipePolicy,
             Nexus.Service.Platform.Displays.WindowsEdgeSwipePolicy>();
         services.AddHostedService<Nexus.Service.Platform.Displays.TouchMappingGuardService>();
+        // Live touch-missing state for the device list; read-only, no repair.
+        services.AddSingleton<Nexus.Service.Platform.Displays.TouchPresenceTracker>();
+        services.AddHostedService<Nexus.Service.Platform.Displays.TouchPresenceService>();
+        services.AddSingleton<Nexus.Service.Platform.Displays.TouchDigitizerRecovery>();
         // Screen-mirror frames also flow through the helper - DXGI desktop
         // duplication is Session 0-blind, so the helper captures + downsamples
         // and pushes canvas-resolution RGB24 over the pipe.
@@ -2050,8 +2655,28 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Platform.Displays.ITouchDigitizerDevnodeRestarter,
             Nexus.Service.Platform.Displays.NullTouchDigitizerDevnodeRestarter>();
 #endif
-        services.AddSingleton<Nexus.Service.Platform.Displays.TouchMappingGuard>();
+        services.AddSingleton(sp => new Nexus.Service.Platform.Displays.TouchMappingGuard(
+            sp.GetRequiredService<Nexus.Service.Platform.Displays.ITouchMapSnapshotSource>(),
+            sp.GetRequiredService<Nexus.Service.Platform.Displays.IDigimonRegistryWriter>(),
+            sp.GetRequiredService<Nexus.Service.Platform.Displays.ITouchDigitizerDevnodeRestarter>(),
+            sp.GetService<Nexus.Service.Platform.Displays.IEdgeSwipePolicy>(),
+            recovery: sp.GetService<Nexus.Service.Platform.Displays.TouchDigitizerRecovery>()));
         services.AddSingleton<Nexus.Service.Platform.Displays.DisplayBrightnessController>();
+        services.AddSingleton<Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowState>();
+        services.AddSingleton<Nexus.Service.Lighting.ScheduleFollow.IScheduleSurface>(sp => new Nexus.Service.Lighting.ScheduleFollow.DdcScheduleSurface(
+            sp.GetRequiredService<Nexus.Service.Platform.Displays.DisplayBrightnessController>(),
+            store: sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+            registry: sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRegistry>(),
+            state: sp.GetRequiredService<Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowState>()));
+        services.AddSingleton<Nexus.Service.Lighting.ScheduleFollow.IScheduleSurface>(sp => new Nexus.Service.Lighting.ScheduleFollow.XeneonScheduleSurface(
+            sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRegistry>(),
+            sp.GetRequiredService<Nexus.Service.Peripherals.Corsair.XeneonEdge.XeneonEdgeOrientationWorker>(),
+            sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>()));
+        services.AddSingleton<Nexus.Service.Lighting.ScheduleFollow.IScheduleSurface>(sp => new Nexus.Service.Lighting.ScheduleFollow.KrakenScheduleSurface(
+            sp.GetRequiredService<Nexus.Service.Peripherals.Nzxt.KrakenHub>()));
+        services.AddSingleton<Nexus.Service.Lighting.ScheduleFollow.IScheduleSurface>(sp => new Nexus.Service.Lighting.ScheduleFollow.PanelLcdScheduleSurface(
+            sp.GetRequiredService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>()));
+        services.AddHostedService<Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowWorker>();
         services.AddSingleton<Nexus.Service.Platform.Displays.DisplayTopologyService>();
         services.AddSingleton<Nexus.Service.Platform.Displays.TouchRoutingStatus>();
         return services;
@@ -2092,6 +2717,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<IShortcutsProvider, HelperShortcutsProxy>();
         services.AddSingleton<IProcessIconProvider, HelperProcessIconProxy>();
         services.AddSingleton<IProcessActionsProvider, HelperProcessActionsProxy>();
+        services.AddSingleton<Nexus.Service.Conflicts.IAppSessionEnder, HelperAppSessionEnder>();
         services.AddSingleton<IMediaProvider, WindowsMediaProvider>();
         services.AddSingleton<IVolumeProvider, WindowsVolumeProvider>();
         services.AddSingleton<Nexus.Service.Platform.Radios.IRadioProvider, Nexus.Service.Platform.Radios.WindowsRadioProvider>();
@@ -2156,6 +2782,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<IBeatsProvider, StubBeatsProvider>();
 #endif
         services.AddSingleton<IAlbumArtHdResolver, AlbumArtHdResolver>();
+        services.AddSingleton<ILyricsResolver, LyricsResolver>();
         services.AddSingleton<ProcessIconCache>();
         services.AddSingleton<ProcessHashCache>();
         services.AddSingleton<IProcessDetailProvider, ProcessDetailProvider>();
@@ -2209,7 +2836,10 @@ public static class NexusServiceCollectionExtensions
 #else
         services.AddSingleton<IPawnIoProvider, StubPawnIoProvider>();
 #endif
+        services.AddSingleton<IPawnIoSystem, WindowsPawnIoSystem>();
+        services.AddSingleton<PawnIoGate>();
 
+        services.AddSingleton<Nexus.Service.Platform.IShellLauncher>(Nexus.Service.Platform.ShellLauncher.Default);
         // Extracted body of SystemRoutes.cs so the Stream Deck executor can
         // drive the same OS-level actions headless (no loopback HTTP call).
         services.AddSingleton<Nexus.Service.Actions.SystemActions>();
@@ -2262,8 +2892,45 @@ public static class NexusServiceCollectionExtensions
         }
         services.AddSingleton<Nexus.Service.Benchmarks.BenchmarkRunner>();
         services.AddSingleton<ProfileManager>();
+#if WINDOWS
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource, Nexus.Service.Profiles.Sessions.WindowsActiveSessionUserSource>();
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.IAccountDirectory, Nexus.Service.Profiles.Sessions.WindowsAccountDirectory>();
+#else
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource, Nexus.Service.Profiles.Sessions.NullActiveSessionUserSource>();
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.IAccountDirectory, Nexus.Service.Profiles.Sessions.NullAccountDirectory>();
+#endif
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.ProfileSwitchGuard>();
+        services.AddSingleton(_ => new Nexus.Service.Profiles.Sessions.SessionUserDirectory(sessionId =>
+        {
+#if WINDOWS
+            if (OperatingSystem.IsWindows() && Nexus.Service.Lifecycle.ConsoleSessionAccount.TryResolveUser((uint)sessionId) is { } u)
+            {
+                return new Nexus.Service.Profiles.Sessions.SessionUser(u.Sid, u.DisplayName, u.IsAdmin);
+            }
+#endif
+            return null;
+        }));
+        services.AddSingleton(sp =>
+        {
+            var hub = sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>();
+            return new Nexus.Service.Profiles.Sessions.ProfileSessionFollower(
+                sp.GetRequiredService<IConfigStore>(),
+                sp.GetRequiredService<ProfileManager>(),
+                sp.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>(),
+                () =>
+                {
+                    Nexus.Service.Sockets.PanelTopics.BroadcastPrefs(hub);
+                    Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
+                    Nexus.Service.Sockets.PanelTopics.BroadcastCooling(hub);
+                },
+                () => Nexus.Service.Sockets.PanelTopics.BroadcastPrefs(hub),
+                TimeSpan.FromMilliseconds(750));
+        });
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileSessionFollower>());
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.ProfileAssignmentService>();
         services.AddSingleton<Nexus.Service.Media.MediaLibrary>();
         services.AddSingleton<Nexus.Service.Panel.PanelBgLibrary>();
+        services.AddSingleton<Nexus.Service.Panel.PanelDeviceRemover>();
         services.AddSingleton<Nexus.Service.Deck.DeckImageStore>();
         services.AddSingleton<Nexus.Service.Deck.ISiteIconResolver, Nexus.Service.Deck.SiteIconResolver>();
         services.AddSingleton<Nexus.Service.Rendering.DeckKeyRenderer>();
@@ -2282,20 +2949,42 @@ public static class NexusServiceCollectionExtensions
     public static IServiceCollection AddNexusWidgets(this IServiceCollection services)
     {
         services.AddSingleton<Nexus.Service.Widgets.AppRegistry>();
-        services.AddSingleton<Nexus.Service.Widgets.WidgetSettingsService>();
+        services.AddSingleton(sp => Nexus.Service.Widgets.WidgetSettingsServiceWiring.Create(
+            sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+            sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
+            sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>()));
         services.AddSingleton<Nexus.Service.Widgets.AppProxyService>();
         // Every widget fetch runs through this one: a followed redirect would
         // escape the proxy's host allowlist and carry the build credential off
         // our own API host, so the widget receives the 3xx instead.
         services.AddHttpClient(Nexus.Service.Widgets.AppProxyService.ClientName)
-            .ConfigurePrimaryHttpMessageHandler(static () => new System.Net.Http.HttpClientHandler
-            {
-                AllowAutoRedirect = false,
-            });
-        services.AddSingleton<Nexus.Service.Widgets.AppInstaller>();
+            .ConfigurePrimaryHttpMessageHandler(static () => Nexus.Service.Widgets.AppProxyService.CreateHandler());
+#if OFFICIAL_BUILD || DEV_TOOLS
+        services.AddSingleton<Nexus.Service.Store.StoreProvenanceStore>();
+        services.AddSingleton<Nexus.Service.Widgets.AppInstaller>(sp => new Nexus.Service.Widgets.AppInstaller(
+            sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
+            sp.GetRequiredService<OemInfo>(),
+            sp.GetRequiredService<Nexus.Service.Telemetry.ITelemetry>(),
+            provenance: sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>()));
         services.AddSingleton<Nexus.Service.Store.StoreInstaller>(sp => new Nexus.Service.Store.StoreInstaller(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient("StoreInstall"),
-            sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>()));
+            sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
+            sp.GetRequiredService<Nexus.Service.Telemetry.ITelemetry>(),
+            sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>()));
+#else
+        services.AddSingleton<Nexus.Service.Widgets.AppInstaller>(sp => new Nexus.Service.Widgets.AppInstaller(
+            sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
+            sp.GetRequiredService<OemInfo>(),
+            sp.GetRequiredService<Nexus.Service.Telemetry.ITelemetry>(),
+            provenance: null));
+        services.AddSingleton<Nexus.Service.Store.StoreInstaller>(sp => new Nexus.Service.Store.StoreInstaller(
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient("StoreInstall"),
+            sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
+            sp.GetRequiredService<Nexus.Service.Telemetry.ITelemetry>(),
+            provenance: null));
+#endif
+        services.AddSingleton<Nexus.Service.Telemetry.AppUsageTracker>(sp => new Nexus.Service.Telemetry.AppUsageTracker(
+            sp.GetRequiredService<Nexus.Service.Telemetry.ITelemetry>()));
         services.AddSingleton<Nexus.Service.Store.StoreCatalogProxy>(sp => new Nexus.Service.Store.StoreCatalogProxy(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient("StoreCatalog")));
         services.AddSingleton<Nexus.Service.Store.StoreEntitlements>();
@@ -2321,6 +3010,32 @@ public static class NexusServiceCollectionExtensions
             Nexus.Service.Widgets.AppActions.OpenUrlActions.RegisterAll(registry);
             return registry;
         });
+#if WINDOWS
+        // Logitech speaker acoustics (G560): G HUB's EQ, DTS surround and channel volumes
+        // through Logitech's speaker effect, the subwoofer level over HID++.
+        services.AddSingleton<Nexus.Service.Peripherals.LogitechAudio.WindowsLogitechSpeakerApo>();
+        services.AddSingleton(sp =>
+            new Nexus.Service.Peripherals.LogitechAudio.HidppSpeakerBass(sp.GetRequiredService<Nexus.Service.Peripherals.Hid.IHidEnumerator>()));
+#endif
+#if DEV_TOOLS
+        services.AddSingleton(sp => new Nexus.Service.Dev.LogitechSpeakerSim(
+#if WINDOWS
+            sp.GetRequiredService<Nexus.Service.Peripherals.LogitechAudio.WindowsLogitechSpeakerApo>(),
+            sp.GetRequiredService<Nexus.Service.Peripherals.LogitechAudio.HidppSpeakerBass>()));
+#else
+            null,
+            null));
+#endif
+        services.AddSingleton<Nexus.Service.Peripherals.LogitechAudio.ILogitechSpeakerApo>(sp => sp.GetRequiredService<Nexus.Service.Dev.LogitechSpeakerSim>());
+        services.AddSingleton<Nexus.Service.Peripherals.LogitechAudio.ILogitechSpeakerBass>(sp => sp.GetRequiredService<Nexus.Service.Dev.LogitechSpeakerSim>());
+#elif WINDOWS
+        services.AddSingleton<Nexus.Service.Peripherals.LogitechAudio.ILogitechSpeakerApo>(sp => sp.GetRequiredService<Nexus.Service.Peripherals.LogitechAudio.WindowsLogitechSpeakerApo>());
+        services.AddSingleton<Nexus.Service.Peripherals.LogitechAudio.ILogitechSpeakerBass>(sp => sp.GetRequiredService<Nexus.Service.Peripherals.LogitechAudio.HidppSpeakerBass>());
+#endif
+#if WINDOWS || DEV_TOOLS
+        services.AddSingleton<Nexus.Service.Peripherals.LogitechAudio.LogitechSpeakerService>();
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Peripherals.LogitechAudio.LogitechSpeakerService>());
+#endif
         services.AddSingleton<Nexus.Service.Widgets.AppDispatchRateLimiter>();
         services.AddSingleton(sp => Nexus.Service.Widgets.AppDataStoreWiring.Create(
             sp.GetRequiredService<ProfileManager>(),
@@ -2382,7 +3097,7 @@ public static class NexusServiceCollectionExtensions
 
         services.AddSingleton<Nexus.Service.Panel.UsbPhoneWatcher>(
             sp => new Nexus.Service.Panel.UsbPhoneWatcher(
-                servicePort,
+                sp.GetRequiredService<Nexus.Service.Panel.PhoneTunnelPorts>(),
                 sp.GetRequiredService<Nexus.Service.Devices.Detection.HardwarePresence>()));
         services.AddHostedService(sp =>
             sp.GetRequiredService<Nexus.Service.Panel.UsbPhoneWatcher>());
@@ -2411,12 +3126,53 @@ public static class NexusServiceCollectionExtensions
 #if LINUX
         Nexus.Service.Platform.Linux.LinuxPanelKioskHost.Configure(servicePort);
         services.AddSingleton<Nexus.Service.Platform.Linux.LinuxPanelKioskHost>();
+        services.AddHostedService(sp => new Nexus.Service.Platform.Linux.LinuxY70DisplayWatcher(
+            sp.GetRequiredService<Nexus.Service.Platform.Linux.LinuxPanelKioskHost>()));
+        Nexus.Service.Platform.Linux.LinuxStreamRenderHost.Configure(servicePort);
+        services.AddHostedService(sp => new Nexus.Service.Platform.Linux.LinuxStreamRenderHost(
+            sp.GetRequiredService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>(),
+            sp.GetRequiredService<Nexus.Service.Auth.TokenService>()));
 #endif
+        services.AddSingleton(sp =>
+        {
+            Action? wakeOverlay = null;
+#if WINDOWS
+            // Same wake OverlayHostBootstrap sends: the overlay refetches /overlay/state, which carries the identify.
+            var helperRegistry = sp.GetService<Nexus.Service.Helper.HelperRegistry>();
+            if (helperRegistry is not null)
+            {
+                wakeOverlay = () =>
+                {
+                    try { Nexus.Service.Helper.Domains.LifecycleCommands.NotifyOverlayPrefsChangedAsync(helperRegistry).ObserveFaults(); }
+                    catch { }
+                };
+            }
+#endif
+            return new Nexus.Service.Panel.DisplayIdentifyService(
+                sp.GetRequiredService<Nexus.Service.Panel.IOverlayHost>(), wakeOverlay, null,
+                () => sp.GetService<Nexus.Service.Platform.Displays.DisplayTopologyService>()?.GetTopology().Displays.Select(d => d.Id));
+        });
         services.AddHostedService(sp => new Nexus.Service.Panel.OverlaySupervisor(
             sp.GetRequiredService<Nexus.Service.Panel.IOverlayHost>(),
             sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
             () => sp.GetRequiredService<Nexus.Service.Peripherals.Hyte.Y70Display.Y70DisplayHeartbeatWorker>().Detected,
-            () => sp.GetRequiredService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>().GetAssignments().Assignments.Count > 0));
+            () =>
+            {
+                var streams = sp.GetRequiredService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>();
+                return streams.GetAssignments().Assignments.Count > 0 || streams.MonitorProjectedPanelId() is not null;
+            },
+            () => sp.GetRequiredService<Nexus.Service.Panel.DisplayIdentifyService>().IsActive,
+            settings => sp.GetRequiredService<Nexus.Service.Panel.DesktopWidgetsMigration>().HostCanAdvance(settings),
+            sp.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>(),
+            sp.GetRequiredService<Nexus.Service.PerfOverlay.PerfOverlayEditing>()));
+        services.AddSingleton<Nexus.Service.PerfOverlay.PerfOverlayEditing>();
+        services.AddSingleton(sp => new Nexus.Service.PerfOverlay.PerfOverlayFeed(
+            sp.GetRequiredService<Nexus.Service.Sensors.ISensorProvider>(),
+            sp.GetRequiredService<Nexus.Service.Fps.IFpsProvider>(),
+            sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+            sp.GetService<Nexus.Service.Activity.IFocusDetailsProvider>(),
+            sp.GetService<Nexus.Service.Games.GameCatalog>(),
+            sp.GetRequiredService<Nexus.Service.PerfOverlay.PerfOverlayEditing>()));
         services.AddSingleton<Nexus.Service.Panel.PanelPhonePairingService>();
 
         // Registered on every OS so GET /sentry can answer supported:false where
@@ -2431,6 +3187,13 @@ public static class NexusServiceCollectionExtensions
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Sentry.SentryCoordinator>());
         services.AddSingleton<Nexus.Service.Panel.PanelDeviceRegistry>();
         services.AddSingleton<Nexus.Service.Panel.PanelAutoPromotion>();
+        services.AddSingleton<Nexus.Service.Panel.OverlayMonitorMap>();
+        services.AddSingleton(sp => new Nexus.Service.Panel.DesktopWidgetsMigration(
+            sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+            sp.GetRequiredService<Nexus.Service.Panel.OverlayMonitorMap>(),
+            sp.GetRequiredService<Nexus.Service.Platform.Displays.DisplayTopologyService>(),
+            sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>(),
+            sp.GetService<Nexus.Service.Persistence.ProfileManager>()));
 
         // Corsair Xeneon Edge auto-orientation + native settings: reads the
         // panel's hardware orientation sensor over vendor HID and applies the
@@ -2453,6 +3216,12 @@ public static class NexusServiceCollectionExtensions
         // Windows-only (the render engine needs WGC/MF in the session-1
         // overlay). The coordinator idles when no discovery is registered.
         services.AddSingleton<Nexus.Service.Panel.Streams.StreamedPanelStore>();
+        services.AddSingleton(sp => new Nexus.Service.Panel.Streams.FanLcdPanelRotation(
+            sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+            sp.GetRequiredService<Nexus.Service.Panel.Streams.StreamedPanelStore>(),
+            sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>()));
+        services.AddSingleton<Nexus.Service.Panel.Streams.IFirmwareRotationSource>(
+            sp => sp.GetRequiredService<Nexus.Service.Panel.Streams.FanLcdPanelRotation>());
 #if DEV_TOOLS
         if (OperatingSystem.IsWindows())
         {
@@ -2461,12 +3230,22 @@ public static class NexusServiceCollectionExtensions
                     sp.GetRequiredService<Nexus.Service.Panel.Streams.StreamedPanelStore>()));
         }
 #endif
-#if WINDOWS
-        // The Kraken LCD rides the WinUSB bulk pipe, so it is Windows-only, but unlike the
-        // D213 bench board it is a shipping device and is not dev-tools gated.
+#if WINDOWS || LINUX
+        // The Kraken LCD rides a bulk pipe (WinUSB on Windows, usbfs on Linux), so macOS has
+        // no panel, but unlike the D213 bench board it is a shipping device and is not dev-tools gated.
         services.AddSingleton<Nexus.Service.Panel.Streams.IStreamedPanelDiscovery>(sp =>
             new Nexus.Service.Panel.Streams.KrakenPanelDiscovery(
                 sp.GetRequiredService<Nexus.Service.Peripherals.Nzxt.KrakenHub>()));
+#endif
+#if WINDOWS || LINUX
+        // The Apex Pro TKL OLED is plain HID, but macOS has no streamed-panel renderer, so it is a Windows and Linux panel. Its
+        // lock hand-back reads the same LcdLockState the cooler LCDs do.
+        services.AddSingleton<Nexus.Service.Panel.Streams.IStreamedPanelDiscovery>(sp =>
+            new Nexus.Service.Panel.Streams.ApexOledPanelDiscovery(
+                sp.GetRequiredService<Nexus.Service.Peripherals.Hid.IHidEnumerator>(),
+                sp.GetService<Nexus.Service.Devices.Detection.HardwarePresence>(),
+                sp.GetService<Nexus.Service.Lighting.LcdLockState>()));
+        services.AddSingleton<IDeviceHandler, Nexus.Service.Devices.Handlers.ApexOledHandler>();
 #endif
         services.AddSingleton<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>(sp =>
         {
@@ -2485,14 +3264,19 @@ public static class NexusServiceCollectionExtensions
             }
 #endif
             var sockets = sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>();
-            return new Nexus.Service.Panel.Streams.StreamedPanelCoordinator(
+            var configStore = sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+            var coordinator = new Nexus.Service.Panel.Streams.StreamedPanelCoordinator(
                 sp.GetServices<Nexus.Service.Panel.Streams.IStreamedPanelDiscovery>(),
                 sp.GetRequiredService<Nexus.Service.Panel.Streams.StreamedPanelStore>(),
                 sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRegistry>(),
                 sp.GetRequiredService<Nexus.Service.Devices.DeviceControlGate>(),
                 notifyOverlay,
                 notifyPanelChanged: id => Nexus.Service.Sockets.PanelTopics.BroadcastPanelDevice(sockets, id),
-                lockState: sp.GetService<Nexus.Service.Lighting.LcdLockState>());
+                lockState: sp.GetService<Nexus.Service.Lighting.LcdLockState>(),
+                removePanel: sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRemover>().Remove,
+                isCustomized: sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRemover>().IsCustomized);
+            coordinator.ScheduleFollow = sp.GetService<Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowState>();
+            return coordinator;
         });
         services.AddHostedService(sp =>
             sp.GetRequiredService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>());
@@ -2527,7 +3311,9 @@ public static class NexusServiceCollectionExtensions
 #if LINUX
         services.AddSingleton<Nexus.Service.Platform.Linux.DBus.DBusConnection>();
         services.AddHostedService<Nexus.Service.Platform.Linux.LinuxTrayService>();
-        services.AddHostedService<Nexus.Service.Platform.Linux.LinuxResumeListener>();
+        // Singleton so the key-press gate can subscribe to Suspending.
+        services.AddSingleton<Nexus.Service.Platform.Linux.LinuxResumeListener>();
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Platform.Linux.LinuxResumeListener>());
         services.AddHostedService<Nexus.Service.Platform.Linux.LinuxIdleDimWatch>();
 #endif
         return services;
@@ -2568,7 +3354,18 @@ public static class NexusServiceCollectionExtensions
         }
         services.AddSingleton<Nexus.Service.Cloud.CloudAccountService>();
         services.AddSingleton<Nexus.Service.Persistence.MachineCaseStore>();
-        services.AddSingleton<Nexus.Service.Cloud.SystemCaseService>();
+        services.AddSingleton<Nexus.Service.Persistence.SystemPreviewStore>();
+        services.AddSingleton<Nexus.Service.Cloud.SystemCaseService>(sp =>
+        {
+            var cases = new Nexus.Service.Cloud.SystemCaseService(
+                sp.GetRequiredService<Nexus.Service.Persistence.MachineCaseStore>(),
+                sp.GetRequiredService<Nexus.Service.Cloud.CloudAccountService>(),
+                sp.GetRequiredService<Nexus.Service.Cloud.ICloudApiClient>());
+            var hub = sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>();
+            cases.Changed += id => Nexus.Service.Sockets.PanelTopics.BroadcastSystemCase(hub, id);
+            return cases;
+        });
+        services.AddSingleton<Nexus.Service.Peripherals.Y70.Y70CaseAssigner>();
         services.AddSingleton<Nexus.Service.Cloud.CloudProfileSyncService>();
         services.AddSingleton<Nexus.Service.Cloud.CloudProfileLibraryService>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Cloud.CloudProfileSyncService>());
@@ -2599,7 +3396,7 @@ public static class NexusServiceCollectionExtensions
     /// AI Integration: the read-only telemetry/history and cooling/lighting/profile
     /// write MCP tools, the consent-gated registry that dispatches them, the
     /// binary-file-backed audit event log + sink, and McpServerHost - the
-    /// loopback-only MCP listener, off by default (AiIntegrationSettings
+    /// MCP listener (loopback unless AllowRemote), off by default (AiIntegrationSettings
     /// .Enabled). Depends on IConfigStore (AddNexusCore), ISensorProvider
     /// (AddNexusSensors), IFanControlProvider / ICurveProvider (AddNexusCooling),
     /// ILightingProvider / LightingEngine (AddNexusLighting), ProfileManager
@@ -2639,6 +3436,31 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.SetStaticColorTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.SetBrightnessTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.StopLightingTool>();
+        services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter, Nexus.Service.Mcp.DeviceSettings.KeebFirmwareLightingAdapter>();
+        services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter, Nexus.Service.Mcp.DeviceSettings.LightingDeviceBrightnessAdapter>();
+        services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter>(sp =>
+            new Nexus.Service.Mcp.DeviceSettings.TryxPanoramaSettingsAdapter(
+                new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(
+                    sp.GetRequiredService<Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub>(),
+                    sp.GetRequiredService<IConfigStore>(),
+                    sp.GetRequiredService<DeviceControlGate>())));
+        services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter>(sp =>
+            new Nexus.Service.Mcp.DeviceSettings.QSeriesCoolerSettingsAdapter(
+                new Nexus.Service.Mcp.DeviceSettings.QSeriesHubSettingsPort(
+                    sp.GetRequiredService<Nexus.Service.Peripherals.Hyte.QSeriesCooler.QSeriesCoolerHub>(),
+                    sp.GetRequiredService<IConfigStore>())));
+        services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter>(sp =>
+            new Nexus.Service.Mcp.DeviceSettings.CnvsSettingsAdapter(
+                sp.GetRequiredService<IDeviceProvider>(),
+                () => sp.GetRequiredService<DeviceManager>().GetAll()
+                    .Exists(d => d.Id == Nexus.Service.Mcp.DeviceSettings.CnvsSettingsAdapter.DeviceId && d.Connected)));
+        services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter>(sp =>
+            new Nexus.Service.Mcp.DeviceSettings.LogitechSpeakerSettingsAdapter(
+                () => sp.GetService<Nexus.Service.Peripherals.LogitechAudio.LogitechSpeakerService>()));
+        // Last: its ownership check reads the display helper, the slowest of the families.
+        services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter, Nexus.Service.Mcp.DeviceSettings.DisplayBrightnessAdapter>();
+        services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.ListDeviceSettingsTool>();
+        services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.SetDeviceSettingTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.ListProfilesTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.ApplyProfileTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.QuerySensorHistoryTool>();
@@ -2690,6 +3512,173 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<LocalAssistant>();
         return services;
     }
+
+#if OFFICIAL_BUILD || DEV_TOOLS
+    /// <summary>
+    /// Registers the Nexus Assist host (Phase 1 view-only).
+    /// Compiled only into official builds (with ClientCredential) or DEV_TOOLS builds (PLAN.md Section 7.3).
+    /// Without a build credential every route answers 404; without an approved app nothing reaches the network.
+    /// </summary>
+    public static IServiceCollection AddNexusAssist(this IServiceCollection services)
+    {
+#if !DEV_TOOLS
+        if (!Nexus.Service.Common.ClientCredential.IsOfficial)
+            return services;
+#endif
+
+#if DEV_TOOLS
+        var devHarness = Nexus.Service.Assist.Dev.AssistDevHarness.LoadFromEnvironment();
+        services.AddSingleton(devHarness);
+#endif
+
+        services.AddSingleton(new Nexus.Service.Assist.Session.AssistBuildCredential(
+#if DEV_TOOLS
+            devHarness.RelayBuildCredentialOverride ??
+#endif
+            Nexus.Service.Common.ClientCredential.Token));
+
+        services.AddSingleton<Nexus.Service.Assist.Session.IAssistClock>(
+            Nexus.Service.Assist.Session.SystemAssistClock.Instance);
+
+        services.AddSingleton<Nexus.Service.Assist.Identity.IDeviceIdentityKeyProvider>(_ =>
+            Nexus.Service.Assist.Identity.DeviceIdentityKeyProviderFactory.CreateDefault());
+
+        services.AddSingleton<Nexus.Service.Assist.Enrollment.ISmbiosProofChecker>(sp =>
+        {
+            var oemInfo = sp.GetRequiredService<OemInfo>();
+#if DEV_TOOLS
+            if (!string.IsNullOrEmpty(devHarness.SmbiosManufacturerOverride))
+            {
+                return new Nexus.Service.Assist.Enrollment.SmbiosProofChecker(
+                    () => (devHarness.SmbiosManufacturerOverride, devHarness.SmbiosModelOverride ?? oemInfo.Model));
+            }
+#endif
+            return new Nexus.Service.Assist.Enrollment.SmbiosProofChecker(oemInfo);
+        });
+
+        services.AddSingleton<Nexus.Service.Assist.Session.IAssistApiClient>(sp =>
+        {
+#if DEV_TOOLS
+            var apiBase = devHarness.ApiBaseUrl;
+#else
+            var apiBase = Nexus.Service.Cloud.CloudApiEndpoint.DefaultBaseUrl;
+#endif
+            return new Nexus.Service.Assist.Session.HttpAssistApiClient(
+                apiBase,
+                buildCredential: sp.GetRequiredService<Nexus.Service.Assist.Session.AssistBuildCredential>().Value);
+        });
+
+        services.AddSingleton<Nexus.Service.Assist.Session.ISupportRelayTransport>(_ =>
+            new Nexus.Service.Assist.Session.WebSocketSupportRelayTransport());
+
+        services.AddSingleton<Nexus.Service.Assist.Session.AssistBrandLookup>();
+
+        services.AddSingleton<Nexus.Service.Assist.Enrollment.MarketplaceAppEligibilityChecker>(sp =>
+            new Nexus.Service.Assist.Enrollment.MarketplaceAppEligibilityChecker(
+                sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
+                sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>()));
+
+        services.AddSingleton<Nexus.Service.Assist.Session.IAppEligibilityChecker>(sp =>
+        {
+            var marketplace = sp.GetRequiredService<Nexus.Service.Assist.Enrollment.MarketplaceAppEligibilityChecker>();
+#if DEV_TOOLS
+            return new Nexus.Service.Assist.Dev.DevAppEligibilityChecker(
+                marketplace,
+                devHarness.EligibleAppIdOverride);
+#else
+            return marketplace;
+#endif
+        });
+
+#if WINDOWS
+        services.AddSingleton<Nexus.Service.Assist.Session.WindowsSessionEnvironmentMonitor>(sp =>
+            new Nexus.Service.Assist.Session.WindowsSessionEnvironmentMonitor(
+                sp.GetRequiredService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>(),
+                sp.GetService<Nexus.Service.Update.UpdateService>()));
+        services.AddSingleton<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(sp =>
+            sp.GetRequiredService<Nexus.Service.Assist.Session.WindowsSessionEnvironmentMonitor>());
+#else
+        services.AddSingleton<Nexus.Service.Assist.Session.PosixSessionEnvironmentMonitor>(sp =>
+        {
+#if MACOS
+            Func<bool?>? isLocked = Nexus.Service.Platform.Mac.MacSessionLock.IsLocked;
+            const bool pollWake = true;
+#else
+            Func<bool?>? isLocked = null;
+            const bool pollWake = false;
+#endif
+            var monitor = new Nexus.Service.Assist.Session.PosixSessionEnvironmentMonitor(
+                sp.GetRequiredService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>(),
+                sp.GetService<Nexus.Service.Update.UpdateService>(),
+                isLocked: isLocked,
+                pollWake: pollWake);
+#if LINUX
+            if (sp.GetService<Nexus.Service.Platform.Linux.LinuxResumeListener>() is { } resume)
+            {
+                resume.Suspending += monitor.OnSuspending;
+            }
+#endif
+            return monitor;
+        });
+        services.AddSingleton<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(sp =>
+            sp.GetRequiredService<Nexus.Service.Assist.Session.PosixSessionEnvironmentMonitor>());
+#endif
+        services.AddSingleton<Nexus.Service.Assist.Session.ISupportHostUiSink>(
+            Nexus.Service.Assist.Session.NullSupportHostUiSink.Instance);
+        services.AddSingleton<Nexus.Service.Assist.Session.InAppApprovalService>();
+        services.AddSingleton<Nexus.Service.Assist.Session.IApprovalService>(sp =>
+            sp.GetRequiredService<Nexus.Service.Assist.Session.InAppApprovalService>());
+
+        services.AddSingleton<Nexus.Service.Assist.Session.AssistSessionCoordinator>(sp =>
+        {
+            var serviceVersion = BuildInfo.Version.TrimStart('v', 'V');
+#if DEV_TOOLS
+            var webCommitOverridden = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(Nexus.Service.Assist.Dev.AssistDevHarness.EnvWebCommit));
+            var webCommit = Nexus.Service.Assist.Session.WebBuildInfo.ResolveWebCommit(
+                sp.GetService<Microsoft.AspNetCore.Hosting.IWebHostEnvironment>()?.WebRootPath,
+                webCommitOverridden ? static _ => { } : null);
+            if (webCommitOverridden)
+                webCommit = devHarness.WebCommit;
+#else
+            var webCommit = Nexus.Service.Assist.Session.WebBuildInfo.ResolveWebCommit(
+                sp.GetService<Microsoft.AspNetCore.Hosting.IWebHostEnvironment>()?.WebRootPath);
+#endif
+            var options = new Nexus.Service.Assist.Session.AssistCoordinatorOptions(
+                ServiceVersion: string.IsNullOrWhiteSpace(serviceVersion) ? "0.0.0" : serviceVersion,
+                WebCommit: webCommit,
+                RelayBuildCredential: sp.GetRequiredService<Nexus.Service.Assist.Session.AssistBuildCredential>().Value);
+
+            var coordinator = new Nexus.Service.Assist.Session.AssistSessionCoordinator(
+                deviceKeyProvider: sp.GetRequiredService<Nexus.Service.Assist.Identity.IDeviceIdentityKeyProvider>(),
+                smbiosProofChecker: sp.GetRequiredService<Nexus.Service.Assist.Enrollment.ISmbiosProofChecker>(),
+                apiClient: sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistApiClient>(),
+                relayTransport: sp.GetRequiredService<Nexus.Service.Assist.Session.ISupportRelayTransport>(),
+                authSessionManager: sp.GetRequiredService<SupportSessionManager>(),
+                options: options,
+                multiplexHub: sp.GetRequiredService<MultiplexHub>(),
+                uiSink: sp.GetRequiredService<Nexus.Service.Assist.Session.ISupportHostUiSink>(),
+                approval: sp.GetRequiredService<Nexus.Service.Assist.Session.IApprovalService>(),
+                environmentMonitor: sp.GetRequiredService<Nexus.Service.Assist.Session.ISessionEnvironmentMonitor>(),
+                appEligibility: sp.GetRequiredService<Nexus.Service.Assist.Session.IAppEligibilityChecker>(),
+                clock: sp.GetRequiredService<Nexus.Service.Assist.Session.IAssistClock>(),
+                history: new Nexus.Service.Assist.Session.AssistSessionHistory());
+
+            var provenance = sp.GetRequiredService<Nexus.Service.Store.StoreProvenanceStore>();
+            coordinator.AttachProvenanceStore(provenance);
+#if WINDOWS
+            sp.GetRequiredService<Nexus.Service.Assist.Session.WindowsSessionEnvironmentMonitor>().AttachCoordinator(coordinator);
+#else
+            sp.GetRequiredService<Nexus.Service.Assist.Session.PosixSessionEnvironmentMonitor>().AttachCoordinator(coordinator);
+#endif
+
+            return coordinator;
+        });
+
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Assist.Session.AssistSessionCoordinator>());
+
+        return services;
+    }
+#endif
 
     private static Nexus.Service.Peripherals.FanLcd.FanLcdStreamingWorker NewFanLcdStreamingWorker(
         IServiceProvider sp, Nexus.Service.Peripherals.FanLcd.IFanLcdScreens screens) =>

@@ -7,11 +7,86 @@ public class ListProfilesResponse : ApiResponse
 {
     public List<ProfileEntry> Profiles { get; set; } = new();
     public string ActiveId { get; set; } = "";
+
+    /// <summary>Set, with an empty list, while the signed-in account has not yet decided about a library that belongs to another account.</summary>
+    public string? LibraryDecisionAccountId { get; set; }
+
+    /// <summary>True, with an empty list, while a library swap has not finished (a hand-over that is still being applied or is stuck); the list returns on its own once it does.</summary>
+    public bool LibraryRestorePending { get; set; }
+
+    /// <summary>The account this answer was computed for, so a client can tell a list fetched before a sign-in from one fetched after.</summary>
+    public string? ForAccountId { get; set; }
+
+    /// <summary>Omitted for non-desktop callers.</summary>
+    public List<ProfileAssignmentDto>? Assignments { get; set; }
+    /// <summary>Omitted for non-desktop callers.</summary>
+    public SessionUserDto? Session { get; set; }
+}
+
+public sealed class ProfileAssignmentDto
+{
+    public string ProfileId { get; set; } = "";
+    public string UserId { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    /// <summary>False when the login no longer resolves on this PC; <see cref="DisplayName"/> is then the cached label.</summary>
+    public bool AccountAvailable { get; set; }
+}
+
+public sealed class SessionUserDto
+{
+    public bool Supported { get; set; }
+    public string UserId { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public bool IsAdmin { get; set; }
+    /// <summary>Always written, null when the login has no assignment.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    public string? AssignedProfileId { get; set; }
+}
+
+public sealed class SessionAccountDto
+{
+    public string UserId { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public bool IsAdmin { get; set; }
+}
+
+public sealed class SessionAccountsResponse : ApiResponse
+{
+    public List<SessionAccountDto> Accounts { get; set; } = new();
+}
+
+public sealed class SetAssignmentBody
+{
+    public string UserId { get; set; } = "";
+    /// <summary>When the login already holds another profile, drop that assignment and set this one in one step instead of answering 409.</summary>
+    public bool Move { get; set; }
+}
+
+public sealed class AssignedToDto
+{
+    public string UserId { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+}
+
+/// <summary>403 body of a switch to a profile assigned to someone else.</summary>
+public sealed class ProfileAssignedToOtherResponse : ApiResponse
+{
+    public AssignedToDto? AssignedTo { get; set; }
+}
+
+/// <summary>409 body when the login already holds another profile.</summary>
+public sealed class UserAlreadyAssignedResponse : ApiResponse
+{
+    public string ProfileId { get; set; } = "";
 }
 
 public class ProfileResponse : ApiResponse
 {
     public ProfileEntry? Profile { get; set; }
+
+    /// <summary>What an import did with a PC setup in the bundle: "applied", "applied_unknown_machine" (the file names no machine) or "skipped_other_machine" or "skipped_new_profile" (a file imported as a new profile never touches the machine setup). Null when the bundle carried none.</summary>
+    public string? PcSetup { get; set; }
 }
 
 public class SwitchProfileResponse : ApiResponse
@@ -38,11 +113,17 @@ public class ImportProfileBody
 
 public sealed class ProfileExport
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string? Name { get; set; }
     public NexusSettings? Settings { get; set; }
 
     /// <summary>The profile's app data as <c>{ appId: { key: data } }</c>. Absent in a legacy export and in the settings payload of a cloud backup.</summary>
     public Dictionary<string, Dictionary<string, System.Text.Json.JsonElement>>? AppData { get; set; }
+
+    /// <summary>One-way digest (<c>PcSetupBackup.MachineDigest</c>) of the install id of the machine a profile FILE was exported on, so an import can tell its own machine's file from another's without the file carrying the id. Absent in a cloud payload and in older files.</summary>
+    public string? InstallDigest { get; set; }
 }
 
 /// <summary>Response of <c>POST /profiles/import/inspect</c>; nothing is written.</summary>

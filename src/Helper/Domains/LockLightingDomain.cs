@@ -39,7 +39,11 @@ public static class LockLightingCommands
     public static Task SetLockInputWatchAsync(HelperRegistry registry, bool enabled, CancellationToken ct = default)
     {
         var conn = registry.GetAny();
-        if (conn is null) return Task.CompletedTask;
+        return conn is null ? Task.CompletedTask : SetLockInputWatchAsync(conn, enabled, ct);
+    }
+
+    public static Task SetLockInputWatchAsync(HelperConnection conn, bool enabled, CancellationToken ct = default)
+    {
         return conn.SendAsync(
             type: WatchType,
             payload: new LockInputWatchPayload { Enabled = enabled },

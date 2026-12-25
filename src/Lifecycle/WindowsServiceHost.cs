@@ -59,12 +59,8 @@ internal static class WindowsServiceHost
     private const uint SERVICE_CONTROL_INTERROGATE = 0x00000004;
     private const uint SERVICE_CONTROL_SESSIONCHANGE = 0x0000000E;
 
-    // WTS session-change event types. The lock pair drives the blackout;
-    // logon re-arms the user-session helper spawn. Console connect and the
-    // rest describe a session appearing, which is neither.
-    private const uint WTS_SESSION_LOGON = 0x5;
-    private const uint WTS_SESSION_LOCK = 0x7;
-    private const uint WTS_SESSION_UNLOCK = 0x8;
+    // WTS session-change event types are ConsoleLockTracker's constants: logon re-arms the
+    // user-session helper spawn, and console connect and logon both signal that the console may have changed.
 
     // Common Win32 error
     private const int ERROR_FAILED_SERVICE_CONTROLLER_CONNECT = 1063;
@@ -192,17 +188,22 @@ internal static class WindowsServiceHost
             try { s_appExitCode = s_appTask.GetAwaiter().GetResult(); }
             catch { s_appExitCode = -1; }
 
-            ReportStatus(SERVICE_STOPPED, waitHintMs: 0, controlsAccepted: 0);
+            // A failed run must not report STOPPED: with failure actions on crash only, the
+            // SCM restarts a service whose process dies without having reported STOPPED.
+            if (HostShutdown.ReportsStopped(s_appExitCode, HostShutdown.IsOsShutdown))
+            {
+                ReportStatus(SERVICE_STOPPED, waitHintMs: 0, controlsAccepted: 0);
+            }
         }
         finally
         {
             s_stoppedEvent.Set();
         }
 
-        // SCM now has a clean STOPPED. Exit immediately rather than returning to
-        // the dispatcher and unwinding the host (DisposeAsync) or blocking on a
-        // lingering foreground thread. A clean stop means no failure-action
-        // restart, and the process death reaps every child via its kill-job.
+        // Exit immediately rather than returning to the dispatcher and unwinding the
+        // host (DisposeAsync) or blocking on a lingering foreground thread. After a
+        // clean STOPPED the SCM does not restart; after a failed run (no STOPPED
+        // reported) the failure actions do. Process death reaps every child via its kill-job.
         Environment.Exit(s_appExitCode);
     }
 
@@ -214,10 +215,90 @@ internal static class WindowsServiceHost
     /// </summary>
     internal static event Action<bool>? SessionLockChanged;
 
+    // Raises SessionLockChanged only for the console session's lock state.
+    private static readonly ConsoleLockTracker s_consoleLock = new(
+        () => Nexus.Service.Platform.ConsoleSessionLock.ActiveSessionId() ?? -1,
+        Nexus.Service.Platform.ConsoleSessionLock.IsLocked,
+        locked => SessionLockChanged?.Invoke(locked));
+
+    /// <summary>
+    /// Reads the console lock state now and raises <see cref="SessionLockChanged"/> when it is locked. Called by
+    /// the subscriber right after it subscribes, because a lock that predates the subscription raises nothing.
+    /// </summary>
+    internal static void SeedConsoleLock()
+    {
+        try
+        {
+            // A console at the sign-in screen has no user: nobody locked it, so it is not seeded as locked.
+            if (Nexus.Service.Lifecycle.ConsoleSessionAccount.TryResolveUser() is not null)
+            {
+                s_consoleLock.Seed();
+            }
+            LogConsoleState("seed");
+            s_watcher.Seed();
+            s_watcher.Start(TimeSpan.FromSeconds(2));
+        }
+        catch { }
+    }
+
+    // Shares one last-known console state between the WTS events and a poll that fires only on a difference.
+    private static readonly ConsoleSessionWatcher s_watcher = new(
+        () => Nexus.Service.Platform.ConsoleSessionLock.ActiveSessionId() ?? -1,
+        Nexus.Service.Platform.ConsoleSessionLock.IsLocked,
+        HandleSessionChange);
+
+    // The one handler for a session event, whether Windows sent it or the poll inferred it.
+    private static void HandleSessionChange(uint eventType, int session, string why, bool fromPoll)
+    {
+        Nexus.Service.Platform.ServiceLog.Info($"[session] {why}");
+        // The sign-in screen reads as locked but nobody locked it, so an inferred event or a console connect never feeds the tracker without a user at the console.
+        try
+        {
+            if ((!fromPoll && eventType != ConsoleLockTracker.ConsoleConnect) || Nexus.Service.Lifecycle.ConsoleSessionAccount.TryResolveUser() is not null)
+            {
+                s_consoleLock.OnSessionEvent(eventType, session);
+            }
+        }
+        catch { }
+        try { LogConsoleState($"after {why}"); }
+        catch { }
+        try { SessionEventReceived?.Invoke(eventType, session); }
+        catch { }
+        if (eventType == ConsoleLockTracker.SessionLogon)
+        {
+            try { SessionLogon?.Invoke(); }
+            catch { }
+            try { ConsoleSessionChanged?.Invoke(); }
+            catch { }
+        }
+        else if (eventType is ConsoleLockTracker.ConsoleConnect or ConsoleLockTracker.ConsoleDisconnect
+            or ConsoleLockTracker.SessionLock or ConsoleLockTracker.SessionUnlock)
+        {
+            // Another chance to resolve a console user an earlier lookup missed; the source reports a
+            // change only when the resolved account differs.
+            try { ConsoleSessionChanged?.Invoke(); }
+            catch { }
+        }
+    }
+
+    private static void LogConsoleState(string why)
+    {
+        var console = Nexus.Service.Platform.ConsoleSessionLock.ActiveSessionId();
+        var locked = Nexus.Service.Platform.ConsoleSessionLock.IsLocked();
+        Nexus.Service.Platform.ServiceLog.Info(
+            $"[session] {why}: console session {(console is { } c ? c.ToString() : "none")}, locked={(locked is { } l ? l.ToString() : "unreadable")}");
+    }
+
     /// <summary>A user logged in. The GPU selection listens: the service starts
     /// before any session exists, and a card that needs one has nothing else to
     /// wake it.</summary>
     internal static event Action? SessionLogon;
+
+    /// <summary>A session took over the physical console (fast user switching); per-session state keyed to the console must follow it.</summary>
+    internal static event Action? ConsoleSessionChanged;
+
+    /// <summary>Every WTS session-change event observed by the existing SCM/poll watcher (eventType, sessionId). Subscribers must return promptly.</summary>
+    internal static event Action<uint, int>? SessionEventReceived;
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvStdcall) })]
     private static uint ControlHandler(uint dwControl, uint dwEventType, IntPtr lpEventData, IntPtr lpContext)
@@ -229,29 +310,29 @@ internal static class WindowsServiceHost
             case SERVICE_CONTROL_PRESHUTDOWN:
             case SERVICE_CONTROL_SHUTDOWN:
                 HostShutdown.IsOsShutdown = true;
-                goto case SERVICE_CONTROL_STOP;
+                ReportStatus(SERVICE_STOP_PENDING, waitHintMs: 15_000, controlsAccepted: 0);
+                try { s_cts?.Cancel(); } catch { }
+                // After the cancel, so this disk write never delays the teardown's lights-off race. A
+                // service started again later in this same shutdown reads it to hold off the OTA installer.
+                OsShutdownGuard.Record(Nexus.Service.Update.UpdateDownloader.StagingDir);
+                return NO_ERROR;
             case SERVICE_CONTROL_STOP:
                 ReportStatus(SERVICE_STOP_PENDING, waitHintMs: 15_000, controlsAccepted: 0);
                 try { s_cts?.Cancel(); } catch { }
+                try { s_watcher.Dispose(); } catch { }
                 return NO_ERROR;
 
             case SERVICE_CONTROL_SESSIONCHANGE:
                 // The only route to lock state from session 0: a service sees no
                 // window messages, and Microsoft.Win32.SystemEvents' SessionSwitch
                 // rides those. Delivered per session; the session id sits in
-                // lpEventData (WTSSESSION_NOTIFICATION) and is deliberately not
-                // read - a machine with one interactive user is the shape this
-                // ships into, and the lighting is that machine's, not a session's.
-                if (dwEventType == WTS_SESSION_LOCK || dwEventType == WTS_SESSION_UNLOCK)
-                {
-                    try { SessionLockChanged?.Invoke(dwEventType == WTS_SESSION_LOCK); }
-                    catch { }
-                }
-                else if (dwEventType == WTS_SESSION_LOGON)
-                {
-                    try { SessionLogon?.Invoke(); }
-                    catch { }
-                }
+                // lpEventData (WTSSESSION_NOTIFICATION). The lighting is the machine's,
+                // so lock state follows the session at the console, not any session's own.
+                var eventSession = -1;
+                try { eventSession = lpEventData == IntPtr.Zero ? -1 : Marshal.ReadInt32(lpEventData, 4); }
+                catch { }
+                try { s_watcher.OnWtsEvent(dwEventType, eventSession); }
+                catch { }
                 return NO_ERROR;
 
             case SERVICE_CONTROL_INTERROGATE:
@@ -285,6 +366,22 @@ internal static class WindowsServiceHost
             return -1;
         }
     }
+
+    /// <summary>Ends the process from the stop watchdog. STOPPED is reported first on a clean
+    /// exit code, as ServiceMain does: a process dying without it reads as a crash and
+    /// triggers the restart failure action.</summary>
+    internal static void ReportStoppedAndExit(int exitCode)
+    {
+        if (HostShutdown.ReportsStopped(exitCode, HostShutdown.IsOsShutdown))
+        {
+            ReportStatus(SERVICE_STOPPED, waitHintMs: 0, controlsAccepted: 0);
+        }
+        Environment.Exit(exitCode);
+    }
+
+    /// <summary>Keeps the SCM from timing the service out while shutdown waits on a flash.</summary>
+    internal static void ReportStopPending(uint waitHintMs)
+        => ReportStatus(SERVICE_STOP_PENDING, waitHintMs, controlsAccepted: 0);
 
     private static void ReportStatus(uint state, uint waitHintMs, uint controlsAccepted)
     {

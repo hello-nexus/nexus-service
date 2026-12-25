@@ -181,6 +181,29 @@ public sealed class StreamDeckRoutesTests : IClassFixture<StreamDeckRouteHostFac
     }
 
     [Fact]
+    public async Task GetDecks_ListsANeverDrivenGalleonWhoseInterfaceNodeEnumeratedFirst()
+    {
+        // The deck lists under its device-node serial whatever the enumeration order.
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var entries = new System.Collections.Generic.List<UsbDeviceEntry>();
+            var seen = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var id in new[] { @"USB\VID_1B1C&PID_2B18&MI_00\c&336b5ff6&0&0000", @"USB\VID_1B1C&PID_2B18\EA3DCFA2B70CBA" })
+            {
+                Nexus.Service.Devices.Detection.UsbDeviceEntryBuilder.Append(entries, seen, id, "CORSAIR GALLEON 100 SD", "", "", "", "", "");
+            }
+            _host.Usb.Set(entries.ToArray());
+
+            var res = await client.GetAsync("/streamdeck/decks");
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            var entry = Assert.Single(doc.RootElement.GetProperty("decks").EnumerateArray());
+            Assert.Equal("EA3DCFA2B70CBA", entry.GetProperty("serial").GetString());
+            Assert.StartsWith("Corsair ", entry.GetProperty("displayName").GetString());
+        }
+    }
+
+    [Fact]
     public async Task GetDecks_PluggedInDeckWithAPersistedRecord_ListsOnce()
     {
         var (factory, client) = Boot();
@@ -408,12 +431,12 @@ public sealed class StreamDeckRoutesTests : IClassFixture<StreamDeckRouteHostFac
                     Pages =
                     {
                         new DeckPage(),
-                        new DeckPage { Slots = { new DeckSlot { Folder = new DeckFolder { Slots = { new DeckSlot() } } } } },
+                        new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "page", Op = "prev" } }, new DeckSlot { Folder = new DeckFolder { Slots = { new DeckSlot() } } } } },
                     },
                 },
             });
             store.Update(s => ActivateLegacyDeck(s, serial));
-            Assert.True(worker.SetNav(serial, 1, new[] { 0 }));
+            Assert.True(worker.SetNav(serial, 1, new[] { 1 }));
 
             var res = await client.GetAsync("/streamdeck/decks");
             Assert.True(res.IsSuccessStatusCode);
@@ -422,7 +445,7 @@ public sealed class StreamDeckRoutesTests : IClassFixture<StreamDeckRouteHostFac
 
             Assert.Equal(1, entry.GetProperty("currentPage").GetInt32());
             var folderPath = entry.GetProperty("folderPath").EnumerateArray().Select(e => e.GetInt32()).ToArray();
-            Assert.Equal(new[] { 0 }, folderPath);
+            Assert.Equal(new[] { 1 }, folderPath);
         }
     }
 
@@ -682,6 +705,125 @@ public sealed class StreamDeckRoutesTests : IClassFixture<StreamDeckRouteHostFac
             using var doc = JsonDocument.Parse(list);
             var entry = doc.RootElement.GetProperty("decks").EnumerateArray().Single(d => d.GetProperty("serial").GetString() == serial);
             Assert.Equal("page", entry.GetProperty("infoScreen").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task Plus_PageKeysDefaultsToAuto_AndPostUpdatesIt()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var summary = await Simulate(client, 0x0084);
+            var serial = summary.GetProperty("serial").GetString()!;
+            Assert.Equal("auto", summary.GetProperty("pageKeys").GetString());
+
+            var set = await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"pageKeys\":\"off\"}"));
+            Assert.True(set.IsSuccessStatusCode);
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            Assert.Equal("off", store.Load().StreamDeck.Decks[serial].PageKeys);
+
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"pageKeys\":\"bogus\"}"));
+            Assert.Equal("off", store.Load().StreamDeck.Decks[serial].PageKeys);
+
+            var list = await client.GetStringAsync("/streamdeck/decks");
+            using var doc = JsonDocument.Parse(list);
+            var entry = doc.RootElement.GetProperty("decks").EnumerateArray().Single(d => d.GetProperty("serial").GetString() == serial);
+            Assert.Equal("off", entry.GetProperty("pageKeys").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task Galleon_DialScreenBackgroundIsUnsetByDefault_PostSetsValidatesAndResetsIt()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var summary = await Simulate(client, 0x2b18);
+            var serial = summary.GetProperty("serial").GetString()!;
+            Assert.True(!summary.TryGetProperty("dialScreenBackground", out var unset) || unset.ValueKind == JsonValueKind.Null);
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenBackground\":\"#4B1F7A\"}"));
+            Assert.Equal("#4b1f7a", store.Load().StreamDeck.Decks[serial].DialScreenBackground);
+
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenBackground\":\"red\"}"));
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"brightness\":40}"));
+            Assert.Equal("#4b1f7a", store.Load().StreamDeck.Decks[serial].DialScreenBackground);
+
+            using (var doc = JsonDocument.Parse(await client.GetStringAsync("/streamdeck/decks")))
+            {
+                var entry = doc.RootElement.GetProperty("decks").EnumerateArray().Single(d => d.GetProperty("serial").GetString() == serial);
+                Assert.Equal("#4b1f7a", entry.GetProperty("dialScreenBackground").GetString());
+            }
+
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenBackground\":\"\"}"));
+            Assert.Null(store.Load().StreamDeck.Decks[serial].DialScreenBackground);
+        }
+    }
+
+    [Fact]
+    public async Task Galleon_SplitDefaultsOff_AndAnImageWithoutAStillIsRefused()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var summary = await Simulate(client, 0x2b18);
+            var serial = summary.GetProperty("serial").GetString()!;
+            Assert.False(summary.GetProperty("dialScreenSplit").GetBoolean());
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            var images = factory.Services.GetRequiredService<DeckImageStore>();
+            using var bitmap = SkiaSharp.SKBitmap.Decode(Nexus.Service.Rendering.RenderKit.EncodePng(Nexus.Service.Rendering.RenderKit.NewImage(72, 38, SkiaSharp.SKColors.Teal)));
+            var id = images.Store(Nexus.Service.Rendering.RenderKit.EncodePng(bitmap))!;
+
+            var unstored = await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenSplit\":true,\"dialScreenBackgroundImage\":\"" + new string('a', 64) + "\"}"));
+            Assert.Equal(System.Net.HttpStatusCode.BadRequest, unstored.StatusCode);
+            using (var refusal = JsonDocument.Parse(await unstored.Content.ReadAsStringAsync()))
+            {
+                Assert.True(refusal.RootElement.GetProperty("error").GetBoolean());
+            }
+            var malformed = await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenBackgroundImage\":\"not-an-id\"}"));
+            Assert.Equal(System.Net.HttpStatusCode.BadRequest, malformed.StatusCode);
+            Assert.False(store.Load().StreamDeck.Decks.TryGetValue(serial, out var refused) && (refused.DialScreenSplit || refused.DialScreenBackgroundImage is not null));
+
+            var split = await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenSplit\":true}"));
+            Assert.True(split.IsSuccessStatusCode);
+            Assert.True(store.Load().StreamDeck.Decks[serial].DialScreenSplit);
+
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenBackgroundImage\":\"" + id + "\"}"));
+            Assert.Equal(id, store.Load().StreamDeck.Decks[serial].DialScreenBackgroundImage);
+
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenBackgroundImage\":\"\",\"dialScreenSplit\":false}"));
+            Assert.Null(store.Load().StreamDeck.Decks[serial].DialScreenBackgroundImage);
+            Assert.False(store.Load().StreamDeck.Decks[serial].DialScreenSplit);
+        }
+    }
+
+    [Fact]
+    public async Task Plus_ReportsNoSplitSetting()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var summary = await Simulate(client, 0x0084);
+
+            Assert.True(!summary.TryGetProperty("dialScreenSplit", out var split) || split.ValueKind == JsonValueKind.Null);
+        }
+    }
+
+    [Fact]
+    public async Task ModelsWithoutADialScreen_NeverReportABackground()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var summary = await Simulate(client, 0x009a);
+            var serial = summary.GetProperty("serial").GetString()!;
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"dialScreenBackground\":\"#4b1f7a\"}"));
+
+            using var doc = JsonDocument.Parse(await client.GetStringAsync("/streamdeck/decks"));
+            var entry = doc.RootElement.GetProperty("decks").EnumerateArray().Single(d => d.GetProperty("serial").GetString() == serial);
+            Assert.True(!entry.TryGetProperty("dialScreenBackground", out var background) || background.ValueKind == JsonValueKind.Null);
         }
     }
 

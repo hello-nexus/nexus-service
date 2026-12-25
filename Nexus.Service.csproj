@@ -4,7 +4,7 @@
     <!-- Windows builds target a Win10-versioned TFM so we can use C#/WinRT
          projections (Windows.Media.Control for GSMTC media sessions, etc).
          macOS/Linux stay on plain net10.0. The condition keys on RID first so
-         cross-compilation from Mac (`-r win-x64`) picks the Windows TFM. -->
+         a `-r win-x64` build picks the Windows TFM. -->
     <TargetFramework Condition="$(RuntimeIdentifier.StartsWith('win')) OR $([MSBuild]::IsOSPlatform('Windows'))">net10.0-windows10.0.19041.0</TargetFramework>
     <TargetFramework Condition="!$(RuntimeIdentifier.StartsWith('win')) AND !$([MSBuild]::IsOSPlatform('Windows'))">net10.0</TargetFramework>
     <SupportedOSPlatformVersion Condition="$(RuntimeIdentifier.StartsWith('win')) OR $([MSBuild]::IsOSPlatform('Windows'))">10.0.19041.0</SupportedOSPlatformVersion>
@@ -46,15 +46,18 @@
   <!-- AOT size-reduction feature switches. EventSourceSupport=false is safe:
        the FPS provider consumes OS ETW via TraceEventSession, not managed
        EventSource; it does disable dotnet-counters/dotnet-trace on this
-       process. Hot-reload, debugger-attach, and HTTP trace-header propagation
-       are unused in the shipped service. StackTraceSupport and
-       UseSystemResourceKeys are left at their defaults so field logs keep
-       exception stack traces and readable framework messages. -->
+       process. Hot-reload, debugger-attach, managed Metrics/Meter, network
+       XML DTD resolution, and HTTP trace-header propagation are unused in the
+       shipped service. StackTraceSupport and UseSystemResourceKeys are left at
+       their defaults so field logs keep exception stack traces and readable
+       framework messages. -->
   <PropertyGroup>
     <EventSourceSupport>false</EventSourceSupport>
+    <MetricsSupport>false</MetricsSupport>
     <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
     <DebuggerSupport>false</DebuggerSupport>
     <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <XmlResolverIsNetworkingEnabledByDefault>false</XmlResolverIsNetworkingEnabledByDefault>
   </PropertyGroup>
 
   <!-- TraceEvent ships DIA/ETL symbol+relog native helpers: msdia140.dll +
@@ -71,9 +74,11 @@
   </Target>
 
   <!-- Windows: define WINDOWS constant + include LibreHardwareMonitor.
-       Supports both native builds (IsOSPlatform) and cross-compilation (RID starts with 'win'). -->
+       Selected by host OS or by a RID starting with 'win'. -->
   <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Windows')) OR $(RuntimeIdentifier.StartsWith('win'))">
     <DefineConstants>$(DefineConstants);WINDOWS</DefineConstants>
+    <!-- The LHM ProjectReference would otherwise publish its XML doc file into the install tree. -->
+    <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
     <!-- The Web SDK auto-includes the entire Bundled/ tree as Content, which
          dragged macOS/Linux artifacts (Bundled/macos, Bundled/osx-arm64, …)
          into the Windows publish output and from there into Nexus-Setup.exe.
@@ -90,9 +95,8 @@
        references its own concrete providers, which lets the per-platform
        <Compile Remove> groups below drop the other platforms' files entirely
        (otherwise the cross-platform binary carries dead Linux+Mac native code).
-       RID-keyed first so cross-compiling from any host picks the right set. -->
-  <!-- RID wins when set (so cross-compiling win-x64 from a Mac host does NOT
-       also define MACOS); host OS is only the fallback for a RID-less dev/test
+       RID-keyed first so the RID, not the host, picks the set. -->
+  <!-- RID wins when set; host OS is only the fallback for a RID-less dev/test
        build. Exactly one of WINDOWS/MACOS/LINUX is ever defined. -->
   <PropertyGroup Condition="$(RuntimeIdentifier.StartsWith('osx')) OR ('$(RuntimeIdentifier)' == '' AND $([MSBuild]::IsOSPlatform('OSX')))">
     <DefineConstants>$(DefineConstants);MACOS</DefineConstants>
@@ -119,12 +123,6 @@
     <DefineConstants>$(DefineConstants);OFFICIAL_BUILD</DefineConstants>
   </PropertyGroup>
 
-  <!-- Our PostHog project key, injected the same way. A fork shipping it would
-       file its installs under our analytics, so it is not committed. -->
-  <PropertyGroup>
-    <NexusPostHogKey Condition="'$(NexusPostHogKey)' == ''">$(NEXUS_POSTHOG_KEY)</NexusPostHogKey>
-  </PropertyGroup>
-
   <!-- The api.klipy.com app key for the GIF picker, injected the same way. The
        service calls Klipy directly, so a release without it has no GIFs. -->
   <PropertyGroup>
@@ -139,8 +137,22 @@
     <DefineConstants>$(DefineConstants);DEV_TOOLS</DefineConstants>
   </PropertyGroup>
 
+  <!-- LibreHardwareMonitorLib picks WINDOWS or LINUX from the build host OS, so a Windows binary
+       built on macOS or Linux would silently ship without any sensor backend. -->
+  <Target Name="LhmNeedsWindowsHost" BeforeTargets="ResolveProjectReferences"
+          Condition="$(RuntimeIdentifier.StartsWith('win')) AND !$([MSBuild]::IsOSPlatform('Windows'))">
+    <Error Text="Windows builds must run on a Windows host: the LibreHardwareMonitor submodule compiles its Windows sensor backend only there." />
+  </Target>
+
   <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows')) OR $(RuntimeIdentifier.StartsWith('win'))">
-    <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.7-pre748" />
+    <!-- Built from source: external/LibreHardwareMonitor is the hello-nexus fork (branch nexus),
+         pinned by the submodule gitlink.
+         The lib defines WINDOWS only when it is itself built on Windows (see LhmNeedsWindowsHost). -->
+    <ProjectReference Include="external/LibreHardwareMonitor/LibreHardwareMonitorLib/LibreHardwareMonitorLib.csproj"
+                      AdditionalProperties="GeneratePackageOnBuild=false" />
+    <!-- The DiskInfoToolkit pulled in transitively by LHM predates the USB overlapped-I/O and timeout fixes, so it is pinned directly.
+         RAMSPDToolkit-NDD and BlackSharp.Core come transitively from the vendored projects in external/LibreHardwareMonitor/third_party/. -->
+    <PackageReference Include="DiskInfoToolkit" Version="2.2.2" />
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="3.1.13" />
     <PackageReference Include="Microsoft.Win32.SystemEvents" Version="9.0.0" />
     <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
@@ -198,12 +210,13 @@
     <PackageReference Include="SIPSorcery" Version="10.0.16" />
     <TrimmerRootDescriptor Include="TrimmerRoots.xml" />
   </ItemGroup>
-  <!-- Drops SIPSorcery's embedded sample media NativeAOT runs
-       no ILLink pass, and the SDK has no item for ILC substitution files, so
-       the flag is added to the ILC response file directly. -->
+  <!-- Drops unused embedded resources (SIPSorcery sample media, System.Private.Xml
+       XHTML/RSS DTDs). NativeAOT runs no ILLink pass, and the SDK has no item for
+       ILC substitution files, so the flags are added to the ILC response file directly. -->
   <Target Name="AddIlcSubstitutions" BeforeTargets="WriteIlcRspFileForCompilation">
     <ItemGroup>
       <IlcArg Include="--substitution:$(MSBuildThisFileDirectory)ILLink.Substitutions.SIPSorcery.xml" />
+      <IlcArg Include="--substitution:$(MSBuildThisFileDirectory)ILLink.Substitutions.Xml.xml" />
     </ItemGroup>
   </Target>
 
@@ -283,6 +296,11 @@
          is plugged into it, so the picker is the only way to say, and it has to
          work on a machine that has never reached the network. Generated and
          committed; read once by BuiltInMappingsCatalog. -->
+    <!-- User-facing strings the service renders itself (tray menu, balloons, toasts,
+         alert sentences), one table per nexus-web locale. Read by ServiceText. -->
+    <EmbeddedResource Include="data\service-text.json">
+      <LogicalName>service-text.json</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="data\builtin-led-mappings.json">
       <LogicalName>builtin-led-mappings.json</LogicalName>
     </EmbeddedResource>
@@ -313,6 +331,87 @@
       <LogicalName>deck-presets/%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
+
+  <!-- Strip formatting whitespace from embedded JSON resources at build time so
+       committed data/*.json files stay readable while the AOT binary drops
+       indentation and parses them faster at startup. -->
+  <UsingTask TaskName="MinifyEmbeddedJsonTask" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Inputs ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <OutputDir ParameterType="System.String" Required="true" />
+      <Outputs ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        static byte[] MinifyJsonBytes(byte[] src)
+        {
+            var dst = new byte[src.Length];
+            var w = 0;
+            var inString = false;
+            var escaped = false;
+            for (var i = 0; i < src.Length; i++)
+            {
+                var b = src[i];
+                if (inString)
+                {
+                    dst[w++] = b;
+                    if (escaped) escaped = false;
+                    else if (b == (byte)'\\') escaped = true;
+                    else if (b == (byte)'"') inString = false;
+                }
+                else if (b == (byte)'"')
+                {
+                    inString = true;
+                    dst[w++] = b;
+                }
+                else if (b != (byte)' ' && b != (byte)'\t' && b != (byte)'\r' && b != (byte)'\n')
+                {
+                    dst[w++] = b;
+                }
+            }
+            if (inString) throw new InvalidDataException("Unterminated JSON string literal.");
+            var result = new byte[w];
+            Buffer.BlockCopy(dst, 0, result, 0, w);
+            return result;
+        }
+        var results = new List<Microsoft.Build.Framework.ITaskItem>(Inputs.Length);
+        foreach (var item in Inputs)
+        {
+            var src = item.GetMetadata("FullPath");
+            var logical = item.GetMetadata("LogicalName");
+            var rel = (string.IsNullOrEmpty(logical) ? Path.GetFileName(src) : logical).Replace('\\', '/');
+            var dest = Path.Combine(OutputDir, rel.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            var minified = MinifyJsonBytes(File.ReadAllBytes(src));
+            if (!File.Exists(dest) || !File.ReadAllBytes(dest).SequenceEqual(minified))
+            {
+                File.WriteAllBytes(dest, minified);
+            }
+            var outItem = new Microsoft.Build.Utilities.TaskItem(dest);
+            item.CopyMetadataTo(outItem);
+            results.Add(outItem);
+        }
+        Outputs = results.ToArray();
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="MinifyEmbeddedJson" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <_JsonEmbedded Include="@(EmbeddedResource)" Condition="'%(Extension)' == '.json'" />
+    </ItemGroup>
+    <MinifyEmbeddedJsonTask Inputs="@(_JsonEmbedded)" OutputDir="$(IntermediateOutputPath)minified-json" Condition="'@(_JsonEmbedded)' != ''">
+      <Output TaskParameter="Outputs" ItemName="_MinifiedJsonEmbedded" />
+    </MinifyEmbeddedJsonTask>
+    <ItemGroup Condition="'@(_MinifiedJsonEmbedded)' != ''">
+      <EmbeddedResource Remove="@(_JsonEmbedded)" />
+      <EmbeddedResource Include="@(_MinifiedJsonEmbedded)" />
+      <FileWrites Include="@(_MinifiedJsonEmbedded)" />
+    </ItemGroup>
+  </Target>
 
   <!-- GLSL fragment shaders: one file per animate effect under
        src/Lighting/Engine/Gpu/Shaders/. Loaded at runtime from the assembly
@@ -418,6 +517,18 @@
            Text="Official publish without bundled firmware images: none of NexusFirmwareDir / NEXUS_FIRMWARE_DIR ('$(NexusFirmwareDir)'), data/firmware, ../firmware, ../../firmware exists. Point NEXUS_FIRMWARE_DIR at the private firmware directory, or publish without a client token for a local-only build." />
   </Target>
 
+  <!-- An official Linux publish must pin at least one ECDSA P-256 public key
+       in UpdateSignature.TrustedPublicKeysSpki; shipping with an empty array
+       would permanently block OTA on every Linux host that installs it. -->
+  <Target Name="EnsureLinuxUpdateSigningKeyPinned" BeforeTargets="BeforeBuild" Condition="'$(_IsPublishing)' == 'true' AND '$(NexusClientToken)' != '' AND $(RuntimeIdentifier.StartsWith('linux'))">
+    <PropertyGroup>
+      <_UpdateSigSource>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)src\Update\UpdateSignature.cs'))</_UpdateSigSource>
+      <_HasPinnedLinuxKey>$([System.Text.RegularExpressions.Regex]::IsMatch('$(_UpdateSigSource)', '"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE[A-Za-z0-9+/=]{60,}"'))</_HasPinnedLinuxKey>
+    </PropertyGroup>
+    <Error Condition="'$(_HasPinnedLinuxKey)' != 'True'"
+           Text="Official Linux publish blocked: UpdateSignature.TrustedPublicKeysSpki in src/Update/UpdateSignature.cs has no pinned ECDSA P-256 SPKI public key. Generate the signing key, store it in release-signing secret LINUX_UPDATE_SIGNING_KEY, and pin its SPKI before shipping." />
+  </Target>
+
   <!-- macOS status bar icons (template images that adapt to dark/light menu bar) -->
   <ItemGroup Condition="$(RuntimeIdentifier.StartsWith('osx')) OR ('$(RuntimeIdentifier)' == '' AND $([MSBuild]::IsOSPlatform('OSX')))">
     <Content Include="Bundled\macos\status-icon.png">
@@ -446,20 +557,13 @@
            Text="macOS publish requires PublishAot=true. Non-AOT macOS builds are not shipped. Drop any -p:PublishAot=false override and re-run." />
   </Target>
 
-  <!-- Both Apple linkers fail this link on an Xcode 26 toolchain: ld-prime
-       asserts "too many large addends" (dotnet/runtime#119380, fixed only in
-       .NET 11's object writer) and its ld_classic asserts in dylibToOrdinal.
-       CI's runner toolchain still links fine with ld_classic, so that stays
-       the default; a machine with Homebrew lld links with ld64.lld instead,
-       and -p:NexusMacLdPath overrides the probe outright. -->
-  <PropertyGroup Condition="$(RuntimeIdentifier.StartsWith('osx')) AND '$(NexusMacLdPath)' == '' AND '$(GITHUB_ACTIONS)' != 'true'">
-    <NexusMacLdPath Condition="Exists('/opt/homebrew/opt/lld/bin/ld64.lld')">/opt/homebrew/opt/lld/bin/ld64.lld</NexusMacLdPath>
-    <NexusMacLdPath Condition="'$(NexusMacLdPath)' == '' AND Exists('/usr/local/opt/lld/bin/ld64.lld')">/usr/local/opt/lld/bin/ld64.lld</NexusMacLdPath>
-  </PropertyGroup>
+  <!-- With the global.json SDK's ILCompiler, Apple's default linker (ld 27106.1,
+       Xcode 27.2; older ld-prime asserts) links this and Homebrew ld64.lld segfaults on the object's __eh_frame. CI's runner
+       keeps ld_classic; -p:NexusMacLdPath picks a linker outright. -->
   <ItemGroup Condition="$(RuntimeIdentifier.StartsWith('osx')) AND '$(NexusMacLdPath)' != ''">
     <LinkerArg Include="--ld-path=&quot;$(NexusMacLdPath)&quot;" />
   </ItemGroup>
-  <ItemGroup Condition="$(RuntimeIdentifier.StartsWith('osx')) AND '$(NexusMacLdPath)' == ''">
+  <ItemGroup Condition="$(RuntimeIdentifier.StartsWith('osx')) AND '$(NexusMacLdPath)' == '' AND '$(GITHUB_ACTIONS)' == 'true'">
     <LinkerArg Include="-Wl,-ld_classic" />
   </ItemGroup>
 
@@ -834,6 +938,14 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </None>
+    <!-- ARM64-only loader stub for OpenRGB's PawnIOLib.dll (see Bundled\win-x64\openrgb-arm64\NOTICE).
+         Published to its own folder so the openrgb\ payload is identical to before; the installer
+         copies it over openrgb\PawnIOLib.dll on an ARM64 OS and keeps it out of {app} everywhere. -->
+    <None Include="Bundled\win-x64\openrgb-arm64\PawnIOLib.dll" Condition="Exists('Bundled\win-x64\openrgb-arm64\PawnIOLib.dll')">
+      <Link>openrgb-arm64\PawnIOLib.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </None>
     <None Include="Bundled\win-x64\pawnio\modules\*.bin" Condition="Exists('Bundled\win-x64\pawnio\modules')">
       <Link>openrgb\%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -844,6 +956,11 @@
   <!-- Exclude test project from main build (SDK auto-includes all .cs) -->
   <ItemGroup>
     <Compile Remove="tests/**" />
+    <!-- external/ holds git submodules that are separate projects. -->
+    <Compile Remove="external/**" />
+    <Content Remove="external/**" />
+    <None Remove="external/**" />
+    <EmbeddedResource Remove="external/**" />
     <!-- installer/ is not part of this assembly: msix/NexusStoreLauncher is a
          separate project (build-msix.ps1 publishes it) whose Main and
          [assembly: SupportedOSPlatform("windows")] must not land here, and the
@@ -919,6 +1036,8 @@
     <Compile Remove="src/Activity/WasapiLoopbackBeatsProvider.cs" />
     <Compile Remove="src/Activity/WindowsShortcutsProvider.cs" />
     <Compile Remove="src/Platform/Radios/WindowsRadioProvider.cs" />
+    <Compile Remove="src/Assist/Identity/WindowsDeviceIdentityKeyStore.cs" />
+    <Compile Remove="src/Platform/Clipboard/History/WindowsClipboardSurface.cs" />
   </ItemGroup>
 
   <!-- Foreign-platform providers are dropped from a published single-RID binary
@@ -949,6 +1068,7 @@
     <Compile Remove="src/Platform/Displays/MacDisplayTopologyProvider.cs" />
     <Compile Remove="src/Platform/Mac/MacAppBootstrap.cs" />
     <Compile Remove="src/Platform/Mac/MacAppWindow.cs" />
+    <Compile Remove="src/Platform/Mac/MacHotkeyRegistrar.cs" />
     <Compile Remove="src/Platform/Mac/MachStats.cs" />
     <Compile Remove="src/Platform/Mac/MacNotify.cs" />
     <Compile Remove="src/Platform/Mac/MacOverlayHostLauncher.cs" />
@@ -966,6 +1086,7 @@
     <Compile Remove="src/Peripherals/Hid/MacHidEnumerator.cs" />
     <Compile Remove="src/Peripherals/Hid/MacHidNative.cs" />
     <Compile Remove="src/Sensors/MacSensorProvider.cs" />
+    <Compile Remove="src/Platform/Clipboard/History/MacClipboardSurface.cs" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(RuntimeIdentifier)' != '' AND !$(RuntimeIdentifier.StartsWith('linux'))">
@@ -976,10 +1097,12 @@
     <Compile Remove="src/Activity/LinuxVolumeProvider.cs" />
     <Compile Remove="src/Cooling/LinuxFanControlProvider.cs" />
     <Compile Remove="src/Cooling/LinuxLiquidctlProvider.cs" />
+    <Compile Remove="src/Cooling/LiquidctlOwnership.cs" />
     <Compile Remove="src/Cooling/LinuxNvidiaFanProvider.cs" />
     <Compile Remove="src/Cooling/Nvml.cs" />
     <Compile Remove="src/Devices/Detection/LinuxUsbEnumerator.cs" />
     <Compile Remove="src/Lifecycle/LinuxStartupProvider.cs" />
+    <Compile Remove="src/Platform/Clipboard/History/LinuxClipboardSurface.cs" />
     <Compile Remove="src/Panel/LinuxDesktopWallpaperProvider.cs" />
     <Compile Remove="src/Lighting/Capture/LinuxScreenCastHelper.cs" />
     <Compile Remove="src/Lighting/Capture/LinuxScreenCastPortal.cs" />
@@ -997,6 +1120,10 @@
     <Compile Remove="src/Peripherals/Keeb/LinuxInputter.cs" />
     <Compile Remove="src/Peripherals/LianLiWireless/LinuxSlv3Discovery.cs" />
     <Compile Remove="src/Peripherals/LianLiWireless/LinuxSlv3Transport.cs" />
+    <Compile Remove="src/Peripherals/LianLiWireless/LinuxSlv3Lcd.cs" />
+    <Compile Remove="src/Peripherals/LinuxUsb/LinuxUsbfs.cs" />
+    <Compile Remove="src/Peripherals/Nzxt/LinuxKrakenLcdTransport.cs" />
+    <Compile Remove="src/Peripherals/BulkPanels/LinuxBulkUsbPipe.cs" />
     <Compile Remove="src/Platform/Displays/LinuxDisplayBrightnessProvider.cs" />
     <Compile Remove="src/Platform/Displays/LinuxDisplayOrientationProvider.cs" />
     <Compile Remove="src/Platform/Displays/LinuxDisplayTopologyProvider.cs" />
@@ -1004,14 +1131,29 @@
     <Compile Remove="src/Platform/Linux/DBus/DBusTypes.cs" />
     <Compile Remove="src/Platform/Linux/LinuxBrowsers.cs" />
     <Compile Remove="src/Platform/Linux/LinuxKWinPanelPlacement.cs" />
+    <Compile Remove="src/Platform/Linux/KWinScriptInstall.cs" />
+    <Compile Remove="src/Platform/Linux/KWinLegacyRepair.cs" />
     <Compile Remove="src/Platform/Linux/LinuxNotify.cs" />
     <Compile Remove="src/Platform/Linux/LinuxOverlayHost.cs" />
     <Compile Remove="src/Platform/Linux/LinuxScreenInhibit.cs" />
     <Compile Remove="src/Platform/Linux/LinuxPanelKioskHost.cs" />
+    <Compile Remove="src/Platform/Linux/LinuxY70DisplayWatcher.cs" />
+    <Compile Remove="src/Platform/Linux/LinuxInputDevices.cs" />
+    <Compile Remove="src/Platform/Linux/LinuxHyprlandTouchMap.cs" />
+    <Compile Remove="src/Platform/Linux/LinuxHyprlandPanelPlacement.cs" />
+    <Compile Remove="src/Platform/Linux/HyprlandIpc.cs" />
     <Compile Remove="src/Platform/Linux/LinuxPerformanceProvider.cs" />
     <Compile Remove="src/Platform/Linux/LinuxResumeListener.cs" />
+    <Compile Remove="src/Platform/Linux/LinuxShutdownInhibitor.cs" />
     <Compile Remove="src/Platform/Linux/LinuxSession.cs" />
+    <Compile Remove="src/Platform/Linux/LinuxStreamRenderHost.cs" />
+    <Compile Remove="src/Platform/Linux/Render/CdpPipeClient.cs" />
+    <Compile Remove="src/Platform/Linux/Render/HeadlessBrowser.cs" />
+    <Compile Remove="src/Platform/Linux/Render/PanelRenderSession.cs" />
+    <Compile Remove="src/Platform/Linux/Render/RawFrameIngestClient.cs" />
     <Compile Remove="src/Platform/Linux/LinuxX11Outputs.cs" />
+    <Compile Remove="src/Platform/Linux/LinuxKeyInputGate.cs" />
+    <Compile Remove="src/Platform/Linux/LinuxKeyPressWatcher.cs" />
     <Compile Remove="src/Platform/Linux/LinuxSysfs.cs" />
     <Compile Remove="src/Platform/Linux/LinuxSystemAccentProvider.cs" />
     <Compile Remove="src/Platform/Linux/LinuxTrayHost.cs" />
@@ -1106,7 +1248,13 @@
     </PropertyGroup>
     <Message Text="Publishing nexus-overlay (desktop widget host) -&gt; $(_OverlayPublishDir)" Importance="high" />
     <!-- The overlay's ILC output carries nexus-overlay.pdb; never copy it into publish. -->
-    <Exec Command="dotnet publish &quot;$(_OverlayProject)&quot; -c Release -r win-x64 --self-contained true -p:CopyOutputSymbolsToPublishDirectory=false -o &quot;$(_OverlayPublishDirArg)&quot;" />
+    <!-- The dotnet running this build, not PATH's: global.json pins an SDK a
+         machine-wide dotnet may lack. -->
+    <PropertyGroup>
+      <_OverlayDotnet>$(DOTNET_HOST_PATH)</_OverlayDotnet>
+      <_OverlayDotnet Condition="'$(_OverlayDotnet)' == ''">dotnet</_OverlayDotnet>
+    </PropertyGroup>
+    <Exec Command="&quot;$(_OverlayDotnet)&quot; publish &quot;$(_OverlayProject)&quot; -c Release -r win-x64 --self-contained true -p:CopyOutputSymbolsToPublishDirectory=false -o &quot;$(_OverlayPublishDirArg)&quot;" />
     <Error Condition="!Exists('$(_OverlayPublishDir)nexus-overlay.exe')"
            Text="Overlay publish completed without the host EXE at $(_OverlayPublishDir)nexus-overlay.exe. Desktop widgets will not run." />
     <Error Condition="!Exists('$(_OverlayPublishDir)WebView2Loader.dll')"
@@ -1126,7 +1274,7 @@
   <PropertyGroup>
     <_NexusIsCiBuild>false</_NexusIsCiBuild>
     <_NexusIsCiBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</_NexusIsCiBuild>
-    <_NexusDevVersion>3.0.0-dev</_NexusDevVersion>
+    <_NexusDevVersion>99.0.0-dev</_NexusDevVersion>
   </PropertyGroup>
 
   <!-- Drive the exe's Win32 file/product version from VERSION; without this the
@@ -1149,9 +1297,10 @@
   </PropertyGroup>
 
   <!-- Bake VERSION file contents as the build version. Local (non-CI) builds
-       report 3.0.0-dev instead, so a dev build is never mistaken for the
-       committed release version; falls back to 3.0.0-beta.0 only if -dev
-       ever breaks VersionCompare/UpdateService (see VersionCompareTests). -->
+       report the _NexusDevVersion stamp instead, which outranks every public
+       release so the updater never applies a staged one over a dev build
+       (DevBuildStampTests pins this); the -dev suffix keeps
+       StoreCatalogProxy.ClientVersion treating it as a placeholder. -->
   <Target Name="SetGitVersion" BeforeTargets="CoreCompile">
     <PropertyGroup>
       <VersionFilePath>$(MSBuildThisFileDirectory)VERSION</VersionFilePath>
@@ -1176,7 +1325,7 @@
        the CI secret store and in obj/. Always written (empty when absent) so
        BuildInfo.ClientToken resolves in every configuration. -->
   <Target Name="SetClientCredential" BeforeTargets="CoreCompile">
-    <WriteLinesToFile File="$(IntermediateOutputPath)ClientCredential.g.cs" Lines="namespace Nexus.Service { internal static partial class BuildInfo { public const string ClientToken = &quot;$(NexusClientToken)&quot;%3B public const string PostHogKey = &quot;$(NexusPostHogKey)&quot;%3B public const string KlipyKey = &quot;$(NexusKlipyKey)&quot;%3B } }" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <WriteLinesToFile File="$(IntermediateOutputPath)ClientCredential.g.cs" Lines="namespace Nexus.Service { internal static partial class BuildInfo { public const string ClientToken = &quot;$(NexusClientToken)&quot;%3B public const string KlipyKey = &quot;$(NexusKlipyKey)&quot;%3B } }" Overwrite="true" WriteOnlyWhenDifferent="true" />
     <ItemGroup>
       <Compile Include="$(IntermediateOutputPath)ClientCredential.g.cs" />
     </ItemGroup>

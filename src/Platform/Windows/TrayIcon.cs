@@ -2,6 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Threading;
+using Nexus.Service.Localization;
 
 namespace Nexus.Service.Platform.Windows;
 
@@ -21,6 +22,8 @@ public static class TrayIcon
     private const int NIF_TIP = 0x04;
     private const int NIF_INFO = 0x10;   // szInfo/szInfoTitle carry a balloon
     private const int NIIF_INFO = 0x01;  // info (i) glyph on the balloon
+    private const int NIIF_WARNING = 0x02;
+    private const int NIIF_ERROR = 0x03;
     private const int WM_USER = 0x0400;
     private const int WM_TRAYICON = WM_USER + 88;
     // Shell balloon notifications arrive through the same WM_TRAYICON
@@ -37,11 +40,14 @@ public static class TrayIcon
     private const int IDM_OPEN_SETTINGS = 2;
     private const int IDM_SHUTDOWN = 3;
     private const int IDM_OPEN_DEVICES = 4;
+    private const int IDM_PERF_OVERLAY = 5;
+    private const int IDM_INSTALL_PROBLEM = 6;
     // Profile command ids occupy [IDM_PROFILE_BASE, IDM_PROFILE_BASE + count).
     // 0x100 stays well clear of the fixed IDM_* ids above.
     private const int IDM_PROFILE_BASE = 0x100;
     private const int MF_STRING = 0x0000;
     private const int MF_SEPARATOR = 0x0800;
+    private const int MF_GRAYED = 0x0001;
     private const int MF_CHECKED = 0x0008;
     private const int MF_UNCHECKED = 0x0000;
     private const int MF_POPUP = 0x0010;
@@ -179,13 +185,13 @@ public static class TrayIcon
     private static Action? _onExit;
     private static Action? _onTogglePanel;
     private static Func<bool>? _isPanelRunning;
-    private static Action? _onToggleOverlayTopmost;
-    private static Func<bool>? _isOverlayTopmost;
-    private static Func<bool>? _hasOverlayWidgets;
     private static Action? _onToggleAutostart;
     private static Func<bool>? _isAutostartEnabled;
     private static Func<(System.Collections.Generic.IReadOnlyList<(string Id, string Name)> Items, string ActiveId)>? _getProfiles;
     private static Action<string>? _onSwitchProfile;
+    private static Func<string, bool>? _isProfileLocked;
+    private static Func<bool>? _isPerfOverlayEnabled;
+    private static Action? _onTogglePerfOverlay;
     // Rebuilt on every right-click menu open; maps submenu index to profile id.
     private static readonly System.Collections.Generic.List<string> _profileMenuIds = new();
     private static WndProcDelegate? _pinnedProc; // prevent GC
@@ -236,16 +242,6 @@ public static class TrayIcon
         _isAutostartEnabled = isEnabled;
     }
 
-    public static void ConfigureDesktop(
-        Action onToggleOverlayTopmost,
-        Func<bool> isOverlayTopmost,
-        Func<bool> hasOverlayWidgets)
-    {
-        _onToggleOverlayTopmost = onToggleOverlayTopmost;
-        _isOverlayTopmost = isOverlayTopmost;
-        _hasOverlayWidgets = hasOverlayWidgets;
-    }
-
     /// <summary>
     /// Wire the "Profiles" submenu. <paramref name="getProfiles"/> is called on
     /// each right-click; <paramref name="onSwitchProfile"/> is called with the
@@ -253,11 +249,33 @@ public static class TrayIcon
     /// </summary>
     public static void ConfigureProfiles(
         Func<(System.Collections.Generic.IReadOnlyList<(string Id, string Name)> Items, string ActiveId)> getProfiles,
-        Action<string> onSwitchProfile)
+        Action<string> onSwitchProfile,
+        Func<string, bool>? isLocked = null)
     {
         _getProfiles = getProfiles;
         _onSwitchProfile = onSwitchProfile;
+        _isProfileLocked = isLocked;
     }
+
+    /// <summary>
+    /// Wire the checkable "Performance overlay" item. <paramref name="isEnabled"/> is read each
+    /// time the menu opens (the menu is rebuilt per right-click), so the checkmark always follows
+    /// the setting; <paramref name="onToggle"/> flips it. Both run on the tray window thread.
+    /// </summary>
+    public static void ConfigurePerfOverlay(Func<bool> isEnabled, Action onToggle)
+    {
+        _isPerfOverlayEnabled = isEnabled;
+        _onTogglePerfOverlay = onToggle;
+    }
+
+    // Set by the service when the installed files fail their integrity check. The
+    // dashboard cannot render then, so the tray is the surface that stays reachable.
+    private static volatile bool _installProblem;
+
+    /// <summary>Show or remove the damaged-install menu item, which opens the download page.</summary>
+    public static void SetInstallProblem(bool active) => _installProblem = active;
+
+    private const string InstallProblemUrl = "https://hellonexus.com/download";
 
     public static void Show(int servicePort, Action onExit, Action? onTogglePanel = null, Func<bool>? isPanelRunning = null)
     {
@@ -334,7 +352,7 @@ public static class TrayIcon
                         // service's connect-time push, or the retry poll
                         // re-attempts; latching it true here is what stranded
                         // the icon invisible until a manual off/on toggle.
-                        DiagFile("NIM_ADD failed; shell tray not ready");
+                        DiagFile("NIM_ADD failed; shell tray not ready", warn: true);
                         StartIconRetry();
                     }
                 }
@@ -418,7 +436,7 @@ public static class TrayIcon
             ApplyDisplayWatch();
             RegisterScreenOffTimeoutWatch(hwnd);
             var sessionWatch = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
-            if (!sessionWatch) DiagFile($"session lock watch: register failed ({Marshal.GetLastWin32Error()})");
+            if (!sessionWatch) DiagFile($"session lock watch: register failed ({Marshal.GetLastWin32Error()})", warn: true);
             _sessionWatchActive = sessionWatch;
             _taskbarCreatedMsg = RegisterWindowMessage("TaskbarCreated");
 
@@ -454,13 +472,13 @@ public static class TrayIcon
             }
 
             nid.hIcon = hIcon;
-            nid.szTip = "Nexus";
             // ByValTStr fields must be non-null before marshaling.
             nid.szInfo = string.Empty;
             nid.szInfoTitle = string.Empty;
 
             lock (_sync)
             {
+                nid.szTip = "Nexus";
                 _nid = nid;
                 _iconDataReady = true;
                 ApplyIconVisibilityNoThrow();
@@ -520,7 +538,7 @@ public static class TrayIcon
             var guid = setting;
             if (RegisterPowerSettingNotification(hwnd, ref guid, DEVICE_NOTIFY_WINDOW_HANDLE) == IntPtr.Zero)
             {
-                DiagFile($"screen-off timeout watch: register {setting} failed ({Marshal.GetLastWin32Error()})");
+                DiagFile($"screen-off timeout watch: register {setting} failed ({Marshal.GetLastWin32Error()})", warn: true);
             }
         }
     }
@@ -557,23 +575,18 @@ public static class TrayIcon
         }
     }
 
-    private static void DiagFile(string msg)
+    private static void DiagFile(string msg, bool warn = false)
     {
         // Co-located with nexus-service.log under the canonical logs dir, which
         // both LocalSystem and the user-session helper can write (each owns the
         // file it creates).
         try
         {
-            var dir = Nexus.Service.Platform.ServiceLog.LogsDirectory;
-            System.IO.Directory.CreateDirectory(dir);
-            using var fs = new System.IO.FileStream(
-                System.IO.Path.Combine(dir, "nexus-tray.log"),
-                System.IO.FileMode.Append,
-                System.IO.FileAccess.Write,
-                System.IO.FileShare.ReadWrite);
-            var line = $"{DateTime.Now:HH:mm:ss.fff} [TrayIcon p{Environment.ProcessId}] {msg}\n";
-            var bytes = System.Text.Encoding.UTF8.GetBytes(line);
-            fs.Write(bytes, 0, bytes.Length);
+            var line = Nexus.Service.Platform.LogLineFormat.Line(
+                DateTime.UtcNow,
+                warn ? Nexus.Service.Platform.LogLineFormat.Warn : Nexus.Service.Platform.LogLineFormat.Info,
+                "tray", msg, Environment.ProcessId, newline: true);
+            Nexus.Service.Platform.ServiceLog.AppendUserSessionLog("nexus-tray.log", System.Text.Encoding.UTF8.GetBytes(line));
         }
         catch { }
     }
@@ -604,9 +617,21 @@ public static class TrayIcon
                     // in Settings flow through without restarting the service.
                     ApplyImmersiveTheme();
                     var menu = CreatePopupMenu();
-                    AppendMenu(menu, MF_STRING, IDM_OPEN_APP, "Open");
-                    AppendMenu(menu, MF_STRING, IDM_OPEN_SETTINGS, "Settings");
-                    AppendMenu(menu, MF_STRING, IDM_OPEN_DEVICES, "Devices");
+                    if (_installProblem)
+                    {
+                        AppendMenu(menu, MF_STRING, IDM_INSTALL_PROBLEM, ServiceText.Get("tray.installProblem"));
+                        AppendMenu(menu, MF_SEPARATOR, 0, string.Empty);
+                    }
+                    AppendMenu(menu, MF_STRING, IDM_OPEN_APP, ServiceText.Get("tray.open"));
+                    AppendMenu(menu, MF_STRING, IDM_OPEN_SETTINGS, ServiceText.Get("tray.settings"));
+                    AppendMenu(menu, MF_STRING, IDM_OPEN_DEVICES, ServiceText.Get("tray.devices"));
+                    if (_isPerfOverlayEnabled is not null)
+                    {
+                        var perfEnabled = false;
+                        try { perfEnabled = _isPerfOverlayEnabled(); }
+                        catch { /* unchecked on any read failure */ }
+                        AppendMenu(menu, MF_STRING | (perfEnabled ? MF_CHECKED : MF_UNCHECKED), IDM_PERF_OVERLAY, ServiceText.Get("tray.perfOverlay"));
+                    }
                     var profilesPos = -1;
                     _profileMenuIds.Clear();
                     if (_getProfiles is not null)
@@ -620,20 +645,20 @@ public static class TrayIcon
                                 for (var i = 0; i < items.Count; i++)
                                 {
                                     var (id, name) = items[i];
-                                    var flags = MF_STRING | (id == activeId ? MF_CHECKED : MF_UNCHECKED);
+                                    var flags = MF_STRING | (id == activeId ? MF_CHECKED : MF_UNCHECKED) | (_isProfileLocked?.Invoke(id) == true ? MF_GRAYED : 0);
                                     AppendMenu(sub, flags, IDM_PROFILE_BASE + i, name);
                                     _profileMenuIds.Add(id);
                                 }
                                 // Leading, not trailing: an absent Profiles submenu must not leave a doubled rule above "Shut down".
                                 AppendMenu(menu, MF_SEPARATOR, 0, string.Empty);
-                                AppendMenu(menu, MF_POPUP, sub, "Profiles");
+                                AppendMenu(menu, MF_POPUP, sub, ServiceText.Get("tray.profiles"));
                                 profilesPos = GetMenuItemCount(menu) - 1;
                             }
                         }
                         catch { /* omit submenu on any fetch failure */ }
                     }
                     AppendMenu(menu, MF_SEPARATOR, 0, string.Empty);
-                    AppendMenu(menu, MF_STRING, IDM_SHUTDOWN, "Shut down");
+                    AppendMenu(menu, MF_STRING, IDM_SHUTDOWN, ServiceText.Get("tray.shutDown"));
                     var glyphBitmaps = AttachMenuGlyphs(menu, profilesPos);
                     SetForegroundWindow(hwnd);
                     TrackPopupMenu(menu, 0, pt.X, pt.Y, 0, hwnd, IntPtr.Zero);
@@ -671,7 +696,7 @@ public static class TrayIcon
                     }
                     if (folder is not null && System.IO.Directory.Exists(folder))
                     {
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        Nexus.Service.Platform.ShellLauncher.Default.Start(new System.Diagnostics.ProcessStartInfo
                         {
                             FileName = folder,
                             UseShellExecute = true,
@@ -741,7 +766,23 @@ public static class TrayIcon
                 }
                 else if (id == IDM_OPEN_DEVICES)
                 {
-                    OpenLocalWindow(servicePort: 0, path: "/system/devices");
+                    OpenLocalWindow(servicePort: 0, path: "/system/hardware");
+                }
+                else if (id == IDM_INSTALL_PROBLEM)
+                {
+                    try
+                    {
+                        Nexus.Service.Platform.ShellLauncher.Default.Start(new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName = InstallProblemUrl,
+                            UseShellExecute = true,
+                        });
+                    }
+                    catch { }
+                }
+                else if (id == IDM_PERF_OVERLAY)
+                {
+                    try { _onTogglePerfOverlay?.Invoke(); } catch { }
                 }
                 else if (id == IDM_SHUTDOWN)
                 {
@@ -803,11 +844,32 @@ public static class TrayIcon
     private static void OpenDashboard(int servicePort = 0, string path = "/")
     {
         var port = ResolveDashboardPort(servicePort);
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        Nexus.Service.Platform.ShellLauncher.Default.Start(new System.Diagnostics.ProcessStartInfo
         {
             FileName = $"http://localhost:{port}{path}",
             UseShellExecute = true,
         });
+    }
+
+    /// <summary>
+    /// Global hotkey entry: minimizes the dashboard window (the overlay-hosted one,
+    /// else a standalone Edge app window) when it is the foreground window, and
+    /// otherwise opens or focuses it exactly as the tray's Open item does.
+    /// </summary>
+    public static void ToggleLocalWindow()
+    {
+        try
+        {
+            var dash = FindWindow(OverlayDashboardClassName, null);
+            var target = dash != IntPtr.Zero ? dash : FindExistingNexusAppWindow();
+            if (target != IntPtr.Zero && IsWindowVisible(target) && !IsIconic(target) && GetForegroundWindow() == target)
+            {
+                ShowWindow(target, SW_MINIMIZE);
+                return;
+            }
+        }
+        catch { /* fall through to open */ }
+        OpenLocalWindow();
     }
 
     public static void OpenLocalWindow(int servicePort = 0, string path = "/")
@@ -886,13 +948,33 @@ public static class TrayIcon
             }
 
             var url = $"http://localhost:{port}{path}";
-            // Isolated profile dir under ProgramData so Authenticated Users can
-            // read/write it without a roaming-profile redirect. Mirrors the
-            // panel-kiosk launcher's location convention.
-            var userDataDir = System.IO.Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                "Nexus", "DashboardEdge");
-            try { System.IO.Directory.CreateDirectory(userDataDir); } catch { /* best-effort */ }
+            // Per-user scoped profile dir inside %ProgramData%\Nexus\DashboardEdge\<userSid>.
+            // Provisioned on demand by the service (non-inherited ACL: SYSTEM, Administrators,
+            // and this interactive user only) with zero access to protected parent files.
+            var dataRoot = Nexus.Service.Persistence.NexusDataPaths.NexusRoot();
+            string userDataDir;
+            var dirReady = true;
+            using (var currentIdentity = System.Security.Principal.WindowsIdentity.GetCurrent())
+            {
+                var userSid = currentIdentity.User;
+                userDataDir = userSid is not null
+                    ? Nexus.Service.Platform.WindowsDirectorySecurity.DashboardEdgeDir(dataRoot, userSid)
+                    : System.IO.Path.Combine(dataRoot, "DashboardEdge");
+                if (userSid is not null
+                    && (Nexus.Service.Platform.WindowsDirectorySecurity.IsLocalSystem()
+                        || Nexus.Service.Platform.ProcessElevation.GetCurrent().IsElevated))
+                {
+                    dirReady = Nexus.Service.Platform.WindowsDirectorySecurity.EnsureUserDashboardEdgeDir(dataRoot, userSid.Value);
+                }
+            }
+            if (!dirReady
+                || !System.IO.Directory.Exists(userDataDir)
+                || Nexus.Service.Platform.WindowsDirectorySecurity.IsReparsePoint(userDataDir))
+            {
+                DiagFile($"DashboardEdge dir unavailable ({userDataDir}), falling back to default browser");
+                OpenDashboard(port, path);
+                return;
+            }
 
             var psi = new System.Diagnostics.ProcessStartInfo
             {
@@ -918,14 +1000,14 @@ public static class TrayIcon
             psi.ArgumentList.Add("--disable-infobars");
             try
             {
-                var p = System.Diagnostics.Process.Start(psi);
+                var p = Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
                 _lastSpawnUtc = DateTime.UtcNow;
                 DiagFile($"Edge --app spawned pid={p?.Id.ToString() ?? "null"}");
             }
             catch (Exception ex)
             {
                 DiagFile($"Edge --app failed: {ex.Message}, falling back to default browser");
-                OpenDashboard(port);
+                OpenDashboard(port, path);
             }
         }
     }
@@ -980,9 +1062,9 @@ public static class TrayIcon
     public static void ShowPairBalloon(string deviceLabel)
     {
         var text = string.IsNullOrWhiteSpace(deviceLabel)
-            ? "A phone wants to connect. Click to review."
-            : $"{deviceLabel} wants to connect. Click to review.";
-        ModifyBalloon("Nexus pairing request", text, BalloonKind.Pair, folderPath: null);
+            ? ServiceText.Get("balloon.pairPhone")
+            : ServiceText.Get("balloon.pairDevice", deviceLabel);
+        ModifyBalloon(ServiceText.Get("balloon.pairTitle"), text, BalloonKind.Pair, folderPath: null);
     }
 
     /// <summary>
@@ -1002,23 +1084,28 @@ public static class TrayIcon
     private static string? _noticeFolderPath;
     private static string? _noticeWindowPath;
 
+    // NOTIFYICONDATAW szInfo and szInfoTitle are fixed buffers that include the terminator; these leave room for it.
+    private const int BalloonTextMax = 255;
+    private const int BalloonTitleMax = 63;
+
     /// <summary>
     /// Generic one-shot balloon (incoming transfers, future notices). Same
     /// best-effort semantics as <see cref="ShowPairBalloon"/>: no-op while the
     /// tray icon is hidden - and while a pairing balloon is pending, which is
     /// time-sensitive and must not lose its click routing to a notice.
     /// </summary>
-    public static void ShowNoticeBalloon(string title, string text, string? folderPath, string? windowPath = null)
+    public static void ShowNoticeBalloon(string title, string text, string? folderPath, string? windowPath = null, string? severity = null)
     {
         var folder = string.IsNullOrEmpty(folderPath) ? null : folderPath;
         // The click hint is appended here, not by the notice producer - other
         // platforms' notifications (macOS osascript) have no click action.
         if (folder is not null)
         {
-            text = $"{text} Click to open the folder.";
+            var hint = ServiceText.Get("balloon.clickFolder");
+            text = $"{ServiceText.Clip(text, BalloonTextMax - hint.Length - 1)} {hint}";
         }
         ModifyBalloon(title, text, BalloonKind.Notice, folder, notWhileKind: BalloonKind.Pair,
-            windowPath: string.IsNullOrEmpty(windowPath) ? null : windowPath);
+            windowPath: string.IsNullOrEmpty(windowPath) ? null : windowPath, infoFlags: InfoFlagsFor(severity));
     }
 
     /// <summary>
@@ -1029,12 +1116,20 @@ public static class TrayIcon
     public static void ShowUpdateReadyBalloon(string version)
     {
         ModifyBalloon(
-            $"Nexus {version} is ready",
-            "Click to install the update.",
+            ServiceText.Get("balloon.updateTitle", version),
+            ServiceText.Get("balloon.updateText"),
             BalloonKind.UpdateReady,
             folderPath: null,
             notWhileKind: BalloonKind.Pair);
     }
+
+    /// <summary>Warning glyph for a "watch" notice, error glyph for "act"; anything else keeps the info glyph.</summary>
+    internal static int InfoFlagsFor(string? severity) => severity switch
+    {
+        "watch" => NIIF_WARNING,
+        "act" => NIIF_ERROR,
+        _ => NIIF_INFO,
+    };
 
     private static void ModifyBalloon(
         string title,
@@ -1043,7 +1138,8 @@ public static class TrayIcon
         string? folderPath,
         BalloonKind? onlyIfKind = null,
         BalloonKind? notWhileKind = null,
-        string? windowPath = null)
+        string? windowPath = null,
+        int infoFlags = NIIF_INFO)
     {
         lock (_sync)
         {
@@ -1068,9 +1164,9 @@ public static class TrayIcon
             {
                 var nid = _nid;
                 nid.uFlags = NIF_INFO;
-                nid.szInfo = text ?? string.Empty;
-                nid.szInfoTitle = title ?? string.Empty;
-                nid.dwInfoFlags = NIIF_INFO;
+                nid.szInfo = ServiceText.Clip(text, BalloonTextMax);
+                nid.szInfoTitle = ServiceText.Clip(title, BalloonTitleMax);
+                nid.dwInfoFlags = infoFlags;
                 Shell_NotifyIcon(NIM_MODIFY, ref nid);
             }
             catch { /* tray is non-critical */ }
@@ -1753,6 +1849,8 @@ public static class TrayIcon
 
     // Single-instance window focus path
     private const int SW_RESTORE = 9;
+    private const int SW_MINIMIZE = 6;
+    [DllImport("user32")] private static extern IntPtr GetForegroundWindow();
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate bool EnumWindowsDelegate(IntPtr hwnd, IntPtr lParam);
     [DllImport("user32")] private static extern bool EnumWindows(EnumWindowsDelegate enumProc, IntPtr lParam);

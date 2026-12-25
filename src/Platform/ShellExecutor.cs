@@ -31,17 +31,49 @@ public static class ShellExecutor
             // it never writes / never closes stdout (e.g. /bin/sleep), making
             // the timeoutMs cap useless.
             var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            // Stderr is redirected too: a tool that fills its pipe would otherwise stall until the timeout.
+            var stderrTask = proc.StandardError.ReadToEndAsync();
             if (!proc.WaitForExit(timeoutMs))
             {
                 Console.Error.WriteLine($"[shell] timeout ({timeoutMs}ms) waiting for {fileName} {string.Join(' ', args)}");
                 try { proc.Kill(entireProcessTree: true); } catch { }
             }
+            // Observed so a faulted read cannot surface later as an unobserved task exception.
+            try { stderrTask.Wait(1000); } catch { }
             try { return stdoutTask.GetAwaiter().GetResult(); }
             catch { return string.Empty; }
         }
         catch
         {
             return string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// Like <see cref="Run(string, int, string[])"/> but reports whether the process finished in time and exited cleanly, so a caller can refuse to
+    /// keep the truncated output of a run that timed out or failed.
+    /// </summary>
+    public static (string Output, bool Ok) RunChecked(string fileName, int timeoutMs, params string[] args)
+    {
+        try
+        {
+            var psi = BuildPsi(fileName, args);
+            using var proc = Process.Start(psi);
+            if (proc is null)
+                return (string.Empty, false);
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var finished = proc.WaitForExit(timeoutMs);
+            if (!finished)
+            {
+                Console.Error.WriteLine($"[shell] timeout ({timeoutMs}ms) waiting for {fileName} {string.Join(' ', args)}");
+                try { proc.Kill(entireProcessTree: true); } catch { }
+            }
+            var output = stdoutTask.GetAwaiter().GetResult();
+            return (output, finished && proc.ExitCode == 0);
+        }
+        catch
+        {
+            return (string.Empty, false);
         }
     }
 
@@ -230,6 +262,8 @@ public static class ShellExecutor
         };
         foreach (var a in args)
             psi.ArgumentList.Add(a);
+        if (ShellLauncher.IsDesktopOpener(fileName))
+            ShellLauncher.ThrowIfBlocked(psi);
         return psi;
     }
 }

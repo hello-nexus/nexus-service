@@ -34,13 +34,13 @@ internal static class McpTestHarness
         return new IMcpTool[]
         {
             new GetSystemOverviewTool(sensors, fans, store),
-            new GetSensorsTool(sensors),
+            new GetSensorsTool(sensors, store),
             new GetCoolingStateTool(fans, store),
             new GetLightingStateTool(lighting, engine, store),
             new ApplyCoolingPresetTool(fans, store, hub),
             new SetGlobalFanSpeedTool(curves, fans, store, hub),
             new SetFanCurveTool(curves, fans, store, hub),
-            new ApplyLightingScenarioTool(lighting, hub),
+            new ApplyLightingScenarioTool(lighting, store, hub),
             new SetStaticColorTool(lighting, hub),
             new SetBrightnessTool(store, hub),
             new StopLightingTool(lighting, hub),

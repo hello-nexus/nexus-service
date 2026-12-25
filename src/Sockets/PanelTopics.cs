@@ -16,6 +16,8 @@ public static class PanelTopics
     /// <summary>Revision ping when GET /monitoring/smart-poll's <c>active</c> flips; subscribers refetch it.</summary>
     public const string SmartPoll = "smart-poll";
     public const string Lighting = "lighting";
+    /// <summary>Revision ping when the keeb's one brightness changes; the device page refetches GET /keeb/settings.</summary>
+    public const string Keeb = "keeb";
     public const string Cooling = "cooling";
     public const string Volume = "volume";
     /// <summary>
@@ -37,7 +39,16 @@ public static class PanelTopics
     /// /gallery/items, which carries both.
     /// </summary>
     public const string Gallery = "gallery";
+    /// <summary>
+    /// Calendar sources, settings or synced events changed. A revision ping only;
+    /// subscribers refetch the calendar routes (no event data on the wire).
+    /// </summary>
+    public const string Calendar = "calendar";
+    /// <summary>Reminder lists or items changed. A revision ping only; subscribers refetch GET /api/reminders.</summary>
+    public const string Reminders = "reminders";
     public const string CoolingWarnings = "cooling/warnings";
+    /// <summary>Restricted mode (active while Windows is in OOBE), payload <c>{ "restricted": bool }</c>; snapshot on subscribe, broadcast on change.</summary>
+    public const string SystemSession = "system/session";
     public const string PanelDevice = "panel/device";
     /// <summary>
     /// Display topology or monitor-panel assignment changed. Subscribers
@@ -70,6 +81,12 @@ public static class PanelTopics
     public const string Transfer = "transfer";
 
     /// <summary>
+    /// Clipboard history changed (item added, re-copied, removed, cleared, paused). Carries
+    /// the same payload GET /clipboard/history returns, inline; snapshot on subscribe.
+    /// </summary>
+    public const string ClipboardHistory = "clipboard-history";
+
+    /// <summary>
     /// OTA update status changed (an update became available or finished
     /// staging). Subscribers refetch GET /update/status so the sidebar banner
     /// shows on detection instead of waiting out the dashboard's 60s poll.
@@ -88,6 +105,73 @@ public static class PanelTopics
     /// Subscribers refetch GET /cloud/accounts.
     /// </summary>
     public const string CloudAccounts = "cloud/accounts";
+
+    /// <summary>
+    /// The shared PC setup record was saved. Subscribers refetch
+    /// GET /system/setup; the frame carries the saved revision so the writer
+    /// can skip its own echo.
+    /// </summary>
+    public const string SystemSetup = "system/setup";
+
+    public static void BroadcastSystemSetup(MultiplexHub hub, int rev)
+    {
+        if (!hub.TopicHasSubscribers(SystemSetup))
+            return;
+        var frame = new Models.Lighting.PcSetupChangedFrame { Rev = rev };
+        var env = WsEnvelope.Build(SystemSetup, frame, AppJsonContext.Default.PcSetupChangedFrame);
+        _ = hub.BroadcastTopicAsync(SystemSetup, env);
+    }
+
+    /// <summary>The 3D cooling layout was saved. Subscribers refetch GET /cooling/layout.</summary>
+    public const string CoolingLayout = "cooling/layout";
+
+    public static void BroadcastCoolingLayout(MultiplexHub hub, int rev)
+    {
+        if (!hub.TopicHasSubscribers(CoolingLayout))
+            return;
+        var frame = new Models.Cooling.CoolingLayoutChangedFrame { Rev = rev };
+        var env = WsEnvelope.Build(CoolingLayout, frame, AppJsonContext.Default.CoolingLayoutChangedFrame);
+        _ = hub.BroadcastTopicAsync(CoolingLayout, env);
+    }
+
+    /// <summary>This machine's case changed. Subscribers refetch GET /system/case.</summary>
+    public const string SystemCase = "system/case";
+
+    public static void BroadcastSystemCase(MultiplexHub hub, string? caseId)
+    {
+        if (!hub.TopicHasSubscribers(SystemCase))
+            return;
+        var frame = new Models.Activity.SystemCaseResponse { CaseId = caseId };
+        var env = WsEnvelope.Build(SystemCase, frame, AppJsonContext.Default.SystemCaseResponse);
+        _ = hub.BroadcastTopicAsync(SystemCase, env);
+    }
+
+    /// <summary>Sensor threshold alert states, carried inline; sent on state transitions and rule changes only, never per evaluation tick.</summary>
+    public const string SensorAlerts = "diagnostics/alerts";
+
+    public static ReadOnlyMemory<byte> BuildSensorAlerts(System.Collections.Generic.List<Diagnostics.Alerts.SensorAlertState> states) =>
+        WsEnvelope.Build(SensorAlerts, new Diagnostics.Alerts.SensorAlertsFrame { States = states }, AppJsonContext.Default.SensorAlertsFrame);
+
+    public static void BroadcastSensorAlerts(MultiplexHub hub, System.Collections.Generic.List<Diagnostics.Alerts.SensorAlertState> states)
+    {
+        if (!hub.TopicHasSubscribers(SensorAlerts))
+            return;
+        var frame = new Diagnostics.Alerts.SensorAlertsFrame { States = states };
+        var env = WsEnvelope.Build(SensorAlerts, frame, AppJsonContext.Default.SensorAlertsFrame);
+        _ = hub.BroadcastTopicAsync(SensorAlerts, env);
+    }
+
+    /// <summary>A settings, profile or profile-list file did not read in full, or the user dismissed the notice; subscribers refetch GET /system/load-problems.</summary>
+    public const string LoadProblems = "system/load-problems";
+
+    public static void BroadcastLoadProblems(MultiplexHub hub)
+    {
+        if (!hub.TopicHasSubscribers(LoadProblems))
+            return;
+        var frame = new Persistence.LoadProblemsChangedFrame { Revision = Now() };
+        var env = WsEnvelope.Build(LoadProblems, frame, AppJsonContext.Default.LoadProblemsChangedFrame);
+        _ = hub.BroadcastTopicAsync(LoadProblems, env);
+    }
 
     public static void BroadcastCloudAccounts(MultiplexHub hub)
     {
@@ -132,6 +216,15 @@ public static class PanelTopics
         var frame = new PrefsChangedFrame { Revision = Now() };
         var env = WsEnvelope.Build(Prefs, frame, AppJsonContext.Default.PrefsChangedFrame);
         _ = hub.BroadcastTopicAsync(Prefs, env);
+    }
+
+    public static void BroadcastKeeb(MultiplexHub hub)
+    {
+        if (!hub.TopicHasSubscribers(Keeb))
+            return;
+        var frame = new PrefsChangedFrame { Revision = Now() };
+        var env = WsEnvelope.Build(Keeb, frame, AppJsonContext.Default.PrefsChangedFrame);
+        _ = hub.BroadcastTopicAsync(Keeb, env);
     }
 
     public static void BroadcastLighting(MultiplexHub hub)
@@ -216,6 +309,24 @@ public static class PanelTopics
         var frame = new GalleryChangedFrame { Revision = Now() };
         var env = WsEnvelope.Build(Gallery, frame, AppJsonContext.Default.GalleryChangedFrame);
         _ = hub.BroadcastTopicAsync(Gallery, env);
+    }
+
+    public static void BroadcastReminders(MultiplexHub hub)
+    {
+        if (!hub.TopicHasSubscribers(Reminders))
+            return;
+        var frame = new Models.Reminders.ReminderChangedFrame { Revision = Now() };
+        var env = WsEnvelope.Build(Reminders, frame, AppJsonContext.Default.ReminderChangedFrame);
+        _ = hub.BroadcastTopicAsync(Reminders, env);
+    }
+
+    public static void BroadcastCalendar(MultiplexHub hub)
+    {
+        if (!hub.TopicHasSubscribers(Calendar))
+            return;
+        var frame = new Models.Calendar.CalendarChangedFrame { Revision = Now() };
+        var env = WsEnvelope.Build(Calendar, frame, AppJsonContext.Default.CalendarChangedFrame);
+        _ = hub.BroadcastTopicAsync(Calendar, env);
     }
 
     /// <summary>
@@ -353,6 +464,9 @@ public static class PanelTopics
     /// subscriber can react to nav/press live instead of only refetching.
     /// </summary>
     public const string StreamDeck = "streamdeck";
+
+    /// <summary>Global hotkey bindings and their registration status; payload is the GET /hotkeys body. Desktop sockets only.</summary>
+    public const string Hotkeys = "hotkeys";
 
     public static void BroadcastStreamDeck(MultiplexHub hub, Nexus.Service.Models.Peripherals.StreamDeck.StreamDeckChangedFrame frame)
     {

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Nexus.Service.Deck;
@@ -16,11 +17,14 @@ namespace Nexus.Service.Deck;
 [JsonConverter(typeof(DeckActionConverter))]
 public sealed class DeckAction
 {
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+
     /// <summary>
     /// launchApp | openFile | openFolder | openUrl | system | hotkey | text |
     /// power | audioOutput | audioInput | nexus | sequence | toggle | page |
-    /// pageIndicator | deckBrightness | deckSleep | hotkeySwitch | monitoring |
-    /// weather | playAudio.
+    /// pageIndicator | panelPage | deckBrightness | deckSleep | hotkeySwitch |
+    /// monitoring | weather | playAudio | soundpad.
     /// </summary>
     public string Type { get; set; } = "";
 
@@ -40,7 +44,7 @@ public sealed class DeckAction
     /// <summary>lock | sleep | shutdown | restart | logout.</summary>
     public string? PowerAction { get; set; }
 
-    /// <summary>audioOutput / audioInput device id.</summary>
+    /// <summary>audioOutput / audioInput device id, or panelPage target panel device id (unset targets the panel the deck sits on).</summary>
     public string? DeviceId { get; set; }
 
     public List<DeckSequenceStep>? Steps { get; set; }
@@ -51,10 +55,12 @@ public sealed class DeckAction
     public DeckAction? Off { get; set; }
     public DeckToggleState? State { get; set; }
 
-    /// <summary>page: next | prev | goto. deckBrightness: set | up | down.</summary>
+    /// <summary>page: next | prev | goto. panelPage: goto | next | prev. deckBrightness: set | up | down. soundpad: play | stop.</summary>
     public string? Op { get; set; }
     /// <summary>page goto: 0-based target page index.</summary>
     public int? Target { get; set; }
+    /// <summary>panelPage goto: stable PanelPage.id (never a positional index).</summary>
+    public string? PageId { get; set; }
     /// <summary>deckBrightness set: target percent, 0-100.</summary>
     public int? Value { get; set; }
     /// <summary>deckBrightness up/down: step percent; unset falls back to DeckActionExecutor.DeckBrightnessStep.</summary>
@@ -99,10 +105,16 @@ public sealed class DeckAction
 
     /// <summary>playAudio: playback volume percent, 0-100. Unset falls back to AudioFilePlayer's default.</summary>
     public int? Volume { get; set; }
+
+    /// <summary>soundpad play: 1-based index in Soundpad's "All sounds" list; Path holds the sound's file so a shifted index is re-found.</summary>
+    public int? SoundIndex { get; set; }
 }
 
 public sealed class DeckSystemAction
 {
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+
     /// <summary>
     /// volumeUp | volumeDown | volumeSet | muteToggle | mediaPlayPause |
     /// mediaNext | mediaPrev | brightnessUp | brightnessDown | brightnessSet |
@@ -122,25 +134,36 @@ public sealed class DeckSystemAction
 
 public sealed class DeckNexusAction
 {
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+
     /// <summary>
     /// rgbEffect | lightingBrightness | lightingPreset | fanProfile |
-    /// coolingPreset | y70Power | y70Brightness | y70Rotation.
+    /// coolingPreset | y70Power | y70Brightness | y70Rotation | toggleWindow |
+    /// lightingPowerToggle | lightingBrightnessStep | displayPreset | perfOverlayToggle |
+    /// perfOverlayNextPreset | tryxSource | deviceSetting.
     /// Op ids are the stored wire contract; nexus-web labels rgbEffect
     /// "Lighting effect" and fanProfile "Cooling mode".
     /// </summary>
     public string Op { get; set; } = "";
 
-    /// <summary>rgbEffect: animate | gif | screen. Absent means animate.</summary>
+    /// <summary>rgbEffect: animate | gif | screen. Absent means animate. tryxSource: gallery | presets | toggle. deviceSetting: set | toggle | step, absent means set.</summary>
     public string? Mode { get; set; }
     /// <summary>rgbEffect, mode animate.</summary>
     public string? Effect { get; set; }
-    /// <summary>lightingPreset (layout preset id), coolingPreset (saved preset id).</summary>
+    /// <summary>lightingPreset (layout preset id), coolingPreset (saved preset id), displayPreset (that display's saved preset id).</summary>
     public string? PresetId { get; set; }
     /// <summary>fanProfile: off | silent | balanced | turbo | max | custom.</summary>
     public string? Profile { get; set; }
-    /// <summary>lightingBrightness (0..1), y70Brightness (0..100).</summary>
+    /// <summary>lightingBrightness (0..1), y70Brightness (0..100), lightingBrightnessStep (signed fraction of full scale added to the master level). deviceSetting: the int value to set, or the signed step.</summary>
     public double? Value { get; set; }
-    /// <summary>y70Power.</summary>
+    /// <summary>displayPreset: the panel device record id whose preset is activated. deviceSetting: the settings device id.</summary>
+    public string? DeviceId { get; set; }
+    /// <summary>tryxSource: a specific clip name (gallery) or preset id (presets); absent picks the last one shown. deviceSetting, enum field: the option to set.</summary>
+    public string? Item { get; set; }
+    /// <summary>deviceSetting: the field name within the device's own settings (see GET /devices/settings).</summary>
+    public string? SettingId { get; set; }
+    /// <summary>y70Power. deviceSetting, bool field, mode set: the value.</summary>
     public bool? On { get; set; }
     /// <summary>y70Rotation.</summary>
     public string? Orientation { get; set; }
@@ -148,6 +171,9 @@ public sealed class DeckNexusAction
 
 public sealed class DeckSequenceStep
 {
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+
     public DeckAction Action { get; set; } = new();
     /// <summary>Milliseconds this step's action is held before release.</summary>
     public int? PressMs { get; set; }
@@ -157,6 +183,9 @@ public sealed class DeckSequenceStep
 
 public sealed class DeckToggleState
 {
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+
     /// <summary>mute | lightingPower | internal.</summary>
     public string Kind { get; set; } = "";
     /// <summary>lightingPower.</summary>
@@ -165,6 +194,9 @@ public sealed class DeckToggleState
 
 public sealed class DeckIcon
 {
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+
     /// <summary>lucide | emoji | app | image -> the uploaded image id (sha256 hex), served from /deck/images/{id}.</summary>
     public string Kind { get; set; } = "";
     public string Value { get; set; } = "";
@@ -172,8 +204,13 @@ public sealed class DeckIcon
 
 public sealed class DeckSlot
 {
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Unset falls back to an auto icon by action category.</summary>
     public DeckIcon? Icon { get; set; }
+    /// <summary>Id of the global hotkey binding that runs this key's action (see HotkeyTarget.Tag). Travels with the slot when it moves.</summary>
+    public string? HotkeyTag { get; set; }
     public string? Label { get; set; }
     /// <summary>Unset falls back to an auto color by action category.</summary>
     public string? Color { get; set; }
@@ -188,6 +225,9 @@ public sealed class DeckSlot
 
 public sealed class DeckTitleStyle
 {
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+
     public bool? Show { get; set; }
     /// <summary>top | middle | bottom.</summary>
     public string? Align { get; set; }
@@ -201,6 +241,9 @@ public sealed class DeckTitleStyle
 
 public sealed class DeckFolder
 {
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+
     public List<DeckSlot> Slots { get; set; } = new();
     /// <summary>Dials shown while inside this folder; null keeps the page's dials.</summary>
     [JsonConverter(typeof(DeckDialListConverter))]
@@ -210,6 +253,9 @@ public sealed class DeckFolder
 /// <summary>One page's grid. Folders still nest within a page via DeckSlot.Folder.</summary>
 public sealed class DeckPage
 {
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+
     public List<DeckSlot> Slots { get; set; } = new();
     /// <summary>Dial i of the deck's encoders; null or short lists leave the remaining dials empty.</summary>
     [JsonConverter(typeof(DeckDialListConverter))]
@@ -222,6 +268,9 @@ public sealed class DeckPage
 /// </summary>
 public sealed class DeckDial
 {
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Segment title; unset falls back to the action's default title.</summary>
     public string? Label { get; set; }
     public DeckIcon? Icon { get; set; }
@@ -239,6 +288,9 @@ public sealed class DeckDial
 /// </summary>
 public sealed class DeckDialAction
 {
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+
     public string Type { get; set; } = "";
 
     /// <summary>volume / micVolume: endpoint id; unset is the default device.</summary>
@@ -266,6 +318,20 @@ public sealed class DeckDialAction
     public DeckAction? Push { get; set; }
     /// <summary>custom: run on touch tap; falls back to <see cref="Push"/>.</summary>
     public DeckAction? Touch { get; set; }
+    /// <summary>custom: ids of the global hotkey bindings that run each event's action.</summary>
+    public DeckDialHotkeyTags? HotkeyTags { get; set; }
+}
+
+/// <summary>Global hotkey binding ids per custom dial event.</summary>
+public sealed class DeckDialHotkeyTags
+{
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+
+    public string? Push { get; set; }
+    public string? TurnLeft { get; set; }
+    public string? TurnRight { get; set; }
+    public string? Touch { get; set; }
 }
 
 /// <summary>
@@ -276,6 +342,9 @@ public sealed class DeckDialAction
 [JsonConverter(typeof(DeckConfigConverter))]
 public sealed class DeckConfig
 {
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+
     public List<DeckPage> Pages { get; set; } = new();
     /// <summary>Deck-wide default title style seeded onto newly bound keys. Web-owned; the service only persists it.</summary>
     public DeckTitleStyle? DefaultTitleStyle { get; set; }

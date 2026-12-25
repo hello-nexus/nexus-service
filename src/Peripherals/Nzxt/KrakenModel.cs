@@ -55,7 +55,9 @@ public sealed record KrakenModel(
     bool FirmwareGif = false,
     int StreamFps = 30,
     bool Rgb565DirectStream = false,
-    byte TelemetryInterval = 0x01)
+    byte TelemetryInterval = 0x01,
+    bool CamSessionInit = false,
+    bool SquareGlass = false)
 {
     public bool HasLcd => LcdFormat != KrakenLcdFormat.None;
 
@@ -85,9 +87,14 @@ public sealed record KrakenModel(
         // SpeedChannelsFollowFirmware. Bucket uploads are reported to wedge its 2.x firmware
         // at streaming rates, so live frames take the bucketless direct path.
         new(0x300C, "NZXT Kraken Elite", 640, 640, KrakenLcdFormat.Q565, KrakenLightingProtocol.None, true, DirectStream: true),
-        // 2023 Kraken. Smaller panel, and the only model that takes uncompressed RGB565 -
-        // its firmware has no Q565 decoder.
-        new(0x300E, "NZXT Kraken", 240, 240, KrakenLcdFormat.Rgb565, KrakenLightingProtocol.None, true),
+        // 2023 Kraken. Smaller panel, and a model that takes uncompressed RGB565 like the Plus V2 -
+        // its firmware has no Q565 decoder, and it rejects bucket setup like the Plus V2, so
+        // frames take the same direct RGB565 transfer.
+        // Rate, telemetry interval, session init and backlight layout follow a capture of the
+        // vendor app driving this panel (CamSessionInit). Its panel is a square behind round glass,
+        // so it is offered as square glass rather than a circle (SquareGlass).
+        new(0x300E, "NZXT Kraken", 240, 240, KrakenLcdFormat.Rgb565, KrakenLightingProtocol.None, true,
+            StreamFps: 26, Rgb565DirectStream: true, TelemetryInterval: 0x0B, CamSessionInit: true, SquareGlass: true),
 
         // Kraken Z3 (Z53/Z63/Z73). 320x320, and the only model still on raw RGBA. A filled
         // bucket rewritten in place is acked but never shown, so a stream deletes and
@@ -99,6 +106,17 @@ public sealed record KrakenModel(
         // Kraken X3 (X53/X63/X73). Infinity-mirror ring, no panel.
         new(0x2007, "NZXT Kraken X3", 0, 0, KrakenLcdFormat.None, KrakenLightingProtocol.StreamedTables),
         new(0x2014, "NZXT Kraken X3", 0, 0, KrakenLcdFormat.None, KrakenLightingProtocol.StreamedTables),
+    };
+
+    /// <summary>hwmon chip name nzxt-kraken3.c registers per product id; null for models the kernel does not drive.</summary>
+    public static string? KernelHwmonName(int productId) => productId switch
+    {
+        0x2007 or 0x2014 => "x53",
+        0x3008 => "z53",
+        0x300E => "kraken2023",
+        0x300C => "kraken2023elite",
+        0x3012 => "kraken2024elite",
+        _ => null,
     };
 
     public static KrakenModel? Find(int productId)

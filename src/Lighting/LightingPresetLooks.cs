@@ -31,6 +31,7 @@ public static class LightingPresetLooks
             AnimateState = Clone(Resolve(templates, lighting.Animate?.States, animate)),
             StaticState = Clone(Resolve(templates, lighting.Static?.States, still)),
             AnimateSlot = SelectedSlot(templates, animate),
+            AnimateSimple = lighting.Animate?.Simple ?? false,
             StaticSlot = SelectedSlot(templates, still),
             GlobalBrightness = lighting.GlobalBrightness,
             MusicReactive = lighting.MusicReactive,
@@ -54,13 +55,15 @@ public static class LightingPresetLooks
         {
             return;
         }
-        preset.Look = Capture(settings.Lighting);
+        var captured = Capture(settings.Lighting);
+        captured.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(preset.Look?.ExtensionData);
+        preset.Look = captured;
     }
 
     /// <summary>Restore a captured selection. The caller engages the engine after.</summary>
     public static void Apply(LightingSettings lighting, LightingPresetLook look)
     {
-        lighting.Sync = RemovedSyncModes.Normalize(look.Sync);
+        lighting.Sync = SimplePatternMigration.Normalize(RemovedSyncModes.Normalize(look.Sync));
         // A non-finite level propagates through RgbBridge.OnFrame and zeroes
         // every LED, the same hazard POST /lighting/global-brightness guards.
         if (look.GlobalBrightness is { } brightness && float.IsFinite(brightness))
@@ -73,9 +76,11 @@ public static class LightingPresetLooks
         }
         if (!string.IsNullOrEmpty(look.AnimateEffect))
         {
-            lighting.Animate.Effect = look.AnimateEffect;
-            SetSlot(lighting.Animate.Templates, look.AnimateEffect, look.AnimateSlot);
-            WriteState(lighting, lighting.Animate.States, look.AnimateEffect, look.AnimateState);
+            var animateEffect = SimplePatternMigration.Normalize(look.AnimateEffect);
+            lighting.Animate.Effect = animateEffect;
+            lighting.Animate.Simple = look.AnimateSimple;
+            SetSlot(lighting.Animate.Templates, animateEffect, look.AnimateSlot);
+            WriteState(lighting, lighting.Animate.States, animateEffect, look.AnimateState);
         }
         lighting.Static.Color = StaticColorHex.TryParse(look.StaticColor, out _, out _, out _) ? look.StaticColor : null;
         if (!string.IsNullOrEmpty(look.StaticEffect))
@@ -118,6 +123,7 @@ public static class LightingPresetLooks
             Reactive = pp.Reactive,
             Reactivity = Finite(pp.Reactivity, InstallDefaults.Lighting.PostProcess.Reactivity),
             Intensity = Finite(pp.Intensity, InstallDefaults.Lighting.PostProcess.Intensity),
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(pp.ExtensionData),
         };
     }
 
@@ -134,7 +140,7 @@ public static class LightingPresetLooks
         }
         if (states is not null && states.TryGetValue(effect, out var stored) && stored is not null)
         {
-            return stored;
+            return AnimateTemplateDefaults.WithPresetParams(stored, AnimateTemplateDefaults.ResolveSelected(templates, effect));
         }
         return AnimateTemplateDefaults.ResolveSelected(templates, effect);
     }
@@ -151,7 +157,7 @@ public static class LightingPresetLooks
             return;
         }
         var baseline = AnimateTemplateDefaults.ResolveSelected(lighting.Animate.Templates, effect);
-        if (baseline is not null && AnimateTemplateDefaults.StateEquals(state, baseline))
+        if (baseline is not null && AnimateTemplateDefaults.StateEquals(AnimateTemplateDefaults.WithPresetParams(state, baseline), baseline))
         {
             states.Remove(effect);
         }
@@ -203,6 +209,7 @@ public static class LightingPresetLooks
                 ? new Dictionary<string, float>()
                 : new Dictionary<string, float>(state.Params),
             Sensors = SensorBinding.CopyMap(state.Sensors),
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(state.ExtensionData),
         };
     }
 }

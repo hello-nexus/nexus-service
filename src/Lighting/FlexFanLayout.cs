@@ -14,10 +14,17 @@ namespace Nexus.Service.Lighting;
 internal static class FlexFanLayout
 {
     private const float BladeRingRadius = 0.25f;
+    private const float P28RingRadius = 0.35f;
 
     public static (float U, float V) Position(FlexFamily family, int wireIndex, bool swap = false)
     {
         var perFan = FlexProtocol.LedsPerFan(family);
+        if (family == FlexFamily.P28V2)
+        {
+            // Single ring, LED 0 at the bottom, ascending clockwise; the real order is unconfirmed.
+            var a = (Math.PI / 2.0) + (wireIndex * 2.0 * Math.PI / FlexProtocol.P28LogicalLedsPerFan);
+            return (0.5f + (P28RingRadius * (float)Math.Cos(a)), 0.5f + (P28RingRadius * (float)Math.Sin(a)));
+        }
         if (family == FlexFamily.TlFlex)
         {
             var idx = swap ? (wireIndex + (perFan / 2)) % perFan : wireIndex;
@@ -41,23 +48,6 @@ internal static class FlexFanLayout
             return EdgePosition(Upper, wireIndex - 26, 10, InnerInset);
         }
         return EdgePosition(Upper, wireIndex - 36, 8, OuterInset);
-    }
-
-    /// <summary>U and V of <paramref name="count"/> consecutive wire LEDs per fan, fans side by side along u.</summary>
-    public static (float[] U, float[] V) Positions(FlexFamily family, int fans, int firstWire, int count, bool swap = false)
-    {
-        var u = new float[fans * count];
-        var v = new float[fans * count];
-        for (var f = 0; f < fans; f++)
-        {
-            for (var k = 0; k < count; k++)
-            {
-                var (pu, pv) = Position(family, firstWire + k, swap);
-                u[(f * count) + k] = (f + pu) / fans;
-                v[(f * count) + k] = pv;
-            }
-        }
-        return (u, v);
     }
 
     /// <summary>U and V of a zone's LEDs in zone order, per fan.</summary>

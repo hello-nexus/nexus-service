@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Activity.Storage;
 using Nexus.Service.Auth;
 using Nexus.Service.Diagnostics;
+using Nexus.Service.Diagnostics.Alerts;
 using Nexus.Service.Diagnostics.Cooling;
 using Nexus.Service.Diagnostics.EventLog;
 using Nexus.Service.Diagnostics.Gpu;
@@ -19,6 +20,7 @@ using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting;
 using Nexus.Service.Models;
 using Nexus.Service.Monitoring.History;
+using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 using Nexus.Service.Sensors;
 #if WINDOWS
@@ -46,18 +48,20 @@ public static class DiagnosticsHealthRoutes
     private const int MaxIncidentDays = 30;
 
     private const int MinTemperatureHours = 1;
-    // get_temperature_history (Nexus.Service.Mcp.Tools.GetTemperatureHistoryTool)
-    // reuses this so its own window cap never exceeds the route's.
-    internal const int MaxTemperatureHours = 336;
+    // get_temperature_history reuses this so its window cap never exceeds the route's.
+    internal static int MaxTemperatureHours => TemperatureInsights.MaxWindowHours;
     private const int DefaultTemperatureHours = 168;
 
-    // Defensive backstop only: TemperatureInsights.TierWidthMinutesFor already
-    // bounds each series well under this cap for every window up to MaxTemperatureHours.
-    // get_temperature_history reuses this value too, for the same reason.
+    // Backstop: TierWidthMinutesFor already keeps each series under this cap up to the widest retention choice.
     internal const int MaxPointsPerSeries = 600;
+
+    // A year of flapping components can produce tens of thousands of episodes; each component keeps its newest ones, which is what the UI draws.
+    internal const int MaxEpisodes = 500;
 
     public static void MapDiagnosticsHealthEndpoints(this WebApplication app)
     {
+        app.MapDiagnosticsAlertEndpoints();
+
         app.MapGet("/diagnostics/health", (string? refresh, DiagnosticsHealthModel model, FeatureGates gates) =>
             gates.Diagnostics
                 ? model.BuildHealth(IsRefresh(refresh))
@@ -110,13 +114,13 @@ public static class DiagnosticsHealthRoutes
 
         // date (yyyy-MM-dd, service host's local calendar day) takes priority
         // over hours when both are present.
-        app.MapGet("/diagnostics/temperatures", (int? hours, string? date, IMetricsHistoryStore tempStore) =>
+        app.MapGet("/diagnostics/temperatures", (int? hours, string? date, IMetricsHistoryStore tempStore, IConfigStore store) =>
         {
             if (!TryResolveTemperatureWindow(hours, date, out var fromUtcMs, out var toUtcMs, out var tierWidthMinutes, out var error))
             {
                 return Results.BadRequest(ApiResponse.Fail(error!));
             }
-            return QueryTemperatures(tempStore, fromUtcMs, toUtcMs, tierWidthMinutes);
+            return QueryTemperatures(tempStore, fromUtcMs, toUtcMs, tierWidthMinutes, BuiltInLimits(store));
         }).AllowPanel();
 
         // App-usage overlay for the temperature chart: dominant foreground app
@@ -136,68 +140,12 @@ public static class DiagnosticsHealthRoutes
             BuildSystemResponse(pnp, events, IsRefresh(refresh)));
 
         // Everything a bug report needs, as one download; loopback-only like open-logs.
-        app.MapGet("/diagnostics/support-bundle/download", (
-            DiagnosticsHealthModel healthModel,
-            EventLogMonitor events,
-            SteamGameLibraryCache steamCache,
-            SmartHealthMonitor smart,
-            MemoryDiagnosticOrchestrator memDiag,
-            GpuHealthMonitor gpu,
-            CoolingStallDetector cooling,
-            Nexus.Service.Cooling.IFanControlProvider fans,
-            PnpProblemScanner pnp,
-            Nexus.Service.Persistence.IConfigStore store,
-            Nexus.Service.Conflicts.IConflictDetector conflicts,
-            IServiceProvider sp) =>
+        app.MapGet("/diagnostics/support-bundle/download", async (HttpContext ctx, CancellationToken requestAborted, IServiceProvider sp) =>
         {
-            var bridge = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
-            var daemon = sp.GetService<Nexus.Service.Lighting.Rgb.OpenRgbProcessManager>();
-            var info = new SupportInfo
-            {
-                Version = BuildInfo.Version,
-#if DEV_TOOLS
-                DevTools = true,
-#endif
-                Os = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
-                MachineName = Environment.MachineName,
-                ExportedAtUtc = DateTime.UtcNow.ToString("O"),
-                ServiceUptimeSeconds = (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalSeconds,
-                ConflictsRunning = conflicts.GetConflicts().Select(c => $"{c.Id} (pid {c.Pid})").ToList(),
-                ConflictScanReady = conflicts.DetectionReady,
-                LightingBridgeActive = bridge?.IsActive ?? false,
-                LightingRescanning = bridge?.IsRescanning ?? false,
-                LightingDevices = bridge?.Devices.Select(d => $"[{d.Index}] {d.Name} leds={d.LedCount}").ToList() ?? new(),
-                OpenRgbDaemonRunning = daemon?.IsRunning ?? false,
-                OpenRgbDaemonUptimeSeconds = daemon?.Uptime.TotalSeconds ?? 0,
-            };
-            // A failing fan provider must not cost the user the rest of the bundle.
-            List<Nexus.Service.Models.Cooling.FanChannel>? fanChannels = null;
-            try
-            {
-                fanChannels = new List<Nexus.Service.Models.Cooling.FanChannel>(fans.GetFanChannels());
-            }
-            catch (Exception ex)
-            {
-                ServiceLog.Warn($"[support-bundle] fan channels unavailable: {ex.Message}");
-            }
-            var zipBytes = SupportBundleBuilder.Build(new SupportBundleBuilder.Sources
-            {
-                LogsDirectory = ServiceLog.LogsDirectory,
-                UpdatesDirectory = Nexus.Service.Update.UpdateDownloader.StagingDir,
-                OpenRgbConfigDirectory = Nexus.Service.Lighting.Rgb.OpenRgbProcessManager.ResolveConfigDir(),
-                Settings = store.Load(),
-                Info = info,
-                StartupSnapshot = SupportBundleBuilder.ReadStartupSnapshot(),
-                Health = healthModel.BuildRealHealth(),
-                Incidents = BuildIncidentsResponse(events, steamCache, MaxIncidentDays, group: false, includeSimulated: false),
-                Smart = smart.Snapshot(),
-                Memory = BuildMemoryResponse(memDiag),
-                Gpu = BuildGpuResponse(gpu, events),
-                Cooling = cooling.Snapshot(),
-                Fans = fanChannels,
-                System = BuildSystemResponse(pnp, events),
-            });
-            var fileName = $"nexus-support-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
+            // A download is a page navigation and carries no rep mark, so an open session counts as well.
+            var supportSession = RemoteAssistRequest.IsRepMarked(ctx) || RemoteAssistRequest.IsSupportSessionActive(ctx);
+            var zipBytes = await BuildSupportBundleAsync(sp, requestAborted, supportSession);
+            var fileName = $"nexus-support-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
             return Results.File(zipBytes, "application/zip", fileName);
         }).LocalhostOnly();
 
@@ -291,9 +239,145 @@ public static class DiagnosticsHealthRoutes
         }).LocalhostOnly();
     }
 
+    /// <summary>The redacted support bundle, shared by its download and by open-logs on Windows.</summary>
+    internal static async Task<byte[]> BuildSupportBundleAsync(IServiceProvider sp, CancellationToken requestAborted, bool supportSession = false)
+    {
+        var healthModel = sp.GetRequiredService<DiagnosticsHealthModel>();
+        var events = sp.GetRequiredService<EventLogMonitor>();
+        var steamCache = sp.GetRequiredService<SteamGameLibraryCache>();
+        var smart = sp.GetRequiredService<SmartHealthMonitor>();
+        var memDiag = sp.GetRequiredService<MemoryDiagnosticOrchestrator>();
+        var gpu = sp.GetRequiredService<GpuHealthMonitor>();
+        var cooling = sp.GetRequiredService<CoolingStallDetector>();
+        var fans = sp.GetRequiredService<Nexus.Service.Cooling.IFanControlProvider>();
+        var pnp = sp.GetRequiredService<PnpProblemScanner>();
+        var store = sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+        var conflicts = sp.GetRequiredService<Nexus.Service.Conflicts.IConflictDetector>();
+        var handlers = sp.GetServices<Nexus.Service.Devices.IDeviceHandler>();
+        var bridge = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
+        var daemon = sp.GetService<Nexus.Service.Lighting.Rgb.OpenRgbProcessManager>();
+        var info = new SupportInfo
+        {
+            Version = BuildInfo.Version,
+#if DEV_TOOLS
+            DevTools = true,
+#endif
+            Os = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
+            MachineName = "<pc>",
+            Firmware = BoardFirmware.Read(),
+            ExportedAtUtc = DateTime.UtcNow.ToString("O"),
+            ServiceUptimeSeconds = (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalSeconds,
+            ConflictsRunning = conflicts.GetAllRunning().Select(c => c.IsSetting ? $"{c.Id} (Windows setting)" : $"{c.Id} (pid {c.Pid})").ToList(),
+            ConflictScanReady = conflicts.DetectionReady,
+            DynamicLighting = Nexus.Service.Conflicts.WindowsDynamicLighting.Describe(),
+            LightingBridgeActive = bridge?.IsActive ?? false,
+            LightingRescanning = bridge?.IsRescanning ?? false,
+            LightingDevices = bridge?.Devices.Select(d => $"[{d.Index}] {d.Name} leds={d.LedCount}").ToList() ?? new(),
+            OpenRgbDaemonRunning = daemon?.IsRunning ?? false,
+            OpenRgbDaemonUptimeSeconds = daemon?.Uptime.TotalSeconds ?? 0,
+            NexusEnvironment = SupportBundleExtras.NexusEnvironment(Environment.GetEnvironmentVariables()),
+            OverrideFiles = SupportBundleExtras.OverrideFiles(
+                new[] { Path.Combine(ServiceLog.LogsDirectory, Nexus.Service.Helper.HelperPollerDiagnostics.DisableFileName) },
+                Nexus.Service.Persistence.NexusDataPaths.NexusRoot()),
+            VendorSoftware = VendorSoftwareProbe.Collect(
+                conflicts.GetAllRunning().Select(c => c.Id).ToHashSet(),
+                id => sp.GetService<Nexus.Service.Conflicts.IConflictAppInstallProbe>()?.IsInstalled(id) ?? false),
+        };
+        var identity = SupportBundleExtras.CollectIdentity(
+            Environment.UserName,
+            OperatingSystem.IsWindows() ? Nexus.Service.Lifecycle.FactoryReset.WindowsUserProfiles() : Array.Empty<string>(),
+            SupportBundleExtras.ConsoleUser(),
+            SupportBundleExtras.LinuxSessionHome(),
+            OperatingSystem.IsLinux() ? SupportBundleExtras.SubdirectoriesOrEmpty("/home") : OperatingSystem.IsMacOS() ? SupportBundleExtras.SubdirectoriesOrEmpty("/Users") : Array.Empty<string>(),
+            Environment.MachineName,
+            SupportBundleExtras.TryDnsHostName());
+        // A failing fan provider must not cost the user the rest of the bundle.
+        List<Nexus.Service.Models.Cooling.FanChannel>? fanChannels = null;
+        try
+        {
+            fanChannels = new List<Nexus.Service.Models.Cooling.FanChannel>(fans.GetFanChannels());
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[support-bundle] fan channels unavailable: {ex.Message}");
+        }
+        var pcSetup = TryLoadPcSetup(() => sp.GetService<Nexus.Service.Lighting.Scene.LightingSceneStore>()?.Setup.Load());
+        IReadOnlyList<(string Serial, string Text)> qseriesLogcats = Array.Empty<(string, string)>();
+        if (sp.GetService<Nexus.Service.QSeries.QSeriesPortWatcher>() is { } qWatcher)
+        {
+            try
+            {
+                qseriesLogcats = await qWatcher.CollectSupportLogcatAsync(requestAborted);
+            }
+            catch (Exception ex)
+            {
+                ServiceLog.Warn($"[support-bundle] q-series logcat unavailable: {ex.Message}");
+            }
+        }
+        return SupportBundleBuilder.Build(new SupportBundleBuilder.Sources
+        {
+            LogsDirectory = ServiceLog.LogsDirectory,
+            UserLogDirectories = OperatingSystem.IsWindows()
+                ? SupportBundleBuilder.UserLogDirectoriesFor(Nexus.Service.Lifecycle.FactoryReset.WindowsUserProfiles())
+                : Array.Empty<(string, string)>(),
+            InstallerLogDirectories = OperatingSystem.IsWindows()
+                ? SupportBundleBuilder.ProfileSubdirectoriesFor(Nexus.Service.Lifecycle.FactoryReset.WindowsUserProfiles(), "AppData", "Local", "Temp")
+                : Array.Empty<(string, string)>(),
+            InstallerSystemDirectories = OperatingSystem.IsWindows()
+                ? SupportBundleExtras.WindowsSystemTempDirectories(Environment.GetEnvironmentVariable("SystemRoot"))
+                : Array.Empty<string>(),
+            SplashLogDirectories = OperatingSystem.IsWindows()
+                ? SupportBundleBuilder.ProfileSubdirectoriesFor(Nexus.Service.Lifecycle.FactoryReset.WindowsUserProfiles(), "AppData", "Local", "Nexus", "updater")
+                : Array.Empty<(string, string)>(),
+            LaunchdLogPaths = OperatingSystem.IsMacOS()
+                ? SupportBundleExtras.TrustedLaunchdLogs(SupportBundleExtras.MacLaunchdLogPaths, (exe, args) => Nexus.Service.Platform.ShellExecutor.Run(exe, args))
+                : Array.Empty<string>(),
+            JournalText = OperatingSystem.IsLinux()
+                ? SupportBundleExtras.ReadJournal(args => Nexus.Service.Platform.ShellExecutor.Run("journalctl", SupportBundleExtras.JournalTimeoutMs, args))
+                : "",
+            UpdatesDirectory = Nexus.Service.Update.UpdateDownloader.StagingDir,
+            OpenRgbConfigDirectory = Nexus.Service.Lighting.Rgb.OpenRgbProcessManager.ResolveConfigDir(),
+            Settings = store.Load(),
+            Info = info,
+            StartupSnapshot = SupportBundleBuilder.ReadStartupSnapshot(),
+            Health = healthModel.BuildRealHealth(),
+            Incidents = SupportBundleExtras.FilterCrashes(
+                BuildIncidentsResponse(events, steamCache, MaxIncidentDays, group: false, includeSimulated: false),
+                VendorSoftwareProbe.ProcessNames()),
+            Smart = smart.Snapshot(),
+            Memory = BuildMemoryResponse(memDiag),
+            Gpu = BuildGpuResponse(gpu, events),
+            Cooling = cooling.Snapshot(),
+            Fans = fanChannels,
+            System = BuildSystemResponse(pnp, events),
+            UsbTopology = UsbTopology.Collect((vid, pid) => SupportBundleExtras.IsKnownUsbId(handlers, vid, pid)),
+            QSeriesLogcats = qseriesLogcats,
+            PcSetup = pcSetup,
+            UserNames = identity.UserNames,
+            AccountNames = identity.AccountNames,
+            OtherHostNames = identity.HostNames,
+            MachineName = Environment.MachineName,
+            IsSupportSession = supportSession,
+        }, requestAborted);
+    }
+
     // Shared window resolution for the temperatures + app-usage endpoints so
     // both sit on the same [from, to] range and tier width, keeping the app
     // bands aligned to the temperature buckets.
+    /// <summary>The saved PC setup for the support bundle; a failing or missing store just leaves pc-setup.json out.</summary>
+    internal static Nexus.Service.Models.Lighting.PcSetupResponse? TryLoadPcSetup(Func<Nexus.Service.Lighting.Scene.PcSetupFile?> load)
+    {
+        try
+        {
+            return load() is { } file ? new Nexus.Service.Models.Lighting.PcSetupResponse { Rev = file.Rev, Setup = file.Setup } : null;
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[support-bundle] pc setup unavailable: {ex.Message}");
+            return null;
+        }
+    }
+
     private static bool TryResolveTemperatureWindow(
         int? hours, string? date,
         out long fromUtcMs, out long toUtcMs, out int tierWidthMinutes, out string? error)
@@ -338,13 +422,40 @@ public static class DiagnosticsHealthRoutes
         }
     }
 
+    /// <summary>The limits of the built-in temperature rules keyed by history kind, so the chart bands follow the user's limits.</summary>
+    internal static Dictionary<string, double> BuiltInLimits(IConfigStore store)
+    {
+        var limits = new Dictionary<string, double>(StringComparer.Ordinal);
+        store.Read(s =>
+        {
+            foreach (var rule in s.Diagnostics.SensorAlerts ?? new List<SensorAlertRule>())
+            {
+                var kind = rule.BuiltIn switch
+                {
+                    BuiltInSensorRules.CpuTemp => "cpu",
+                    BuiltInSensorRules.GpuTemp => "gpu",
+                    BuiltInSensorRules.StorageTemp => "storage",
+                    BuiltInSensorRules.RamTemp => "ram",
+                    _ => null,
+                };
+                // Devices of a kind share its band, so the most sensitive enabled limit wins.
+                if (kind is not null && !BuiltInSensorRules.IsTemplate(rule) && rule is { Enabled: true, High: { } high })
+                {
+                    limits[kind] = limits.TryGetValue(kind, out var lowest) ? Math.Min(lowest, high) : high;
+                }
+            }
+        });
+        return limits;
+    }
+
     private static IResult QueryTemperatures(
-        IMetricsHistoryStore tempStore, long fromUtcMs, long toUtcMs, int tierWidthMinutes)
+        IMetricsHistoryStore tempStore, long fromUtcMs, long toUtcMs, int tierWidthMinutes, IReadOnlyDictionary<string, double> limits)
     {
         try
         {
-            var rows = tempStore.QueryTemperatureBuckets(fromUtcMs, toUtcMs);
-            return Results.Ok(BuildTemperatureResponse(rows, tierWidthMinutes));
+            var builder = new TemperatureResponseBuilder(tierWidthMinutes, limits);
+            tempStore.VisitTemperatureBuckets(fromUtcMs, toUtcMs, builder);
+            return Results.Ok(builder.Build());
         }
         catch (Exception ex)
         {
@@ -354,41 +465,11 @@ public static class DiagnosticsHealthRoutes
     }
 
     internal static TemperatureHistoryResponse BuildTemperatureResponse(
-        IReadOnlyList<TemperatureBucketRow> rows, int tierWidthMinutes)
+        IReadOnlyList<TemperatureBucketRow> rows, int tierWidthMinutes, IReadOnlyDictionary<string, double>? limits = null)
     {
-        var widthMs = tierWidthMinutes * 60_000L;
-        var series = rows
-            .GroupBy(r => r.ComponentId)
-            .Select(g =>
-            {
-                var ordered = g.OrderBy(r => r.BucketUtcMs).ToList();
-                var last = ordered[^1];
-                var merged = TemperatureInsights.MergeToWidth(ordered, widthMs);
-                return new TemperatureSeriesWire
-                {
-                    Id = g.Key,
-                    Kind = last.Kind,
-                    Name = last.Name,
-                    Points = TemperatureInsights.Decimate(merged, MaxPointsPerSeries)
-                        .Select(p => p with { Avg = Math.Round(p.Avg, 1), Max = Math.Round(p.Max, 1) })
-                        .ToList(),
-                };
-            })
-            .OrderBy(s => s.Id, StringComparer.Ordinal)
-            .ToList();
-
-        var episodes = TemperatureInsights.DetectEpisodes(rows)
-            .Select(e => e with { PeakC = Math.Round(e.PeakC, 1) })
-            .ToList();
-
-        return new TemperatureHistoryResponse
-        {
-            Supported = true,
-            BucketMinutes = tierWidthMinutes,
-            RetentionDays = TemperatureInsights.RetentionDays,
-            Series = series,
-            Episodes = episodes,
-        };
+        var builder = new TemperatureResponseBuilder(tierWidthMinutes, limits);
+        TemperatureBucketFeed.Feed(rows, builder);
+        return builder.Build();
     }
 
     private static string DescribeShellFailure(ShellResult result) =>
@@ -427,19 +508,22 @@ public static class DiagnosticsHealthRoutes
         };
     }
 
-    /// <summary>Collapses incidents sharing (Source, Title, Severity, App?.Name) into
-    /// one row: the newest occurrence, stamped with RepeatCount and the oldest
+    /// <summary>Collapses incidents sharing (Source, Title, Severity, App?.Name, Code)
+    /// into one row: the newest occurrence, stamped with RepeatCount and the oldest
     /// occurrence's FirstUtc. Severity is in the key because the same title can
     /// carry different severities (e.g. WHEA severity is level-driven), so an
     /// older higher-severity occurrence must not collapse under a newer lower one.
+    /// Code is the normalized bug check code (Data["p1"]) for live kernel events
+    /// only, so each code is its own row; it is null for every other source.
     /// Does not touch EventLogMonitor's store, so CountsSince health thresholds
     /// keep counting real occurrences.</summary>
     internal static IReadOnlyList<DiagnosticIncident> GroupRepeats(IReadOnlyList<DiagnosticIncident> incidents)
     {
-        var groups = new Dictionary<(string Source, string Title, string Severity, string? AppName), List<DiagnosticIncident>>();
+        var groups = new Dictionary<(string Source, string Title, string Severity, string? AppName, string? Code), List<DiagnosticIncident>>();
         foreach (var incident in incidents)
         {
-            var key = (incident.Source, incident.Title, incident.Severity, incident.App?.Name);
+            var code = incident.Source == DiagnosticEventCatalog.SourceLiveKernel && incident.Data.TryGetValue("p1", out var p1) ? p1 : null;
+            var key = (incident.Source, incident.Title, incident.Severity, incident.App?.Name, code);
             if (!groups.TryGetValue(key, out var list))
             {
                 list = new List<DiagnosticIncident>();
@@ -668,6 +752,8 @@ public sealed record TemperatureHistoryResponse
     public int RetentionDays { get; init; } = Nexus.Service.Diagnostics.Temperature.TemperatureInsights.RetentionDays;
     public IReadOnlyList<TemperatureSeriesWire> Series { get; init; } = Array.Empty<TemperatureSeriesWire>();
     public IReadOnlyList<TemperatureEpisode> Episodes { get; init; } = Array.Empty<TemperatureEpisode>();
+    /// <summary>Episodes detected in the window; Episodes keeps only each component's newest ones when this is larger.</summary>
+    public int EpisodeTotal { get; init; }
 }
 
 public sealed record OpenEventViewerResponse

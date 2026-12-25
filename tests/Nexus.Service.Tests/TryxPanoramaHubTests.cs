@@ -30,6 +30,7 @@ public class TryxPanoramaHubTests
         public List<byte[]> Writes { get; } = new();
         public IReadOnlyList<string> AvailableMediaIds { get; set; } = Array.Empty<string>();
         public IReadOnlyList<string> AvailableCustomMediaFilenames { get; set; } = Array.Empty<string>();
+        public IReadOnlyList<string> AvailableMediaFilenames { get; set; } = Array.Empty<string>();
         public IReadOnlyDictionary<string, long> MediaFileSizes { get; set; } = new Dictionary<string, long>();
         public int MediaListVersion { get; set; }
         public string PanelSerial { get; set; } = "";
@@ -40,11 +41,19 @@ public class TryxPanoramaHubTests
         public Dictionary<string, byte[]> PanelFiles { get; } = new();
         public int PullChunkSize { get; set; } = 65536;
         public int Pulls { get; private set; }
+        public bool SupportsFilePull { get; set; } = true;
         // Answers this many pulls with an error reply first, like a stray reply to another frame.
         public int FailNextPulls { get; set; }
+        // Answers this many pulls with a timeout (null), the transient link failure.
+        public int TimeoutNextPulls { get; set; }
         public TryxMediaList.FilePullChunk? PullFileChunk(string deviceFileName, long offset, int timeoutMs)
         {
             Pulls++;
+            if (TimeoutNextPulls > 0)
+            {
+                TimeoutNextPulls--;
+                return null;
+            }
             if (FailNextPulls > 0)
             {
                 FailNextPulls--;
@@ -87,8 +96,16 @@ public class TryxPanoramaHubTests
         // drained its endpoint yet holds the write - and with it the hub's tx gate.
         public ManualResetEventSlim? WriteGate { get; set; }
         public ManualResetEventSlim WriteEntered { get; } = new(false);
+        // Every write throws, like a panel that was unplugged mid-session.
+        public bool FailWrites { get; set; }
+        // Writes report a refusal without dropping the link, like a handle disposed under the hub.
+        public bool RefuseWrites { get; set; }
+        // Refuses every write once this many have been taken; negative leaves it off.
+        public int RefuseAfterWrites { get; set; } = -1;
         public void Write(ReadOnlySpan<byte> data)
         {
+            if (RefuseWrites || (RefuseAfterWrites >= 0 && Writes.Count >= RefuseAfterWrites)) throw new ObjectDisposedException("transport");
+            if (FailWrites) throw new System.IO.IOException("unplugged");
             Writes.Add(data.ToArray());
             if (WriteGate is { } gate)
             {
@@ -134,8 +151,13 @@ public class TryxPanoramaHubTests
         public (bool Healthy, float DistanceToTJMax) GetCpuHealth() => (true, 20f);
         public IReadOnlyList<string> GetGpuModels() => Array.Empty<string>();
         public IReadOnlyList<HardwareSensor> GetGpuSensors() => GpuSensors;
+        public IReadOnlyList<GpuReadout>? GpuList { get; init; }
         public IReadOnlyList<GpuReadout> GetGpus()
         {
+            if (GpuList is not null)
+            {
+                return GpuList;
+            }
             if (GpuSensors.Count == 0)
             {
                 return Array.Empty<GpuReadout>();
@@ -401,18 +423,18 @@ public class TryxPanoramaHubTests
         hub.SetOverlay(overlay);
 
         var expected = TryxRkProtocol.BuildOverlay(
-            new[] { new TryxOverlayLine("CPU Temp", "0°C") },
+            new[] { new TryxOverlayLine("CPU Temp", "0.0°C") },
             new[] { (0.03, 0.10) }, colorRgb: 0xFFFFFF, fontName: "monospace", sizePercent: 50, align: "right");
 
         Assert.Equal(expected, Assert.Single(recording.Writes));
     }
 
     [Theory]
-    [InlineData("Temperature", 45f, "45°C")]
-    [InlineData("Load", 18f, "18%")]
+    [InlineData("Temperature", 45f, "45.0°C")]
+    [InlineData("Load", 18f, "18.0%")]
     [InlineData("Clock", 4713f, "4713MHz")]
-    [InlineData("Frequency", 2400f, "2400MHz")]
-    [InlineData("Power", 65f, "65W")]
+    [InlineData("Frequency", 2400f, "2400.0MHz")]
+    [InlineData("Power", 65f, "65.0W")]
     [InlineData("Fan", 1200f, "1200RPM")]
     [InlineData("Framerate", 60f, "60fps")]
     [InlineData("FrameTime", 16.7f, "16.7ms")]
@@ -437,7 +459,7 @@ public class TryxPanoramaHubTests
     }
 
     [Fact]
-    public void SetOverlay_formats_voltage_to_two_decimals()
+    public void SetOverlay_formats_voltage_to_three_decimals()
     {
         var recording = new RecordingTransport();
         var sensors = new StubSensors { CpuSensors = [MakeSensor("VCore", "Voltage", 1.2f)] };
@@ -450,7 +472,7 @@ public class TryxPanoramaHubTests
             Items = [new TryxOverlaySensorItem { SensorId = "test/VCore", Device = "cpu", Label = "Stat" }],
         });
 
-        Assert.Contains("1.20V", Encoding.UTF8.GetString(Assert.Single(recording.Writes)));
+        Assert.Contains("1.200V", Encoding.UTF8.GetString(Assert.Single(recording.Writes)));
     }
 
     [Fact]
@@ -497,7 +519,7 @@ public class TryxPanoramaHubTests
         var recording = new RecordingTransport();
         // LHM Throughput sensors report bytes/sec; ~12 MB/s (12_000_000 B/s) must render as
         // "11.4MB/s", not the raw "12000000.0MB/s" the overlay showed before.
-        var nics = new List<HardwareComponent> { new() { Sensors = [MakeSensor("Download", "Throughput", 12_000_000f)] } };
+        var nics = new List<HardwareComponent> { new() { Sensors = [MakeSensor("Download Speed", "Throughput", 12_000_000f)] } };
         var sensors = new StubSensors { Nics = nics };
         var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, sensors: sensors);
         hub.EnsureConnected();
@@ -505,12 +527,80 @@ public class TryxPanoramaHubTests
 
         hub.SetOverlay(new TryxOverlayConfig
         {
-            Items = [new TryxOverlaySensorItem { SensorId = "test/Download", Device = "network", Label = "Stat" }],
+            Items = [new TryxOverlaySensorItem { SensorId = "network-in", Device = "network", Label = "Stat" }],
         });
 
         var text = Encoding.UTF8.GetString(Assert.Single(recording.Writes));
         Assert.Contains("11.4MB/s", text);
         Assert.DoesNotContain("12000000", text);
+    }
+
+    private static string OverlayText(StubSensors sensors, IFpsProvider? fps, string device, string sensorId)
+    {
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, sensors: sensors, fps: fps);
+        hub.EnsureConnected();
+        recording.Writes.Clear();
+        hub.SetOverlay(new TryxOverlayConfig
+        {
+            Items = [new TryxOverlaySensorItem { SensorId = sensorId, Device = device, Label = "Stat" }],
+        });
+        return Encoding.UTF8.GetString(Assert.Single(recording.Writes));
+    }
+
+    // Two NICs: the aggregate sums them, mirroring the editor preview's NIC aggregate.
+    [Theory]
+    [InlineData("network-total", "11.4MB/s")]
+    [InlineData("network-in", "9.5MB/s")]
+    [InlineData("network-out", "1.9MB/s")]
+    [InlineData("network-out-missing", "--")]
+    public void SetOverlay_resolves_the_network_aggregate_ids_with_rate_formatting(string sensorId, string expected)
+    {
+        var nics = new List<HardwareComponent>
+        {
+            new() { Sensors = [MakeSensor("Download Speed", "Throughput", 5_000_000f), MakeSensor("Upload Speed", "Throughput", 1_000_000f)] },
+            new() { Sensors = [MakeSensor("Download Speed", "Throughput", 5_000_000f), MakeSensor("Upload Speed", "Throughput", 1_000_000f)] },
+        };
+
+        var text = OverlayText(new StubSensors { Nics = nics }, null, "network", sensorId);
+
+        Assert.Contains(expected, text);
+    }
+
+    [Theory]
+    [InlineData(512f, "512B/s")]
+    [InlineData(2048f, "2.0KB/s")]
+    public void SetOverlay_formats_aggregate_rates_below_a_megabyte(float bytesPerSec, string expected)
+    {
+        var nics = new List<HardwareComponent> { new() { Sensors = [MakeSensor("Download Speed", "Throughput", bytesPerSec)] } };
+
+        Assert.Contains(expected, OverlayText(new StubSensors { Nics = nics }, null, "network", "network-total"));
+    }
+
+    [Fact]
+    public void SetOverlay_resolves_a_quick_summary_sensor()
+    {
+        var sensors = new StubSensors { CpuSensors = [MakeSensor("CPU Total", "Load", 37f)] };
+
+        Assert.Contains("37.0%", OverlayText(sensors, null, "quick", "summary/cpu-usage"));
+    }
+
+    [Fact]
+    public void SetOverlay_resolves_a_motherboard_sensor()
+    {
+        var sensors = new StubSensors { MotherboardSensors = [MakeSensor("Fan #1", "Fan", 1450f)] };
+
+        Assert.Contains("1450RPM", OverlayText(sensors, null, "motherboard", "test/Fan #1"));
+    }
+
+    [Theory]
+    [InlineData("fps/current", "Framerate", 144f, "144fps")]
+    [InlineData("fps/frame-time", "FrameTime", 6.9f, "6.9ms")]
+    public void SetOverlay_resolves_fps_sensors(string id, string type, float value, string expected)
+    {
+        var fps = new FakeFpsProvider { Sensors = [MakeIdSensor(id, type, value)] };
+
+        Assert.Contains(expected, OverlayText(new StubSensors(), fps, "fps", id));
     }
 
     [Fact]
@@ -531,7 +621,7 @@ public class TryxPanoramaHubTests
             Items = [new TryxOverlaySensorItem { SensorId = "test/Temp", Device = "storage", Label = "Stat" }],
         });
 
-        Assert.Contains("40°C", Encoding.UTF8.GetString(Assert.Single(recording.Writes)));
+        Assert.Contains("40.0°C", Encoding.UTF8.GetString(Assert.Single(recording.Writes)));
     }
 
     [Fact]
@@ -611,7 +701,7 @@ public class TryxPanoramaHubTests
             Items = [new TryxOverlaySensorItem { SensorId = "test/Core", Device = "gpu", Label = "Stat" }],
         });
 
-        Assert.Contains("70°C", Encoding.UTF8.GetString(Assert.Single(recording.Writes)));
+        Assert.Contains("70.0°C", Encoding.UTF8.GetString(Assert.Single(recording.Writes)));
     }
 
     // ── Task 4: fps overlay sensor + demand coordination ──
@@ -770,6 +860,443 @@ public class TryxPanoramaHubTests
     }
 
     [Fact]
+    public async Task Deck_screen_toggle_turns_a_connected_panel_off_and_back_on()
+    {
+        var store = new InMemoryConfigStore();
+        var (hub, panel) = ConnectedDeckHub("a.mp4");
+        var port = new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(hub, store, EnabledGate(store));
+        var service = new Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService(
+            new[] { new Nexus.Service.Mcp.DeviceSettings.TryxPanoramaSettingsAdapter(port) }, null);
+        var press = new Nexus.Service.Deck.DeckNexusAction { Op = "deviceSetting", DeviceId = "tryx", SettingId = "screen", Mode = "toggle" };
+
+        Assert.Null(await Nexus.Service.Deck.DeckDeviceSetting.RunAsync(service, press, System.Threading.CancellationToken.None));
+        Assert.False(hub.State.ScreenEnabled);
+        panel.Writes.Clear();
+        hub.SendHeartbeatTick();
+        Assert.False(hub.State.ScreenEnabled);
+
+        Assert.Null(await Nexus.Service.Deck.DeckDeviceSetting.RunAsync(service, press, System.Threading.CancellationToken.None));
+        Assert.True(hub.State.ScreenEnabled);
+    }
+
+    [Fact]
+    public async Task Deck_screen_toggle_reopens_a_panel_that_dropped_its_link_while_off()
+    {
+        // The panel re-enumerates on its own, and a write reopens it (EnsureConnected). The settings adapter has to do the
+        // same: reading a snapshot of "connected" made the second press find no device and write nothing.
+        var transports = new List<RecordingTransport>();
+        var store = new InMemoryConfigStore();
+        var hub = BuildHub(
+            discovery: new StubDiscovery(),
+            transportFactory: _ => { var t = new RecordingTransport(); transports.Add(t); return t; },
+            configStore: store);
+        hub.EnsureConnected();
+        var port = new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(hub, store, EnabledGate(store));
+        var service = new Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService(
+            new[] { new Nexus.Service.Mcp.DeviceSettings.TryxPanoramaSettingsAdapter(port) }, null);
+        var press = new Nexus.Service.Deck.DeckNexusAction { Op = "deviceSetting", DeviceId = "tryx", SettingId = "screen", Mode = "toggle" };
+
+        Assert.Null(await Nexus.Service.Deck.DeckDeviceSetting.RunAsync(service, press, System.Threading.CancellationToken.None));
+        Assert.False(hub.State.ScreenEnabled);
+
+        transports[0].IsOpen = false;
+        Assert.False(hub.IsConnected);
+
+        Assert.Null(await Nexus.Service.Deck.DeckDeviceSetting.RunAsync(service, press, System.Threading.CancellationToken.None));
+        Assert.True(hub.State.ScreenEnabled);
+    }
+
+    [Fact]
+    public void Turning_the_screen_back_on_reselects_the_clip_that_was_showing()
+    {
+        // The screen-on config alone leaves the panel black: it drops its wallpaper while off.
+        var (hub, panel) = ConnectedDeckHub("a.mp4", "b.mp4");
+        hub.SelectCustomMedia("b.mp4");
+        Assert.True(hub.SetEnabled(false));
+        panel.Writes.Clear();
+
+        Assert.True(hub.SetEnabled(true));
+
+        Assert.Contains(panel.Writes, w => w.AsSpan().SequenceEqual(TryxRkProtocol.BuildPreset("b.mp4", true, hub.State.Brightness)));
+        Assert.Equal("b.mp4", hub.State.CurrentMedia);
+    }
+
+    [Fact]
+    public void Turning_the_screen_back_on_reselects_the_preset_that_was_showing()
+    {
+        var (hub, panel) = ConnectedDeckHub("a.mp4");
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile("default_02"));
+        hub.SetEnabled(false);
+        panel.Writes.Clear();
+
+        hub.SetEnabled(true);
+
+        Assert.Contains(panel.Writes, w => w.AsSpan().SequenceEqual(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile("default_02"), true, hub.State.Brightness)));
+    }
+
+    [Fact]
+    public void Turning_the_screen_off_sends_only_the_config_and_with_nothing_selected_on_sends_only_the_config()
+    {
+        var (hub, panel) = ConnectedDeckHub("a.mp4");
+        hub.SetEnabled(false);
+        Assert.Single(panel.Writes);
+        panel.Writes.Clear();
+        hub.SetEnabled(true);
+        Assert.Single(panel.Writes);
+    }
+
+    private static (TryxPanoramaHub Hub, RecordingTransport Panel) ConnectedDeckHub(params string[] clips)
+    {
+        var recording = new RecordingTransport
+        {
+            MediaListVersion = 1,
+            AvailableCustomMediaFilenames = clips,
+            AvailableMediaIds = new[] { "default_01", "default_02", "default_03" },
+        };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        recording.Writes.Clear();
+        return (hub, recording);
+    }
+
+    [Fact]
+    public void ApplyDeckSource_does_nothing_without_a_connected_panel()
+    {
+        var hub = BuildHub();
+        Assert.False(hub.ApplyDeckSource("gallery", null));
+        Assert.False(hub.ApplyDeckSource("presets", null));
+    }
+
+    [Fact]
+    public void ApplyDeckSource_gallery_returns_to_the_last_clip_then_falls_back_to_the_first()
+    {
+        var (hub, _) = ConnectedDeckHub("a.mp4", "b.mp4");
+        Assert.True(hub.ApplyDeckSource("gallery", null));
+        Assert.Equal("a.mp4", hub.State.CurrentMedia);
+
+        hub.SelectCustomMedia("b.mp4");
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile(2));
+        Assert.True(hub.ApplyDeckSource("gallery", null));
+        Assert.Equal("b.mp4", hub.State.CurrentMedia);
+        Assert.True(hub.State.CurrentMediaIsCustom);
+
+        Assert.True(hub.ApplyDeckSource("gallery", "a.mp4"));
+        Assert.Equal("a.mp4", hub.State.CurrentMedia);
+    }
+
+    [Fact]
+    public void ApplyDeckSource_presets_returns_to_the_last_preset_then_falls_back_to_the_first()
+    {
+        var (hub, _) = ConnectedDeckHub("a.mp4");
+        Assert.True(hub.ApplyDeckSource("presets", null));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_01"), hub.State.CurrentMedia);
+
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile("default_03"));
+        hub.SelectCustomMedia("a.mp4");
+        Assert.True(hub.ApplyDeckSource("presets", null));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_03"), hub.State.CurrentMedia);
+        Assert.False(hub.State.CurrentMediaIsCustom);
+
+        Assert.True(hub.ApplyDeckSource("presets", "default_02"));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_02"), hub.State.CurrentMedia);
+    }
+
+    [Fact]
+    public void ApplyDeckSource_presets_with_an_unknown_id_falls_back_to_the_one_on_screen_then_the_first()
+    {
+        var (hub, _) = ConnectedDeckHub("a.mp4");
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile("default_03"));
+        Assert.True(hub.ApplyDeckSource("presets", "default_99"));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_03"), hub.State.CurrentMedia);
+
+        hub.SelectCustomMedia("a.mp4");
+        Assert.True(hub.ApplyDeckSource("presets", "../escape"));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_03"), hub.State.CurrentMedia);
+    }
+
+    [Fact]
+    public void ApplyDeckSource_toggle_uses_the_picked_preset_for_its_presets_side_and_the_picked_clip_for_its_gallery_side()
+    {
+        var (hub, _) = ConnectedDeckHub("a.mp4", "b.mp4");
+        hub.SelectCustomMedia("a.mp4");
+        Assert.True(hub.ApplyDeckSource("toggle", "default_03"));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_03"), hub.State.CurrentMedia);
+        Assert.True(hub.ApplyDeckSource("toggle", "b.mp4"));
+        Assert.Equal("b.mp4", hub.State.CurrentMedia);
+    }
+
+    [Fact]
+    public void ApplyDeckSource_picks_the_exact_preset_id_the_presets_list_offers()
+    {
+        // The editor stores the id GET /tryx/presets returns; it must be the string the hub matches on.
+        var (hub, _) = ConnectedDeckHub("a.mp4");
+        foreach (var item in TryxRoutes.ResolveAvailablePresets(hub.AvailableMediaIds))
+        {
+            Assert.True(hub.ApplyDeckSource("presets", item.Id));
+            Assert.Equal(TryxRkProtocol.PresetMediaFile(item.Id), hub.State.CurrentMedia);
+        }
+    }
+
+    [Fact]
+    public void Last_used_preset_and_clip_survive_a_restart_and_follow_every_path()
+    {
+        var store = new InMemoryConfigStore();
+        var first = new RecordingTransport { MediaListVersion = 1, AvailableCustomMediaFilenames = ["a.mp4", "b.mp4"], AvailableMediaIds = new[] { "default_01", "default_02", "default_03" } };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => first, configStore: store);
+        hub.EnsureConnected();
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile("default_03"));
+        hub.SelectCustomMedia("b.mp4");
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_03"), store.Load().Tryx.LastPresetMedia);
+        Assert.Equal("b.mp4", store.Load().Tryx.LastCustomMedia);
+
+        var second = new RecordingTransport { MediaListVersion = 1, AvailableCustomMediaFilenames = ["a.mp4", "b.mp4"], AvailableMediaIds = new[] { "default_01", "default_02", "default_03" } };
+        var restarted = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => second, configStore: store);
+        restarted.EnsureConnected();
+        Assert.True(restarted.ApplyDeckSource("toggle", null));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_03"), restarted.State.CurrentMedia);
+        Assert.True(restarted.ApplyDeckSource("toggle", null));
+        Assert.Equal("b.mp4", restarted.State.CurrentMedia);
+    }
+
+    [Fact]
+    public void A_preset_saved_as_current_before_the_first_press_is_the_last_used_one()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => { s.Tryx.CurrentMedia = TryxRkProtocol.PresetMediaFile("default_02"); s.Tryx.CurrentMediaIsCustom = false; });
+        var panel = new RecordingTransport { MediaListVersion = 1, AvailableCustomMediaFilenames = ["a.mp4"], AvailableMediaIds = new[] { "default_01", "default_02" } };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => panel, configStore: store);
+        hub.EnsureConnected();
+        hub.SelectCustomMedia("a.mp4");
+        Assert.True(hub.ApplyDeckSource("presets", null));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_02"), hub.State.CurrentMedia);
+    }
+
+    private static Nexus.Service.Devices.DeviceControlGate EnabledGate(IConfigStore store)
+    {
+        var gate = new Nexus.Service.Devices.DeviceControlGate(store);
+        gate.SetEnabled("tryx", true);
+        return gate;
+    }
+
+    private static RecordingTransport PanelWithFiles(params string[] files) => new()
+    {
+        MediaListVersion = 1,
+        AvailableCustomMediaFilenames = ["a.mp4"],
+        AvailableMediaIds = new[] { "default_01", "default_02" },
+        AvailableMediaFilenames = files,
+    };
+
+    [Fact]
+    public void ApplyDeckSource_presets_can_name_a_cloud_theme_the_panel_holds_by_its_real_file_and_remembers_it()
+    {
+        var gif = "download_12.gif.h264_2240x1080";
+        var panel = PanelWithFiles("default_01.mp4.h264_2240x1080", gif);
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => panel);
+        hub.EnsureConnected();
+
+        Assert.True(hub.ApplyDeckSource("presets", "download_12"));
+        Assert.Equal(gif, hub.State.CurrentMedia);
+
+        hub.SelectCustomMedia("a.mp4");
+        Assert.True(hub.ApplyDeckSource("presets", null));
+        Assert.Equal(gif, hub.State.CurrentMedia);
+
+        Assert.True(hub.ApplyDeckSource("presets", "download_99"));
+        Assert.Equal(gif, hub.State.CurrentMedia);
+    }
+
+    [Fact]
+    public void A_cloud_theme_only_in_the_saved_record_is_not_pinned_once_the_panel_has_reported_its_files()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Tryx.InstalledCloudIds = [12]);
+        var panel = PanelWithFiles("default_01.mp4.h264_2240x1080");
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => panel, configStore: store);
+        hub.EnsureConnected();
+
+        Assert.False(hub.IsCloudInstalled(12));
+        Assert.True(hub.ApplyDeckSource("presets", "download_12"));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_01"), hub.State.CurrentMedia);
+        Assert.NotEqual(TryxRkProtocol.PresetMediaFile("download_12"), store.Load().Tryx.LastPresetMedia);
+
+        hub.SendHeartbeatTick();
+        Assert.Empty(store.Load().Tryx.InstalledCloudIds);
+    }
+
+    [Fact]
+    public void A_theme_installed_this_run_counts_as_present_until_a_file_report_names_it()
+    {
+        var panel = PanelWithFiles("default_01.mp4.h264_2240x1080");
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => panel);
+        hub.EnsureConnected();
+        hub.RecordInstalledThisRun(12, "download_12.gif.h264_2240x1080");
+
+        Assert.True(hub.IsCloudInstalled(12));
+        Assert.True(hub.ApplyDeckSource("presets", "download_12"));
+        Assert.Equal("download_12.gif.h264_2240x1080", hub.State.CurrentMedia);
+
+        panel.AvailableMediaFilenames = ["download_12.gif.h264_2240x1080"];
+        Assert.True(hub.IsCloudInstalled(12));
+        panel.AvailableMediaFilenames = [];
+        panel.MediaListVersion = 2;
+        Assert.False(hub.IsCloudInstalled(12));
+    }
+
+    [Fact]
+    public void A_theme_installed_this_run_is_dropped_once_a_newer_report_lacks_it()
+    {
+        var panel = PanelWithFiles("default_01.mp4.h264_2240x1080");
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => panel);
+        hub.EnsureConnected();
+        hub.RecordInstalledThisRun(12, "download_12.mp4.h264_2240x1080");
+
+        panel.MediaListVersion = 1;
+        Assert.True(hub.IsCloudInstalled(12));
+
+        panel.MediaListVersion = 2;
+        Assert.False(hub.IsCloudInstalled(12));
+        Assert.True(hub.ApplyDeckSource("presets", "download_12"));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_01"), hub.State.CurrentMedia);
+    }
+
+    [Fact]
+    public void After_a_reconnect_a_report_that_lacks_a_theme_installed_earlier_drops_it_and_the_wait_keeps_it()
+    {
+        var store = new InMemoryConfigStore();
+        var first = PanelWithFiles("default_01.mp4.h264_2240x1080");
+        first.MediaListVersion = 5;
+        var second = new RecordingTransport { AvailableMediaIds = new[] { "default_01" } };
+        var next = new Queue<RecordingTransport>([first, second]);
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => next.Dequeue(), configStore: store);
+        hub.EnsureConnected();
+        store.Update(s => s.Tryx.InstalledCloudIds = [12]);
+        hub.RecordInstalledThisRun(12, "download_12.mp4.h264_2240x1080");
+        Assert.True(hub.IsCloudInstalled(12));
+
+        hub.Disconnect();
+        hub.EnsureConnected();
+
+        // Waiting on the new connection's first report: the saved record still holds the theme, and the prune leaves it.
+        Assert.True(hub.IsCloudInstalled(12));
+        hub.SendHeartbeatTick();
+        Assert.Equal([12], store.Load().Tryx.InstalledCloudIds);
+
+        second.AvailableMediaFilenames = ["default_01.mp4.h264_2240x1080"];
+        second.MediaListVersion = 1;
+        Assert.False(hub.IsCloudInstalled(12));
+        hub.SendHeartbeatTick();
+        Assert.Empty(store.Load().Tryx.InstalledCloudIds);
+    }
+
+    [Fact]
+    public void Before_any_file_report_the_saved_record_names_the_theme_with_the_usual_file()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Tryx.InstalledCloudIds = [12]);
+        var panel = new RecordingTransport { AvailableMediaIds = new[] { "default_01" } };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => panel, configStore: store);
+        hub.EnsureConnected();
+
+        Assert.True(hub.ApplyDeckSource("presets", "download_12"));
+        Assert.Equal("download_12.mp4.h264_2240x1080", hub.State.CurrentMedia);
+        hub.SendHeartbeatTick();
+        Assert.Equal([12], store.Load().Tryx.InstalledCloudIds);
+    }
+
+    [Fact]
+    public void Turning_the_screen_on_while_it_is_already_on_does_not_reselect_and_a_failed_select_is_reported()
+    {
+        var (hub, panel) = ConnectedDeckHub("a.mp4");
+        hub.SelectCustomMedia("a.mp4");
+        panel.Writes.Clear();
+        Assert.True(hub.SetEnabled(true));
+        Assert.Single(panel.Writes);
+
+        hub.SetEnabled(false);
+        panel.Writes.Clear();
+        panel.RefuseAfterWrites = 1;
+        Assert.True(hub.SetEnabled(true));
+        Assert.True(hub.State.ScreenEnabled);
+    }
+
+    [Fact]
+    public void Turning_the_screen_on_before_any_file_report_still_selects_the_custom_clip()
+    {
+        var panel = new RecordingTransport { AvailableMediaIds = new[] { "default_01" } };
+        var store = new InMemoryConfigStore();
+        store.Update(s => { s.Tryx.CurrentMedia = "a.mp4"; s.Tryx.CurrentMediaIsCustom = true; });
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => panel, configStore: store);
+        hub.EnsureConnected();
+        hub.SetEnabled(false);
+        panel.Writes.Clear();
+
+        Assert.True(hub.SetEnabled(true));
+
+        Assert.Contains(panel.Writes, w => w.AsSpan().SequenceEqual(TryxRkProtocol.BuildPreset("a.mp4", true, hub.State.Brightness)));
+    }
+
+    [Fact]
+    public void Turning_the_screen_on_does_not_select_a_clip_the_panel_no_longer_holds()
+    {
+        var (hub, panel) = ConnectedDeckHub("a.mp4");
+        hub.SelectCustomMedia("a.mp4");
+        hub.SetEnabled(false);
+        panel.AvailableCustomMediaFilenames = Array.Empty<string>();
+        panel.Writes.Clear();
+        Assert.True(hub.SetEnabled(true));
+        Assert.Single(panel.Writes);
+    }
+
+    [Fact]
+    public async Task Listing_settings_never_reconnects_and_a_switched_off_panel_is_not_listed_during_a_drop()
+    {
+        var transports = new List<RecordingTransport>();
+        var store = new InMemoryConfigStore();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => { var t = new RecordingTransport(); transports.Add(t); return t; }, configStore: store);
+        hub.EnsureConnected();
+        var gate = EnabledGate(store);
+        var adapter = new Nexus.Service.Mcp.DeviceSettings.TryxPanoramaSettingsAdapter(
+            new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(hub, store, gate));
+
+        transports[0].IsOpen = false;
+        Assert.Single(adapter.Describe());
+        Assert.Single(transports);
+
+        gate.SetEnabled("tryx", false);
+        Assert.Empty(adapter.Describe());
+        await Task.CompletedTask;
+    }
+
+    [Fact]
+    public void ApplyDeckSource_toggle_flips_between_gallery_and_presets()
+    {
+        var (hub, _) = ConnectedDeckHub("a.mp4");
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile(1));
+        Assert.True(hub.ApplyDeckSource("toggle", null));
+        Assert.True(hub.State.CurrentMediaIsCustom);
+        Assert.True(hub.ApplyDeckSource("toggle", null));
+        Assert.False(hub.State.CurrentMediaIsCustom);
+    }
+
+    [Fact]
+    public void ApplyDeckSource_gallery_keeps_an_enabled_slideshow_running()
+    {
+        var (hub, _) = ConnectedDeckHub("a.mp4", "b.mp4");
+        hub.SetSlideshow(new TryxSlideshowConfig { Enabled = true, IntervalSec = 10 });
+        hub.ApplyDeckSource("gallery", "b.mp4");
+        Assert.True(hub.Slideshow.Enabled);
+    }
+
+    [Fact]
+    public void ApplyDeckSource_gallery_with_an_empty_library_is_a_no_op()
+    {
+        var (hub, panel) = ConnectedDeckHub();
+        Assert.False(hub.ApplyDeckSource("gallery", null));
+        Assert.Empty(panel.Writes);
+    }
+
+    [Fact]
     public void ReloadFromSettings_rereads_content_and_repushes_to_the_connected_panel()
     {
         var store = new InMemoryConfigStore();
@@ -857,6 +1384,128 @@ public class TryxPanoramaHubTests
         Assert.True(hub.State.CurrentMediaIsCustom);
         Assert.Equal("a.mp4", store.Load().Tryx.CurrentMedia);
         Assert.Contains(recording.Writes, w => w.AsSpan().SequenceEqual(TryxRkProtocol.BuildPreset("a.mp4", true, hub.State.Brightness)));
+    }
+
+    private static void TickFor(TryxPanoramaHub hub, ref long now, int seconds)
+    {
+        for (var s = 0; s < seconds; s++)
+        {
+            now += 1000;
+            hub.SendHeartbeatTick();
+        }
+    }
+
+    [Fact]
+    public void A_preset_holds_the_slideshow_across_many_ticks_and_a_gallery_pick_resumes_it()
+    {
+        var (hub, _) = ConnectedDeckHub("a.mp4", "b.mp4");
+        long now = 1_000_000;
+        hub.TestNowMs = () => now;
+        hub.SelectCustomMedia("a.mp4");
+        hub.SetSlideshow(new TryxSlideshowConfig { Enabled = true, IntervalSec = 10 });
+
+        hub.ApplyDeckSource("presets", "default_02");
+        TickFor(hub, ref now, 120);
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_02"), hub.State.CurrentMedia);
+        Assert.False(hub.State.CurrentMediaIsCustom);
+        Assert.True(hub.Slideshow.Enabled);
+
+        hub.ApplyDeckSource("gallery", null);
+        Assert.Equal("a.mp4", hub.State.CurrentMedia);
+        TickFor(hub, ref now, 11);
+        Assert.Equal("b.mp4", hub.State.CurrentMedia);
+    }
+
+    [Fact]
+    public void A_preset_picked_from_the_device_page_route_holds_the_slideshow_too()
+    {
+        var (hub, _) = ConnectedDeckHub("a.mp4", "b.mp4");
+        long now = 1_000_000;
+        hub.TestNowMs = () => now;
+        hub.SetSlideshow(new TryxSlideshowConfig { Enabled = true, IntervalSec = 10 });
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile(3));
+        TickFor(hub, ref now, 120);
+        Assert.Equal(TryxRkProtocol.PresetMediaFile(3), hub.State.CurrentMedia);
+    }
+
+    [Fact]
+    public void Turning_the_slideshow_on_over_a_preset_starts_the_cycle_and_a_later_preset_pick_holds_again()
+    {
+        var (hub, _) = ConnectedDeckHub("a.mp4", "b.mp4");
+        long now = 1_000_000;
+        hub.TestNowMs = () => now;
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile(1));
+        hub.SetSlideshow(new TryxSlideshowConfig { Enabled = true, IntervalSec = 10 });
+        TickFor(hub, ref now, 3);
+        Assert.Equal("a.mp4", hub.State.CurrentMedia);
+
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile(2));
+        hub.SetSlideshow(new TryxSlideshowConfig { Enabled = false, IntervalSec = 10 });
+        hub.SetSlideshow(new TryxSlideshowConfig { Enabled = true, IntervalSec = 10 });
+        TickFor(hub, ref now, 3);
+        Assert.True(hub.State.CurrentMediaIsCustom);
+
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile(2));
+        TickFor(hub, ref now, 60);
+        Assert.False(hub.State.CurrentMediaIsCustom);
+    }
+
+    [Fact]
+    public void Changing_the_interval_over_a_preset_does_not_count_as_turning_the_slideshow_on()
+    {
+        var (hub, _) = ConnectedDeckHub("a.mp4", "b.mp4");
+        long now = 1_000_000;
+        hub.TestNowMs = () => now;
+        hub.SetSlideshow(new TryxSlideshowConfig { Enabled = true, IntervalSec = 10 });
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile(1));
+        hub.SetSlideshow(new TryxSlideshowConfig { Enabled = true, IntervalSec = 20 });
+        TickFor(hub, ref now, 120);
+        Assert.False(hub.State.CurrentMediaIsCustom);
+    }
+
+    [Fact]
+    public void A_restart_on_a_preset_does_not_jump_to_the_gallery()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s =>
+        {
+            s.Tryx.CurrentMedia = TryxRkProtocol.PresetMediaFile(4);
+            s.Tryx.CurrentMediaIsCustom = false;
+            s.Tryx.SlideshowEnabled = true;
+            s.Tryx.SlideshowIntervalSec = 10;
+        });
+        var recording = new RecordingTransport { MediaListVersion = 1, AvailableCustomMediaFilenames = ["a.mp4", "b.mp4"] };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, configStore: store);
+        long now = 1_000_000;
+        hub.TestNowMs = () => now;
+        hub.EnsureConnected();
+        TickFor(hub, ref now, 120);
+        Assert.Equal(TryxRkProtocol.PresetMediaFile(4), hub.State.CurrentMedia);
+        Assert.False(hub.State.CurrentMediaIsCustom);
+    }
+
+    [Fact]
+    public void A_restart_on_a_clip_keeps_cycling()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s =>
+        {
+            s.Tryx.CurrentMedia = "a.mp4";
+            s.Tryx.CurrentMediaIsCustom = true;
+            s.Tryx.SlideshowEnabled = true;
+            s.Tryx.SlideshowIntervalSec = 10;
+        });
+        var recording = new RecordingTransport { MediaListVersion = 1, AvailableCustomMediaFilenames = ["a.mp4", "b.mp4"] };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, configStore: store);
+        long now = 1_000_000;
+        hub.TestNowMs = () => now;
+        // The connect queues a duration pull for the clip; run on a worker it holds the send gate the ticks need.
+        string? durationQueued = null;
+        hub.TestOnQueueDuration = name => durationQueued = name;
+        hub.EnsureConnected();
+        Assert.Equal("a.mp4", durationQueued);
+        TickFor(hub, ref now, 30);
+        Assert.Equal("b.mp4", hub.State.CurrentMedia);
     }
 
     [Fact]
@@ -948,6 +1597,95 @@ public class TryxPanoramaHubTests
         hub.SetBrightness(55);
 
         Assert.Equal(55, store.Load().Tryx.Brightness);
+    }
+
+    [Fact]
+    public void SetRotation_persists_and_resends_the_overlay_in_the_rotated_frame()
+    {
+        var store = new InMemoryConfigStore();
+        var recording = new RecordingTransport();
+        var sensors = new StubSensors { CpuSensors = [MakeSensor("Package", "Temperature", 0f)] };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, sensors: sensors, configStore: store);
+        hub.EnsureConnected();
+        hub.SetOverlay(new TryxOverlayConfig
+        {
+            Items = [new TryxOverlaySensorItem { SensorId = "test/Package", Device = "cpu", Label = "CPU Temp", X = 0.25, Y = 0.5 }],
+            Color = "#ffffff",
+        });
+        recording.Writes.Clear();
+
+        hub.SetRotation(90);
+
+        Assert.Equal(90, store.Load().Tryx.ScreenRotation);
+        Assert.Equal(90, hub.State.Rotation);
+        var expected = TryxRkProtocol.BuildOverlay(
+            new[] { new TryxOverlayLine("CPU Temp", "0.0°C") }, new[] { (0.25, 0.5) },
+            colorRgb: 0xFFFFFF, fontName: "roboto-regular", sizePercent: 100, align: "left", rotation: 90);
+        Assert.Equal(expected, Assert.Single(recording.Writes));
+    }
+
+    [Fact]
+    public void SetRotation_succeeds_and_persists_even_when_the_overlay_push_fails()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Tryx.OverlayItems = [new TryxOverlaySensorItemSettings { SensorId = "test/Package", Device = "cpu", Label = "CPU Temp", X = 0.25, Y = 0.5 }]);
+        var recording = new RecordingTransport();
+        var sensors = new StubSensors { CpuSensors = [MakeSensor("Package", "Temperature", 0f)] };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, sensors: sensors, configStore: store);
+        hub.EnsureConnected();
+        recording.FailWrites = true;
+        recording.Writes.Clear();
+
+        var ok = hub.SetRotation(180);
+
+        Assert.Empty(recording.Writes);
+        Assert.True(ok);
+        Assert.Equal(180, store.Load().Tryx.ScreenRotation);
+        Assert.Equal(180, hub.State.Rotation);
+    }
+
+    [Fact]
+    public void EnsureConnected_sends_the_overlay_in_the_persisted_rotation()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s =>
+        {
+            s.Tryx.ScreenRotation = 270;
+            s.Tryx.OverlayItems = [new TryxOverlaySensorItemSettings { SensorId = "test/Package", Device = "cpu", Label = "CPU Temp", X = 0.25, Y = 0.5 }];
+        });
+        var recording = new RecordingTransport();
+        var sensors = new StubSensors { CpuSensors = [MakeSensor("Package", "Temperature", 0f)] };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, sensors: sensors, configStore: store);
+
+        hub.EnsureConnected();
+
+        var expected = TryxRkProtocol.BuildOverlay(
+            new[] { new TryxOverlayLine("CPU Temp", "0.0°C") }, new[] { (0.25, 0.5) },
+            colorRgb: 0xFFFFFF, fontName: "roboto-regular", sizePercent: 100, align: "left", rotation: 270);
+        Assert.Contains(recording.Writes, w => w.AsSpan().SequenceEqual(expected));
+    }
+
+    [Fact]
+    public void Rotation_is_loaded_from_settings_and_normalized()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Tryx.ScreenRotation = 450);
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => new RecordingTransport(), configStore: store);
+
+        Assert.Equal(90, hub.State.Rotation);
+    }
+
+    [Theory]
+    [InlineData(0, "scale=2240:1080:flags=lanczos+accurate_rnd+full_chroma_inp:out_range=pc,format=yuv420p,fps=60")]
+    [InlineData(90, "scale=1080:2240:flags=lanczos+accurate_rnd+full_chroma_inp:out_range=pc,transpose=1,format=yuv420p,fps=60")]
+    [InlineData(180, "scale=2240:1080:flags=lanczos+accurate_rnd+full_chroma_inp:out_range=pc,hflip,vflip,format=yuv420p,fps=60")]
+    [InlineData(270, "scale=1080:2240:flags=lanczos+accurate_rnd+full_chroma_inp:out_range=pc,transpose=2,format=yuv420p,fps=60")]
+    public void BuildTranscodeFilter_turns_the_scaled_frame_after_the_crop(int rotation, string expectedScale)
+    {
+        Assert.Equal(expectedScale, TryxPanoramaHub.BuildTranscodeFilter(null, rotation));
+        var cropped = TryxPanoramaHub.BuildTranscodeFilter(new TryxVideoCrop(0.1, 0.2, 0.5, 0.5), rotation);
+        Assert.EndsWith("," + expectedScale, cropped);
+        Assert.Contains("crop=in_w*0.5:in_h*0.5:in_w*0.1:in_h*0.2", cropped);
     }
 
     [Fact]
@@ -1141,6 +1879,34 @@ public class TryxPanoramaHubTests
     }
 
     [Fact]
+    public void BuildLiveSensorJson_reads_amd_tctl_temp_when_there_is_no_package_sensor()
+    {
+        var cpuSensors = new List<HardwareSensor>
+        {
+            MakeSensor("Core (Tctl/Tdie)", "Temperature", 54f),
+            MakeSensor("CCD1 (Tdie)", "Temperature", 49f),
+        };
+        var hub = BuildHub(sensors: new StubSensors { CpuSensors = cpuSensors });
+
+        var doc = JsonDocument.Parse(hub.BuildLiveSensorJsonForTest());
+        Assert.Equal(54, doc.RootElement.GetProperty("cpu").GetProperty("temperature").GetInt32());
+    }
+
+    [Fact]
+    public void BuildLiveSensorJson_prefers_package_temp_when_present()
+    {
+        var cpuSensors = new List<HardwareSensor>
+        {
+            MakeSensor("Core #1", "Temperature", 40f),
+            MakeSensor("CPU Package", "Temperature", 61f),
+        };
+        var hub = BuildHub(sensors: new StubSensors { CpuSensors = cpuSensors });
+
+        var doc = JsonDocument.Parse(hub.BuildLiveSensorJsonForTest());
+        Assert.Equal(61, doc.RootElement.GetProperty("cpu").GetProperty("temperature").GetInt32());
+    }
+
+    [Fact]
     public void BuildLiveSensorJson_uses_cpu_memory_clock_for_memory_speed()
     {
         // AMD-style: memory clock lives in CPU Clock sensors named "Memory".
@@ -1239,6 +2005,154 @@ public class TryxPanoramaHubTests
         Assert.Equal(10, head.DurationSec);
         Assert.Equal(43, head.Keyframe.Slices[0].Length);
         Assert.True(recording.Pulls * 16 < file.Length, "stops pulling once the keyframe is complete");
+    }
+
+    [Fact]
+    public void FillDuration_stores_the_duration_of_a_clip_the_panel_holds_without_a_sidecar()
+    {
+        byte[] es =
+        [
+            0, 0, 0, 1, 0x67, 0x4D, 0x40, 0x32, 0xAA,
+            0, 0, 0, 1, 0x68, 0xEB, 0xCC,
+            0, 0, 0, 1, 0x65, 0x88, .. new byte[40],  0x11,
+            0, 0, 0, 1, 0x41, 0x9A, 0x44,
+            .. new byte[200],
+        ];
+        var name = $"kanali-dur-{Guid.NewGuid():N}.mp4.h264_2240x1080";
+        var recording = new RecordingTransport { PullChunkSize = 16 };
+        recording.PanelFiles[name] = TryxRkProtocol.WrapMediaContainer(es, fps: 30, width: 2240, height: 1080, frameCount: 600, magic: 1);
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        try
+        {
+            Assert.Equal(0, TryxThumbnailCache.ReadDuration(name));
+
+            hub.FillDuration(name, "dur|" + name);
+
+            Assert.Equal(20, TryxThumbnailCache.ReadDuration(name));
+        }
+        finally
+        {
+            try { File.Delete(System.IO.Path.Combine(TryxThumbnailCache.CacheDir, name + ".dur")); } catch { }
+        }
+    }
+
+    private static byte[] HeaderOnlyFile(int frames)
+    {
+        var full = TryxRkProtocol.WrapMediaContainer([0, 0, 0, 1, 0x67, 0x4D, 0x40, 0x32], fps: 30, width: 2240, height: 1080, frameCount: frames, magic: 1);
+        var headerLen = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(full);
+        return full[..(4 + headerLen)];
+    }
+
+    private (TryxPanoramaHub Hub, RecordingTransport Transport, string Name) HubWithClip(byte[] file)
+    {
+        var name = $"kanali-dur-{Guid.NewGuid():N}.mp4.h264_2240x1080";
+        var recording = new RecordingTransport { PullChunkSize = 4096 };
+        recording.PanelFiles[name] = file;
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        return (hub, recording, name);
+    }
+
+    private static void DeleteDur(string name)
+    {
+        try { File.Delete(System.IO.Path.Combine(TryxThumbnailCache.CacheDir, name + ".dur")); } catch { }
+    }
+
+    [Fact]
+    public void FillDuration_reads_a_header_only_file_without_needing_a_keyframe()
+    {
+        var (hub, _, name) = HubWithClip(HeaderOnlyFile(frames: 450));
+        try
+        {
+            hub.FillDuration(name, "dur|" + name);
+
+            Assert.Equal(15, TryxThumbnailCache.ReadDuration(name));
+        }
+        finally { DeleteDur(name); }
+    }
+
+    private static byte[] BareAnnexB() => [0, 0, 0, 1, 0x67, 0x4D, 0x40, 0x32, 0, 0, 0, 1, 0x68, 0xEB, 0xCC, .. new byte[64]];
+
+    [Fact]
+    public void FillDuration_uses_the_probed_kanali_original_when_the_panel_head_has_no_duration()
+    {
+        var (hub, _, name) = HubWithClip(BareAnnexB());
+        hub.KanaliOriginalPath = _ => "original.mp4";
+        hub.ProbeOriginalDuration = _ => 12.5;
+        try
+        {
+            hub.FillDuration(name, "dur|" + name);
+
+            Assert.Equal(12.5, TryxThumbnailCache.ReadDuration(name));
+        }
+        finally { DeleteDur(name); }
+    }
+
+    [Fact]
+    public void FillDuration_stays_zero_when_the_head_has_no_duration_and_no_original_exists()
+    {
+        var (hub, _, name) = HubWithClip(BareAnnexB());
+        hub.KanaliOriginalPath = _ => null;
+        hub.ProbeOriginalDuration = _ => throw new InvalidOperationException("must not probe");
+        try
+        {
+            hub.FillDuration(name, "dur|" + name);
+
+            Assert.Equal(0, TryxThumbnailCache.ReadDuration(name));
+        }
+        finally { DeleteDur(name); }
+    }
+
+    [Fact]
+    public void FillDuration_skips_the_pull_when_a_duration_is_already_stored()
+    {
+        var (hub, transport, name) = HubWithClip(HeaderOnlyFile(frames: 450));
+        try
+        {
+            TryxThumbnailCache.WriteDuration(name, 7);
+
+            hub.FillDuration(name, "dur|" + name);
+
+            Assert.Equal(0, transport.Pulls);
+            Assert.Equal(7, TryxThumbnailCache.ReadDuration(name));
+        }
+        finally { DeleteDur(name); }
+    }
+
+    [Fact]
+    public void TryEnqueueDuration_dedupes_a_clip_already_attempted()
+    {
+        var (hub, _, name) = HubWithClip(HeaderOnlyFile(frames: 450));
+
+        Assert.True(hub.TryEnqueueDuration(name, out _));
+        Assert.False(hub.TryEnqueueDuration(name, out _));
+    }
+
+    [Fact]
+    public void FillDuration_link_failures_are_retried_until_the_cap_then_left()
+    {
+        var (hub, transport, name) = HubWithClip(HeaderOnlyFile(frames: 450));
+        transport.TimeoutNextPulls = 100;
+        Assert.True(hub.TryEnqueueDuration(name, out var key));
+
+        hub.FillDuration(name, key);
+        Assert.True(hub.TryEnqueueDuration(name, out key));
+        hub.FillDuration(name, key);
+        Assert.True(hub.TryEnqueueDuration(name, out key));
+        hub.FillDuration(name, key);
+
+        Assert.False(hub.TryEnqueueDuration(name, out _));
+        Assert.Equal(0, TryxThumbnailCache.ReadDuration(name));
+    }
+
+    [Fact]
+    public void TryEnqueueDuration_is_skipped_when_the_transport_cannot_pull_files()
+    {
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => new RecordingTransport { SupportsFilePull = false });
+        hub.EnsureConnected();
+
+        Assert.False(hub.TryEnqueueDuration("clip.mp4.h264_2240x1080", out _));
     }
 
     [Fact]
@@ -1586,6 +2500,44 @@ public class TryxPanoramaHubTests
         hub.SendHeartbeatTick();
 
         Assert.Equal(0, CountFrames(transport, TryxRkProtocol.BuildCoolerConfig(PanelFanConfig)));
+    }
+
+    [Fact]
+    public void Stop_hand_back_writes_back_the_panels_own_config_when_it_was_read()
+    {
+        var (hub, transport) = BuildCoolerHub();
+        hub.SetCoolerFanTarget(90);
+        hub.SendHeartbeatTick();
+
+        hub.ReleaseCoolerFanForShutdown(TimeSpan.FromSeconds(1), Nexus.Service.Cooling.ShutdownHandBack.SafeFanDuty);
+
+        Assert.Equal(TryxRkProtocol.BuildCoolerConfig(PanelFanConfig), transport.Writes[^1]);
+    }
+
+    [Fact]
+    public void Stop_hand_back_writes_the_safe_power_when_the_panels_config_was_never_read()
+    {
+        var (hub, transport) = BuildCoolerHub();
+        transport.CoolerConfigBody = null;
+        hub.SetCoolerFanTarget(20);
+        for (var i = 0; i < 4; i++) hub.SendHeartbeatTick();
+        Assert.Equal(1, CountFrames(transport, TryxRkProtocol.BuildCoolerFixedPower(20)));
+
+        hub.ReleaseCoolerFanForShutdown(TimeSpan.FromSeconds(1), Nexus.Service.Cooling.ShutdownHandBack.SafeFanDuty);
+
+        Assert.Equal(TryxRkProtocol.BuildCoolerFixedPower(Nexus.Service.Cooling.ShutdownHandBack.SafeFanDuty), transport.Writes[^1]);
+    }
+
+    [Fact]
+    public void Stop_hand_back_sends_nothing_when_nexus_never_drove_the_fan()
+    {
+        var (hub, transport) = BuildCoolerHub();
+        hub.SendHeartbeatTick();
+        var before = transport.Writes.Count;
+
+        hub.ReleaseCoolerFanForShutdown(TimeSpan.FromSeconds(1), Nexus.Service.Cooling.ShutdownHandBack.SafeFanDuty);
+
+        Assert.Equal(before, transport.Writes.Count);
     }
 
     [Fact]
@@ -2106,6 +3058,33 @@ public class TryxPanoramaHubTests
     }
 
     [Fact]
+    public void Status_brightness_stays_the_users_setting_through_the_lock_fade_screen_off_and_a_reconnect()
+    {
+        var (hub, _, state, store, time) = LockRig();
+        Assert.Equal(70, hub.State.Brightness);
+
+        state.Set(true);
+        Step(hub, time, 2500);
+        Assert.Equal(70, hub.State.Brightness);
+        Step(hub, time, 5000);
+        Assert.True(hub.LockDimmed);
+        Assert.Equal(70, hub.State.Brightness);
+
+        state.Set(false);
+        Step(hub, time, 2500);
+        Assert.Equal(70, hub.State.Brightness);
+        Step(hub, time, 5000);
+
+        hub.SetEnabled(false);
+        Assert.Equal(70, hub.State.Brightness);
+        hub.Disconnect();
+        hub.EnsureConnected();
+
+        Assert.Equal(70, hub.State.Brightness);
+        Assert.Equal(70, store.Load().Tryx.Brightness);
+    }
+
+    [Fact]
     public void The_slideshow_holds_still_through_the_unlock_ramp()
     {
         var store = new InMemoryConfigStore();
@@ -2285,5 +3264,986 @@ public class TryxPanoramaHubTests
         Assert.Equal(0, frames[0]);
         Assert.True(frames.Count >= 4, "a ramp, not a single frame: " + string.Join(",", frames));
         Assert.Equal(70, frames[^1]);
+    }
+
+    // ── Screen Splitting ──
+
+    private const string SplitLeftClip = "2026-12-01_12-22-19-873.gif.h264_1120x1080";
+    private const string SplitRightClip = "2026-12-01_12-39-40-355.png.h264_1120x1080";
+
+    private static readonly TryxSplitAreaOverlay NoSplitOverlay = TryxSplitAreaOverlay.Empty;
+
+    // An area overlay with one live item per given sensor id, stacked down the left.
+    private static TryxSplitAreaSettings SplitArea(params string[] sensorIds) => new()
+    {
+        Overlay = new TryxSplitOverlaySettings
+        {
+            Items = sensorIds.Select((id, i) => new TryxOverlaySensorItemSettings
+            {
+                Device = "cpu", SensorId = id, Label = id, X = 0.1, Y = 0.1 + 0.2 * i,
+            }).ToList(),
+        },
+    };
+
+    [Fact]
+    public void Split_choices_made_off_split_are_stored_and_nothing_is_sent()
+    {
+        var store = new InMemoryConfigStore();
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, configStore: store);
+        hub.EnsureConnected();
+        recording.Writes.Clear();
+
+        Assert.True(hub.SetSplitMedia(1, SplitLeftClip));
+        Assert.True(hub.SetSplitMedia(2, SplitRightClip));
+
+        Assert.Empty(recording.Writes);
+        Assert.Equal(SplitLeftClip, store.Load().Tryx.Split.LeftMedia);
+        Assert.Equal(SplitRightClip, store.Load().Tryx.Split.RightMedia);
+        Assert.False(store.Load().Tryx.Split.Enabled);
+    }
+
+    [Fact]
+    public void Switching_to_split_sends_the_select_and_the_overlay_together()
+    {
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        hub.SetSplitMedia(1, SplitLeftClip);
+        hub.SetSplitMedia(2, SplitRightClip);
+        recording.Writes.Clear();
+
+        Assert.True(hub.SetSplitEnabled(true));
+
+        Assert.Equal(2, recording.Writes.Count);
+        // No full-screen clip chosen yet: the first built-in wallpaper stands in for f3.
+        Assert.Equal(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(1), true, SplitLeftClip, SplitRightClip, true, hub.State.Brightness),
+            recording.Writes[0]);
+        Assert.Equal(TryxRkProtocol.BuildSplitOverlay(NoSplitOverlay, NoSplitOverlay), recording.Writes[1]);
+    }
+
+    [Fact]
+    public void Leaving_split_drops_the_flag_keeps_the_areas_and_resends_the_full_screen_overlay()
+    {
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile(2));
+        hub.SetSplitMedia(1, SplitLeftClip);
+        hub.SetSplitMedia(2, SplitRightClip);
+        hub.SetSplitEnabled(true);
+        recording.Writes.Clear();
+
+        Assert.True(hub.SetSplitEnabled(false));
+
+        Assert.Equal(2, recording.Writes.Count);
+        Assert.Equal(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(2), false, SplitLeftClip, SplitRightClip, true, hub.State.Brightness),
+            recording.Writes[0]);
+        Assert.Equal(Convert.FromHexString("54525958050000000a00ca0c00"), recording.Writes[1]);
+    }
+
+    private static byte[] SplitBadgeWrite(StubSensors sensors, string badgeSize = "normal")
+    {
+        var recording = new RecordingTransport();
+        var hub = BuildHub(sensors: sensors, discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        hub.SetSplitMedia(1, SplitLeftClip);
+        hub.SetSplitMedia(2, SplitRightClip);
+        hub.SetSplitOverlay(1, new TryxSplitAreaSettings { GpuBadge = true, BadgeSize = badgeSize });
+        recording.Writes.Clear();
+        Assert.True(hub.SetSplitEnabled(true));
+        return recording.Writes[1];
+    }
+
+    [Fact]
+    public void Split_gpu_badge_names_the_discrete_card_when_the_igpu_is_listed_first()
+    {
+        var sensors = new StubSensors
+        {
+            GpuList =
+            [
+                new GpuReadout { Name = "AMD Radeon(TM) Graphics", Integrated = true },
+                new GpuReadout { Name = "NVIDIA GeForce RTX 4080", Integrated = false },
+            ],
+        };
+
+        var left = NoSplitOverlay with { GpuBadge = "NVIDIA GeForce RTX 4080" };
+        Assert.Equal(TryxRkProtocol.BuildSplitOverlay(left, NoSplitOverlay), SplitBadgeWrite(sensors));
+    }
+
+    [Fact]
+    public void Split_gpu_badge_never_falls_back_to_the_igpu_name_when_the_discrete_card_has_no_name()
+    {
+        var sensors = new StubSensors
+        {
+            GpuList =
+            [
+                new GpuReadout { Name = "AMD Radeon(TM) Graphics", Integrated = true },
+                new GpuReadout { Name = "", Integrated = false },
+            ],
+        };
+
+        var left = NoSplitOverlay with { GpuBadge = "" };
+        Assert.Equal(TryxRkProtocol.BuildSplitOverlay(left, NoSplitOverlay), SplitBadgeWrite(sensors));
+    }
+
+    [Fact]
+    public void Swap_exchanges_the_clips_and_leaves_each_areas_overlay_in_place()
+    {
+        var store = new InMemoryConfigStore();
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, configStore: store);
+        hub.EnsureConnected();
+        hub.SetSplitMedia(1, SplitLeftClip);
+        hub.SetSplitMedia(2, SplitRightClip);
+        hub.SetSplitOverlay(1, SplitArea("cpu-temp"));
+        hub.SetSplitEnabled(true);
+        recording.Writes.Clear();
+
+        Assert.True(hub.SwapSplitMedia());
+
+        var saved = store.Load().Tryx.Split;
+        Assert.Equal(SplitRightClip, saved.LeftMedia);
+        Assert.Equal(SplitLeftClip, saved.RightMedia);
+        Assert.Equal(["cpu-temp"], saved.Left.Overlay.Items.Select(i => i.SensorId));
+        Assert.Empty(saved.Right.Overlay.Items);
+        Assert.Equal(2, recording.Writes.Count);
+    }
+
+    [Fact]
+    public void Split_overlay_is_cleaned_like_the_full_screen_one_and_capped_at_four_items()
+    {
+        var store = new InMemoryConfigStore();
+        var hub = BuildHub(configStore: store);
+        var area = SplitArea("a", "b", "c", "d", "e");
+        area.Overlay.Items.Add(new TryxOverlaySensorItemSettings { SensorId = " " });
+        area.Overlay.Items[0].X = 4.0;
+        area.Overlay.Items[0].Y = -1.0;
+        area.Overlay.Align = "sideways";
+        area.Overlay.Font = "comic";
+        area.Overlay.Size = 900;
+        area.Overlay.Color = "";
+        area.CpuBadge = true;
+
+        hub.SetSplitOverlay(2, area);
+
+        var right = store.Load().Tryx.Split.Right;
+        Assert.Equal(["a", "b", "c", "d"], right.Overlay.Items.Select(i => i.SensorId));
+        Assert.Equal(1.0, right.Overlay.Items[0].X);
+        Assert.Equal(0.0, right.Overlay.Items[0].Y);
+        Assert.Equal("left", right.Overlay.Align);
+        Assert.Equal("roboto-regular", right.Overlay.Font);
+        Assert.Equal(150, right.Overlay.Size);
+        Assert.Equal("#ffffff", right.Overlay.Color);
+        Assert.True(right.CpuBadge);
+    }
+
+    [Fact]
+    public void Split_area_items_read_live_sensors_and_draw_in_their_own_half_with_the_chosen_color()
+    {
+        var sensors = new StubSensors { CpuSensors = [MakeSensor("Package", "Temperature", 61f), MakeSensor("Core", "Load", 23f)] };
+        var recording = new RecordingTransport();
+        var hub = BuildHub(sensors: sensors, discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        hub.SetSplitMedia(1, SplitLeftClip);
+        hub.SetSplitMedia(2, SplitRightClip);
+        var left = SplitArea("test/Package");
+        left.Overlay.Color = "#336699";
+        var right = SplitArea("test/Core");
+        right.Overlay.Items[0].X = 0.2;
+        hub.SetSplitOverlay(1, left);
+        hub.SetSplitOverlay(2, right);
+        recording.Writes.Clear();
+
+        Assert.True(hub.SetSplitEnabled(true));
+
+        var frame = recording.Writes[1];
+        Assert.True(frame.AsSpan().IndexOf("61"u8) >= 0);
+        Assert.True(frame.AsSpan().IndexOf("23"u8) >= 0);
+        // The color 0x336699 as the f10 varint.
+        Assert.True(frame.AsSpan().IndexOf(new byte[] { 0x50, 0x99, 0xCD, 0xCD, 0x01 }) >= 0);
+    }
+
+    [Fact]
+    public void An_fps_item_in_an_active_split_area_asks_for_fps_capture()
+    {
+        var fps = new FakeFpsProvider();
+        var recording = new RecordingTransport();
+        var hub = BuildHub(fps: fps, discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        hub.SetSplitMedia(1, SplitLeftClip);
+        hub.SetSplitMedia(2, SplitRightClip);
+        var area = SplitArea("fps/current");
+        area.Overlay.Items[0].Device = "fps";
+        hub.SetSplitOverlay(2, area);
+        Assert.False(fps.IsCapturing);
+
+        hub.SetSplitEnabled(true);
+        Assert.True(fps.IsCapturing);
+
+        hub.SetSplitEnabled(false);
+        Assert.False(fps.IsCapturing);
+    }
+
+    [Fact]
+    public void A_reconnect_with_split_active_resends_the_split_select_even_with_a_custom_full_screen_clip()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.State.CurrentMedia = "custom.mp4.h264_2240x1080";
+        rig.Hub.State.CurrentMediaIsCustom = true;
+        rig.Hub.Disconnect();
+        rig.Recording.Writes.Clear();
+
+        rig.Hub.EnsureConnected();
+
+        var expected = TryxRkProtocol.BuildPreset("custom.mp4.h264_2240x1080", true, SplitClipA, SplitClipB, true, rig.Hub.State.Brightness);
+        Assert.Contains(rig.Recording.Writes, w => w.AsSpan().SequenceEqual(expected));
+    }
+
+    [Fact]
+    public void A_play_mode_the_panel_took_is_kept_when_only_the_overlay_resend_fails()
+    {
+        var store = new InMemoryConfigStore();
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, configStore: store);
+        hub.EnsureConnected();
+        recording.RefuseAfterWrites = recording.Writes.Count + 1;
+
+        Assert.True(hub.SetPlayMode("loop"));
+
+        Assert.Equal("loop", hub.PlayMode);
+        Assert.Equal("loop", store.Load().Tryx.PlayMode);
+    }
+
+    [Fact]
+    public void A_split_area_whose_section_holds_only_the_other_areas_clip_stays_put()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipA);
+        rig.Hub.AssignUploadedSplitClip(2, SplitClipB);
+        rig.Hub.AssignUploadedSplitClip(2, SplitClipC);
+        rig.Hub.SetSplitMedia(1, SplitClipB);
+        rig.Hub.SetSplitMedia(2, SplitClipA);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(5000);
+
+        // The left section is only A, which the right area shows, so there is nothing to move to.
+        Assert.Equal(SplitClipB, rig.Hub.Split.LeftMedia);
+        Assert.Equal(0, rig.PresetWrites(SplitClipA, SplitClipA));
+    }
+
+    [Fact]
+    public void Stored_large_badge_size_reaches_the_written_split_overlay_frame()
+    {
+        var sensors = new StubSensors
+        {
+            GpuList = [new GpuReadout { Name = "NVIDIA GeForce RTX 4080", Integrated = false }],
+        };
+
+        var frame = SplitBadgeWrite(sensors, "large");
+
+        var left = NoSplitOverlay with { GpuBadge = "NVIDIA GeForce RTX 4080", LargeBadge = true };
+        Assert.Equal(TryxRkProtocol.BuildSplitOverlay(left, NoSplitOverlay), frame);
+        Assert.True(frame.AsSpan().IndexOf(new byte[] { 0x48, 45 }) >= 0);
+        Assert.True(frame.AsSpan().IndexOf(new byte[] { 0x20, 30 }) >= 0);
+        Assert.NotEqual(SplitBadgeWrite(sensors), frame);
+    }
+
+    // ── Split slideshow ──
+
+    private const string SplitClipA = "2026-12-01_10-00-00-001.gif.h264_1120x1080";
+    private const string SplitClipB = "2026-12-01_10-00-00-002.gif.h264_1120x1080";
+    private const string SplitClipC = "2026-12-01_10-00-00-003.gif.h264_1120x1080";
+
+    private sealed class SplitShowRig
+    {
+        public RecordingTransport Recording { get; } = new()
+        {
+            MediaListVersion = 1,
+            AvailableCustomMediaFilenames = [SplitClipA, SplitClipB, SplitClipC],
+        };
+        public InMemoryConfigStore Store { get; } = new();
+        public long Now { get; set; } = 1000;
+        public TryxPanoramaHub Hub { get; }
+        public Nexus.Service.Lighting.LcdLockState Lock { get; } = new();
+        // Duration reads are recorded instead of run, so no test touches the thumbnail cache or its worker.
+        public List<string> Queued { get; } = new();
+
+        public SplitShowRig(string left, string right)
+        {
+            Hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => Recording, configStore: Store);
+            Hub.TestNowMs = () => Now;
+            Hub.TestOnQueueDuration = Queued.Add;
+            Hub.FadeClock = () => Now;
+            Hub.FadeRunner.AutoRun = false;
+            Hub.BindLockSleep(Lock);
+            Hub.EnsureConnected();
+            Hub.SetSplitMedia(1, left);
+            Hub.SetSplitMedia(2, right);
+            Hub.SetSplitEnabled(true);
+        }
+
+        public byte[] Preset(string left, string right)
+            => TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(1), true, left, right, true, Hub.State.Brightness);
+
+        public int PresetWrites(string left, string right)
+        {
+            var frame = Preset(left, right);
+            return Recording.Writes.Count(w => w.AsSpan().SequenceEqual(frame));
+        }
+
+        public void TickAt(long deltaMs)
+        {
+            Now += deltaMs;
+            Hub.SendHeartbeatTick();
+        }
+    }
+
+    private static TryxSlideshowConfig Show(bool shuffle = false) => new() { Enabled = true, IntervalSec = 5, Shuffle = shuffle, FinishVideos = false };
+
+    [Fact]
+    public void Split_slideshow_steps_one_area_through_the_gallery_on_its_interval()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(4000);
+        Assert.Equal(0, rig.PresetWrites(SplitClipB, SplitClipC));
+
+        rig.TickAt(1000);
+        Assert.Equal(1, rig.PresetWrites(SplitClipB, SplitClipC));
+        Assert.Equal(SplitClipB, rig.Store.Load().Tryx.Split.LeftMedia);
+        Assert.Equal(SplitClipC, rig.Store.Load().Tryx.Split.RightMedia);
+    }
+
+    [Fact]
+    public void Split_slideshow_ticks_of_both_areas_in_one_moment_go_out_as_one_select()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Hub.SetSplitSlideshow(2, Show());
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(5000);
+
+        Assert.Equal(1, rig.PresetWrites(SplitClipB, SplitClipA));
+        Assert.Equal(0, rig.PresetWrites(SplitClipB, SplitClipC));
+        Assert.Equal(0, rig.PresetWrites(SplitClipA, SplitClipA));
+    }
+
+    [Fact]
+    public void Split_manual_pick_restarts_that_areas_hold_and_the_cycle_continues_from_it()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.TickAt(4000);
+        rig.Hub.SetSplitMedia(1, SplitClipC);
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(4000);
+        Assert.Equal(0, rig.PresetWrites(SplitClipA, SplitClipB));
+
+        rig.TickAt(1000);
+        Assert.Equal(1, rig.PresetWrites(SplitClipA, SplitClipB));
+    }
+
+    [Fact]
+    public void Split_swap_keeps_each_areas_slideshow_settings_and_restarts_the_holds()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.TickAt(3000);
+        Assert.True(rig.Hub.SwapSplitMedia());
+        rig.Recording.Writes.Clear();
+
+        var saved = rig.Store.Load().Tryx.Split;
+        Assert.Equal(SplitClipB, saved.LeftMedia);
+        Assert.Equal(SplitClipA, saved.RightMedia);
+        Assert.True(saved.Left.SlideshowEnabled);
+        Assert.False(saved.Right.SlideshowEnabled);
+
+        rig.TickAt(4000);
+        Assert.Equal(0, rig.PresetWrites(SplitClipC, SplitClipA));
+        rig.TickAt(1000);
+        Assert.Equal(1, rig.PresetWrites(SplitClipC, SplitClipA));
+    }
+
+    [Fact]
+    public void Split_slideshow_off_sends_nothing_extra()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Recording.Writes.Clear();
+        rig.TickAt(1000);
+        var baseline = rig.Recording.Writes.Count;
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(600_000);
+
+        Assert.Equal(baseline, rig.Recording.Writes.Count);
+        Assert.Equal(SplitClipA, rig.Store.Load().Tryx.Split.LeftMedia);
+        Assert.Equal(SplitClipB, rig.Store.Load().Tryx.Split.RightMedia);
+    }
+
+    [Fact]
+    public void Split_slideshow_waits_while_the_screen_is_off()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Hub.SetEnabled(false);
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(60_000);
+
+        Assert.Equal(SplitClipA, rig.Store.Load().Tryx.Split.LeftMedia);
+    }
+
+    [Fact]
+    public void Split_upload_tags_the_clip_to_its_area_and_untagged_clips_belong_to_both()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        Assert.True(rig.Hub.AssignUploadedSplitClip(1, SplitClipC));
+
+        var tags = rig.Store.Load().Tryx.Split.MediaAreas;
+        Assert.Equal("left", tags[SplitClipC]);
+        Assert.Equal([SplitClipA, SplitClipB, SplitClipC], rig.Hub.ListSplitMediaFor(1));
+        Assert.Equal([SplitClipA, SplitClipB], rig.Hub.ListSplitMediaFor(2));
+    }
+
+    [Fact]
+    public void Split_slideshow_cycles_only_its_own_areas_clips()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.AssignUploadedSplitClip(2, SplitClipC);
+        rig.Hub.SetSplitMedia(1, SplitClipA);
+
+        // The left section is A and B; C is tagged right, so the left cycle skips it.
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Recording.Writes.Clear();
+        rig.TickAt(5000);
+        Assert.Equal(1, rig.PresetWrites(SplitClipB, SplitClipC));
+        rig.TickAt(5000);
+        Assert.Equal(1, rig.PresetWrites(SplitClipA, SplitClipC));
+        Assert.Equal(0, rig.PresetWrites(SplitClipC, SplitClipC));
+    }
+
+    [Fact]
+    public void Split_swap_exchanges_the_membership_tags_with_the_clips()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.AssignUploadedSplitClip(1, SplitClipC);
+        rig.Hub.SetSplitMedia(1, SplitClipA);
+
+        Assert.True(rig.Hub.SwapSplitMedia());
+
+        Assert.Equal("right", rig.Store.Load().Tryx.Split.MediaAreas[SplitClipC]);
+        Assert.Contains(SplitClipC, rig.Hub.ListSplitMediaFor(2));
+        Assert.DoesNotContain(SplitClipC, rig.Hub.ListSplitMediaFor(1));
+    }
+
+    [Fact]
+    public void Split_delete_drops_the_tag_without_sending_to_the_panel()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.AssignUploadedSplitClip(1, SplitClipC);
+        rig.Hub.SetSplitMedia(1, SplitClipA);
+        rig.Recording.Writes.Clear();
+
+        rig.Hub.ForgetSplitMedia(SplitClipC);
+
+        Assert.False(rig.Store.Load().Tryx.Split.MediaAreas.ContainsKey(SplitClipC));
+        Assert.Empty(rig.Recording.Writes);
+    }
+
+    private static TryxSlideshowConfig LongShow() => new() { Enabled = true, IntervalSec = 60, FinishVideos = false };
+
+    [Fact]
+    public void Split_hold_restarts_when_the_screen_comes_back_on()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.TickAt(4000);
+        rig.Hub.SetEnabled(false);
+        rig.Hub.SetEnabled(true);
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(4000);
+        Assert.Equal(0, rig.PresetWrites(SplitClipB, SplitClipC));
+        rig.TickAt(1000);
+        Assert.Equal(1, rig.PresetWrites(SplitClipB, SplitClipC));
+    }
+
+    [Fact]
+    public void Split_hold_restarts_when_the_unlock_ramp_begins()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Hub.SetSplitSlideshow(1, LongShow());
+        rig.Lock.Set(true);
+        rig.Now += 5000;
+        rig.Hub.StepFade();
+        rig.Now += 60_000;
+        rig.Lock.Set(false);
+        rig.Now += 5000;
+        rig.Hub.StepFade();
+        rig.Now += 5000;
+        rig.Hub.StepFade();
+        rig.Recording.Writes.Clear();
+
+        rig.Hub.SendHeartbeatTick();
+
+        Assert.Equal(SplitClipA, rig.Hub.Split.LeftMedia);
+        Assert.Equal(0, rig.PresetWrites(SplitClipB, SplitClipC));
+    }
+
+    [Fact]
+    public void Split_hold_restarts_on_reconnect()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.TickAt(4000);
+        rig.Hub.Disconnect();
+        rig.Now += 10_000;
+        rig.Hub.EnsureConnected();
+        rig.Recording.Writes.Clear();
+
+        rig.Hub.SendHeartbeatTick();
+        Assert.Equal(0, rig.PresetWrites(SplitClipB, SplitClipC));
+        rig.TickAt(5000);
+        Assert.Equal(1, rig.PresetWrites(SplitClipB, SplitClipC));
+    }
+
+    [Fact]
+    public void Split_tick_with_a_failed_send_keeps_the_old_state_and_retries_later()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Recording.FailWrites = true;
+
+        rig.TickAt(5000);
+        Assert.Equal(SplitClipA, rig.Hub.Split.LeftMedia);
+        Assert.Equal(SplitClipA, rig.Store.Load().Tryx.Split.LeftMedia);
+
+        // The failed write dropped the link; once the panel is back the same pick comes round again.
+        rig.Recording.FailWrites = false;
+        rig.Hub.EnsureConnected();
+        rig.Recording.Writes.Clear();
+        rig.TickAt(5000);
+        Assert.Equal(1, rig.PresetWrites(SplitClipB, SplitClipC));
+        Assert.Equal(SplitClipB, rig.Store.Load().Tryx.Split.LeftMedia);
+    }
+
+    [Fact]
+    public void Split_tick_never_picks_a_clip_deleted_until_a_list_without_it_arrives()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Recording.PanelSerial = "sn";
+        rig.Hub.SetSplitSlideshow(1, Show());
+        Assert.True(rig.Hub.RemoveDeviceMedia(SplitClipB));
+        Assert.DoesNotContain(SplitClipB, rig.Hub.ListSplitMedia());
+        rig.Recording.Writes.Clear();
+
+        // A late reply to a request sent before the remove still lists the clip.
+        rig.Recording.MediaListVersion++;
+        Assert.DoesNotContain(SplitClipB, rig.Hub.ListSplitMedia());
+        rig.TickAt(5000);
+        Assert.Equal(0, rig.PresetWrites(SplitClipB, SplitClipC));
+        Assert.Equal(SplitClipA, rig.Hub.Split.LeftMedia);
+
+        // The list that no longer holds it lifts the exclusion for good, even if it came back later.
+        rig.Recording.AvailableCustomMediaFilenames = [SplitClipA, SplitClipC];
+        rig.Recording.MediaListVersion++;
+        Assert.DoesNotContain(SplitClipB, rig.Hub.ListSplitMedia());
+        rig.Recording.AvailableCustomMediaFilenames = [SplitClipA, SplitClipB, SplitClipC];
+        rig.Recording.MediaListVersion++;
+        Assert.Contains(SplitClipB, rig.Hub.ListSplitMedia());
+    }
+
+    [Fact]
+    public void Split_tick_with_a_refused_send_and_the_link_up_keeps_the_old_state()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Queued.Clear();
+        rig.Recording.RefuseWrites = true;
+
+        rig.TickAt(5000);
+
+        Assert.Equal(SplitClipA, rig.Hub.Split.LeftMedia);
+        Assert.Equal(SplitClipA, rig.Store.Load().Tryx.Split.LeftMedia);
+        Assert.Empty(rig.Queued);
+
+        rig.Recording.RefuseWrites = false;
+        rig.TickAt(5000);
+        Assert.Equal(SplitClipB, rig.Hub.Split.LeftMedia);
+    }
+
+    [Fact]
+    public void Split_shuffle_with_both_areas_on_keeps_every_clip_in_each_lap_and_never_doubles_up()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.SetSplitSlideshow(1, Show(shuffle: true));
+        rig.Hub.SetSplitSlideshow(2, Show(shuffle: true));
+        var left = new List<string>();
+        for (var i = 0; i < 12; i++)
+        {
+            rig.TickAt(5000);
+            var split = rig.Hub.Split;
+            Assert.NotEqual(split.LeftMedia, split.RightMedia);
+            left.Add(split.LeftMedia);
+        }
+
+        // With three clips and the other area standing on one of them, the left area still reaches all three.
+        Assert.Contains(SplitClipA, left);
+        Assert.Contains(SplitClipB, left);
+        Assert.Contains(SplitClipC, left);
+    }
+
+    [Fact]
+    public void Split_areas_never_land_on_the_same_clip_when_there_is_another_choice()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(5000);
+
+        Assert.Equal(1, rig.PresetWrites(SplitClipC, SplitClipB));
+        Assert.Equal(0, rig.PresetWrites(SplitClipB, SplitClipB));
+    }
+
+    [Fact]
+    public void Split_area_showing_a_clip_outside_its_section_moves_to_the_sections_first_clip()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.AssignUploadedSplitClip(2, SplitClipB);
+        rig.Hub.AssignUploadedSplitClip(2, SplitClipC);
+        // A manual pick from the right section; the left section holds only A.
+        rig.Hub.SetSplitMedia(1, SplitClipB);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(5000);
+
+        Assert.Equal(1, rig.PresetWrites(SplitClipA, SplitClipC));
+    }
+
+    [Fact]
+    public void Split_tick_queues_the_selected_clips_duration_read()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Queued.Clear();
+
+        rig.TickAt(5000);
+
+        Assert.Equal(SplitClipB, rig.Hub.Split.LeftMedia);
+        Assert.Equal([SplitClipB], rig.Queued);
+    }
+
+    // Heartbeats once a second; returns, per second, whether the pair of clips changed and which area moved.
+    private static List<(long AtMs, bool Left, bool Right)> RunSelects(SplitShowRig rig, int seconds)
+    {
+        var changes = new List<(long, bool, bool)>();
+        var before = (rig.Hub.Split.LeftMedia, rig.Hub.Split.RightMedia);
+        var start = rig.Now;
+        for (var i = 0; i < seconds; i++)
+        {
+            rig.TickAt(1000);
+            var after = (rig.Hub.Split.LeftMedia, rig.Hub.Split.RightMedia);
+            if (after != before)
+            {
+                changes.Add((rig.Now - start, after.LeftMedia != before.LeftMedia, after.RightMedia != before.RightMedia));
+            }
+            before = after;
+        }
+        return changes;
+    }
+
+    [Fact]
+    public void Split_equal_intervals_switch_together_one_select_per_period()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Now = 10_000;
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Now += 2000;
+        rig.Hub.SetSplitSlideshow(2, Show());
+
+        var changes = RunSelects(rig, 60);
+
+        // Independent pacing from a 2 s offset would be 24 selects; aligned it is one per 5 s period.
+        Assert.Equal(12, changes.Count);
+        Assert.All(changes, c => Assert.True(c.Left && c.Right));
+    }
+
+    [Fact]
+    public void Split_ten_and_fifteen_second_slideshows_make_fewer_selects_than_independent_pacing()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Now = 60_000;
+        rig.Hub.SetSplitSlideshow(1, new TryxSlideshowConfig { Enabled = true, IntervalSec = 10, FinishVideos = false });
+        rig.Hub.SetSplitSlideshow(2, new TryxSlideshowConfig { Enabled = true, IntervalSec = 15, FinishVideos = false });
+
+        var changes = RunSelects(rig, 60);
+
+        // Independent pacing falls due at 10, 15, 20, 30, 40, 45, 50 and 60 s: 8 selects in a minute.
+        Assert.True(changes.Count < 8, $"selects: {changes.Count}");
+        Assert.Equal(6, changes.Count);
+    }
+
+    [Fact]
+    public void Split_single_slideshow_keeps_its_plain_hold_from_any_start()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Now = 1000;
+        rig.Hub.SetSplitSlideshow(1, Show());
+
+        var changes = RunSelects(rig, 20);
+
+        Assert.Equal([5000L, 10_000L, 15_000L, 20_000L], changes.Select(c => c.AtMs).ToList());
+        Assert.All(changes, c => Assert.False(c.Right));
+    }
+
+    [Fact]
+    public void Split_overlay_edit_keeps_the_slideshow_and_the_settings_survive_a_restart()
+    {
+        var store = new InMemoryConfigStore();
+        var hub = BuildHub(configStore: store);
+        hub.SetSplitSlideshow(2, new TryxSlideshowConfig { Enabled = true, IntervalSec = 1, Shuffle = true, FinishVideos = false });
+
+        hub.SetSplitOverlay(2, new TryxSplitAreaSettings { CpuBadge = true });
+
+        var again = BuildHub(configStore: store);
+        var right = again.Split.Right;
+        Assert.True(right.SlideshowEnabled);
+        Assert.Equal(TryxSlideshowConfig.MinIntervalSec, right.SlideshowIntervalSec);
+        Assert.True(right.SlideshowShuffle);
+        Assert.False(right.SlideshowFinishVideos);
+        Assert.True(right.CpuBadge);
+        var dto = TryxSplitRoutes.BuildSnapshot(again.Split).Right.Slideshow;
+        Assert.True(dto.Enabled);
+        Assert.True(dto.Paused);
+    }
+
+    [Theory]
+    [InlineData("large", "large")]
+    [InlineData("normal", "normal")]
+    [InlineData("huge", "normal")]
+    [InlineData(null, "normal")]
+    public void Split_badge_size_is_stored_and_unknown_values_fall_back_to_normal(string? sent, string stored)
+    {
+        var store = new InMemoryConfigStore();
+        var hub = BuildHub(configStore: store);
+
+        hub.SetSplitOverlay(1, new TryxSplitAreaSettings { CpuBadge = true, BadgeSize = sent! });
+
+        Assert.Equal(stored, store.Load().Tryx.Split.Left.BadgeSize);
+    }
+
+    [Fact]
+    public void Split_area_dto_carries_the_badge_size_both_ways()
+    {
+        var dto = new TryxSplitOverlayRequest { BadgeSize = "large" };
+        Assert.Equal("large", TryxSplitRoutes.FromRequest(dto).BadgeSize);
+        Assert.Equal("normal", TryxSplitRoutes.FromRequest(new TryxSplitOverlayRequest()).BadgeSize);
+    }
+
+    [Fact]
+    public void Split_state_survives_a_restart()
+    {
+        var store = new InMemoryConfigStore();
+        var first = BuildHub(configStore: store);
+        first.SetSplitMedia(1, SplitLeftClip);
+        var area = SplitArea("cpu-power");
+        area.Overlay.Align = "right";
+        area.GpuBadge = true;
+        first.SetSplitOverlay(1, area);
+        first.SetSplitEnabled(true);
+
+        var second = BuildHub(configStore: store);
+
+        Assert.True(second.Split.Enabled);
+        Assert.Equal(SplitLeftClip, second.Split.LeftMedia);
+        Assert.Equal(["cpu-power"], second.Split.Left.Overlay.Items.Select(i => i.SensorId));
+        Assert.Equal("right", second.Split.Left.Overlay.Align);
+        Assert.True(second.Split.Left.GpuBadge);
+    }
+
+    [Fact]
+    public void One_to_one_clips_stay_out_of_the_full_screen_library()
+    {
+        var recording = new RecordingTransport
+        {
+            AvailableCustomMediaFilenames = ["a.mp4.h264_2240x1080", SplitLeftClip, SplitRightClip],
+            MediaListVersion = 1,
+        };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+
+        Assert.Equal(["a.mp4.h264_2240x1080"], hub.ListCustomMedia());
+        Assert.Equal([SplitLeftClip, SplitRightClip], hub.ListSplitMedia());
+    }
+
+    [Fact]
+    public void Split_mode_heartbeat_resends_the_area_overlay_only_when_there_is_one()
+    {
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        hub.SetSplitMedia(1, SplitLeftClip);
+        hub.SetSplitMedia(2, SplitRightClip);
+        hub.SetSplitEnabled(true);
+        recording.Writes.Clear();
+
+        hub.SendStateAll();
+        Assert.Empty(recording.Writes);
+
+        hub.SetSplitOverlay(1, SplitArea("cpu-usage"));
+        recording.Writes.Clear();
+        hub.SendStateAll();
+        Assert.Single(recording.Writes);
+    }
+
+    [Fact]
+    public void Split_stays_on_the_full_screen_frame_until_both_areas_hold_a_clip()
+    {
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        recording.Writes.Clear();
+
+        hub.SetSplitEnabled(true);
+        Assert.Equal(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(1), true, hub.State.Brightness),
+            recording.Writes[0]);
+
+        recording.Writes.Clear();
+        hub.SetSplitMedia(1, SplitLeftClip);
+        Assert.Equal(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(1), split: false, SplitLeftClip, "", true, hub.State.Brightness),
+            recording.Writes[0]);
+
+        hub.SetSplitMedia(2, SplitRightClip);
+        recording.Writes.Clear();
+        hub.SetSplitMedia(2, "");
+        Assert.Equal(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(1), split: false, SplitLeftClip, "", true, hub.State.Brightness),
+            recording.Writes[0]);
+        Assert.True(hub.Split.Enabled);
+    }
+
+    [Fact]
+    public void Concurrent_split_edits_do_not_lose_each_other()
+    {
+        for (var round = 0; round < 40; round++)
+        {
+            var hub = BuildHub();
+            Parallel.Invoke(
+                () => hub.SetSplitMedia(1, SplitLeftClip),
+                () => hub.SetSplitOverlay(2, SplitArea("cpu-temp")),
+                () => hub.SetSplitMedia(2, SplitRightClip));
+            Assert.Equal(SplitLeftClip, hub.Split.LeftMedia);
+            Assert.Equal(SplitRightClip, hub.Split.RightMedia);
+            Assert.Equal(["cpu-temp"], hub.Split.Right.Overlay.Items.Select(i => i.SensorId));
+        }
+    }
+
+    [Fact]
+    public void Turning_split_off_through_a_profile_reload_sends_a_full_screen_select_with_no_media_chosen()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s =>
+        {
+            s.Tryx.Split.Enabled = true;
+            s.Tryx.Split.LeftMedia = SplitLeftClip;
+            s.Tryx.Split.RightMedia = SplitRightClip;
+        });
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, configStore: store);
+        hub.EnsureConnected();
+        store.Update(s => s.Tryx.Split.Enabled = false);
+        recording.Writes.Clear();
+
+        hub.ReloadFromSettings();
+
+        Assert.Equal(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(1), false, SplitLeftClip, SplitRightClip, true, hub.State.Brightness),
+            recording.Writes[0]);
+    }
+
+    [Fact]
+    public void A_180_degree_mount_swaps_the_areas_on_the_wire()
+    {
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        hub.SetRotation(180);
+        hub.SetSplitMedia(1, SplitLeftClip);
+        hub.SetSplitMedia(2, SplitRightClip);
+        recording.Writes.Clear();
+
+        hub.SetSplitEnabled(true);
+
+        Assert.Equal(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(1), true, SplitRightClip, SplitLeftClip, true, hub.State.Brightness),
+            recording.Writes[0]);
+        Assert.Equal(SplitLeftClip, hub.Split.LeftMedia);
+    }
+
+    [Fact]
+    public void Play_mode_rides_the_full_screen_select_persists_and_pauses_the_host_slideshow()
+    {
+        var store = new InMemoryConfigStore();
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, configStore: store);
+        hub.EnsureConnected();
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile(2));
+        recording.Writes.Clear();
+
+        Assert.True(hub.SetPlayMode("shuffle"));
+        Assert.False(hub.SetPlayMode("sideways"));
+
+        Assert.Equal(2, recording.Writes.Count);
+        Assert.Equal(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(2), false, "", "", true, hub.State.Brightness, TryxRkProtocol.PlayModeShuffle),
+            recording.Writes[0]);
+        Assert.Equal("shuffle", store.Load().Tryx.PlayMode);
+        Assert.Equal("shuffle", BuildHub(configStore: store).PlayMode);
+    }
+
+    [Fact]
+    public void Brightness_and_screen_changes_in_a_panel_play_mode_never_resend_the_wallpaper()
+    {
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile(2));
+        hub.SetPlayMode("loop");
+        recording.Writes.Clear();
+
+        hub.SetBrightness(55);
+        hub.SetEnabled(false);
+
+        Assert.Equal(
+            [TryxRkProtocol.BuildConfig(true, 55), TryxRkProtocol.BuildConfig(false, 55)],
+            recording.Writes);
+    }
+
+    [Fact]
+    public void A_failed_play_mode_send_leaves_the_previous_mode_and_stores_nothing()
+    {
+        var store = new InMemoryConfigStore();
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, configStore: store);
+        hub.EnsureConnected();
+        hub.SetPlayMode("loop");
+        recording.FailWrites = true;
+
+        Assert.False(hub.SetPlayMode("shuffle"));
+
+        Assert.Equal("loop", hub.PlayMode);
+        Assert.Equal("loop", store.Load().Tryx.PlayMode);
     }
 }

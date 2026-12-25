@@ -72,7 +72,11 @@ public sealed class DiagnosticsToolsTests : IDisposable
         new UpdateDownloader(new NullHttpClientFactory()),
         store,
         TestFirmwareFlasher.Create(),
-        new MultiplexHub());
+        new MultiplexHub()
+#if WINDOWS
+        , new Nexus.Service.Helper.HelperRegistry()
+#endif
+        );
 
     private static DeviceManager BuildEmptyDeviceManager(IConfigStore store) => new(
         Array.Empty<IDeviceHandler>(),
@@ -81,15 +85,15 @@ public sealed class DiagnosticsToolsTests : IDisposable
         new DeviceControlGate(store));
 
     private static DiagnosticsHealthModel BuildHealthModel(IConfigStore store) => new(
-        new SmartHealthMonitor(),
+        new UnsupportedSmartHealthSource(),
         new CoolingStallDetector(),
         new GpuHealthMonitor(),
         new EventLogMonitor(),
         new MemoryDiagnosticOrchestrator(),
         new PnpProblemScanner(),
         new McpTestHarness.StubSensorProvider(),
-        new InMemoryMetricsHistoryStore(),
-        store);
+        store,
+        host: new HostHealthProbe(() => new HostHealthSnapshot(true, Array.Empty<string>(), 0, 0, 0)));
 
     /// <summary>All seven real tools, wired the same way AddNexusMcp wires them
     /// in production - used by the registry test and reused across the
@@ -100,7 +104,7 @@ public sealed class DiagnosticsToolsTests : IDisposable
         return new IMcpTool[]
         {
             new GetHealthTool(BuildHealthModel(store), new FeatureGates(store)),
-            new GetStorageHealthTool(new SmartHealthMonitor()),
+            new GetStorageHealthTool(new UnsupportedSmartHealthSource()),
             new GetGpuHealthTool(new GpuHealthMonitor(), new EventLogMonitor()),
             new GetSystemSpecsTool(new SystemSpecsCollector(sensors)),
             new GetConflictsTool(new ConflictWatcher(new MultiplexHub())),
@@ -111,7 +115,7 @@ public sealed class DiagnosticsToolsTests : IDisposable
 
     // ── get_health ──────────────────────────────────────────────────────────
 
-    [Fact]
+    [NonWindowsFact]
     public async Task GetHealth_HappyPath_ReturnsOverallAndComponents()
     {
         var store = NewStore();
@@ -121,10 +125,13 @@ public sealed class DiagnosticsToolsTests : IDisposable
 
         Assert.False(result.IsError);
         using var doc = JsonDocument.Parse(result.Text);
-        // Fresh monitors fed no data on a non-Windows host: every component
-        // self-guards on Supported/windowsSupported and contributes nothing.
-        Assert.Equal("ok", doc.RootElement.GetProperty("overall").GetString());
-        Assert.Empty(doc.RootElement.GetProperty("components").EnumerateArray());
+        // Fresh monitors fed no data on a non-Windows host: only the host
+        // System and Memory tiles exist (Memory unknown, System ok on Linux,
+        // unknown on macOS where the probe has no source).
+        var ids = doc.RootElement.GetProperty("components").EnumerateArray()
+            .Select(c => c.GetProperty("id").GetString()).OrderBy(i => i, StringComparer.Ordinal).ToArray();
+        Assert.Equal(new[] { "memory", "system" }, ids);
+        Assert.Contains(doc.RootElement.GetProperty("overall").GetString(), new[] { "ok", "unknown" });
     }
 
     // ── get_storage_health ──────────────────────────────────────────────────
@@ -132,7 +139,7 @@ public sealed class DiagnosticsToolsTests : IDisposable
     [Fact]
     public async Task GetStorageHealth_HappyPath_ReturnsShape()
     {
-        var tool = new GetStorageHealthTool(new SmartHealthMonitor());
+        var tool = new GetStorageHealthTool(new UnsupportedSmartHealthSource());
 
         var result = await tool.ExecuteAsync(null, CancellationToken.None);
 
@@ -148,7 +155,7 @@ public sealed class DiagnosticsToolsTests : IDisposable
     {
         var store = new InMemoryConfigStore();
         store.Update(s => s.Features.Diagnostics = false);
-        var tool = new GetStorageHealthTool(new SmartHealthMonitor(), new Nexus.Service.Lifecycle.FeatureGates(store));
+        var tool = new GetStorageHealthTool(new UnsupportedSmartHealthSource(), new Nexus.Service.Lifecycle.FeatureGates(store));
 
         var result = await tool.ExecuteAsync(
             JsonSerializer.SerializeToElement(new { refresh = true }), CancellationToken.None);
@@ -160,7 +167,7 @@ public sealed class DiagnosticsToolsTests : IDisposable
     [Fact]
     public async Task GetStorageHealth_UnknownDrive_IsErrorListingKnownDrives()
     {
-        var tool = new GetStorageHealthTool(new SmartHealthMonitor());
+        var tool = new GetStorageHealthTool(new UnsupportedSmartHealthSource());
 
         var result = await tool.ExecuteAsync(
             JsonSerializer.SerializeToElement(new { drive = "does-not-exist" }), CancellationToken.None);
@@ -172,7 +179,7 @@ public sealed class DiagnosticsToolsTests : IDisposable
 
     // ── get_gpu_health ──────────────────────────────────────────────────────
 
-    [Fact]
+    [NonWindowsFact]
     public async Task GetGpuHealth_HappyPath_ReturnsShape()
     {
         var tool = new GetGpuHealthTool(new GpuHealthMonitor(), new EventLogMonitor());
@@ -238,7 +245,7 @@ public sealed class DiagnosticsToolsTests : IDisposable
 
     // ── get_memory_info ─────────────────────────────────────────────────────
 
-    [Fact]
+    [NonWindowsFact]
     public async Task GetMemoryInfo_HappyPath_ReturnsShape()
     {
         var tool = new GetMemoryInfoTool(new MemoryDiagnosticOrchestrator());

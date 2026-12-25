@@ -30,11 +30,14 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
     private readonly BulkPanelHub _hub;
     private readonly DeviceControlGate _gate;
     private readonly HardwarePresence _presence;
+    private readonly Func<string, string?>? _holderLookup;
+    private string? _loggedHolder;
 
     public BulkPanelConnectionWorker(
         IHidEnumerator hid, IBulkUsbPipeFactory pipes, BulkPanelHub hub, DeviceControlGate gate, HardwarePresence presence,
-        int connectPollMs = 5000, int presencePollMs = 2000)
+        int connectPollMs = 5000, int presencePollMs = 2000, Func<string, string?>? holderLookup = null)
     {
+        _holderLookup = holderLookup;
         _connectPollMs = connectPollMs;
         _presencePollMs = presencePollMs;
         _hid = hid;
@@ -49,18 +52,21 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
         var driver = _hub.Driver;
         while (!stoppingToken.IsCancellationRequested)
         {
+            bool sessionOpened = false;
             try
             {
-                if (!_gate.IsEnabled(driver.HandlerId))
+                if (!_gate.IsClaimed(driver.HandlerId))
                 {
-                    _hub.SetOpenAccessDenied(false);
+                    ClearAccessDenied();
+                    _hub.SetOpenFailed(false);
                     await Task.Delay(_connectPollMs, stoppingToken).ConfigureAwait(false);
                     continue;
                 }
 
                 if (!_presence.UsbPresent(driver.VendorId, driver.ProductIds))
                 {
-                    _hub.SetOpenAccessDenied(false);
+                    ClearAccessDenied();
+                    _hub.SetOpenFailed(false);
                     await Task.Delay(_connectPollMs, stoppingToken).ConfigureAwait(false);
                     continue;
                 }
@@ -68,16 +74,20 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                 if (!TryOpen(out var pipe, out var hid) || pipe is null)
                 {
                     hid?.Dispose();
+                    _hub.SetOpenFailed(true);
                     await Task.Delay(_connectPollMs, stoppingToken).ConfigureAwait(false);
                     continue;
                 }
 
                 if (!_hub.Attach(pipe, hid))
                 {
+                    _hub.SetOpenFailed(true);
                     await Task.Delay(_connectPollMs, stoppingToken).ConfigureAwait(false);
                     continue;
                 }
 
+                sessionOpened = true;
+                _hub.SetOpenFailed(false);
                 ServiceLog.Info($"[{driver.HandlerId}] connected: {driver.Name}, {_hub.Width}x{_hub.Height}");
                 try
                 {
@@ -85,7 +95,7 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                     // device re-enumerated, is what ends the session after an unplug.
                     int misses = 0;
                     while (!stoppingToken.IsCancellationRequested
-                        && _gate.IsEnabled(driver.HandlerId)
+                        && _gate.IsClaimed(driver.HandlerId)
                         && _hub.IsConnected)
                     {
                         misses = _presence.UsbPresent(driver.VendorId, driver.ProductIds) ? 0 : misses + 1;
@@ -96,6 +106,11 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                         if (_hub.PipeGone)
                         {
                             ServiceLog.Info($"[{driver.HandlerId}] device re-enumerated; reopening");
+                            break;
+                        }
+                        if (driver.RebootWanted)
+                        {
+                            ServiceLog.Info($"[{driver.HandlerId}] rebooting the panel");
                             break;
                         }
                         if (driver.GeometryStale && _hub.Renegotiate())
@@ -118,7 +133,8 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
             catch (Exception ex)
             {
                 ServiceLog.Error($"[{driver.HandlerId}] worker error: {ex.Message}");
-                _hub.SetOpenAccessDenied(false);
+                ClearAccessDenied();
+                _hub.SetOpenFailed(!sessionOpened);
                 await Task.Delay(_connectPollMs, stoppingToken).ConfigureAwait(false);
             }
         }
@@ -139,7 +155,7 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
             {
                 // The commit report rides HID, so a panel that needs it is unusable
                 // without both channels; open HID first and skip the bulk probe if absent.
-                hid = OpenHid(driver.VendorId, pid);
+                hid = OpenHid(driver.VendorId, pid, driver.HidOpensForInput);
                 if (hid is null)
                 {
                     continue;
@@ -149,17 +165,41 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
             denied |= pidDenied;
             if (pipe is not null)
             {
-                _hub.SetOpenAccessDenied(false);
+                ClearAccessDenied();
                 return true;
             }
             hid?.Dispose();
             hid = null;
         }
         _hub.SetOpenAccessDenied(denied);
+        var holder = denied ? _holderLookup?.Invoke(driver.HandlerId) : null;
+        _hub.SetOpenAccessHolder(holder);
+        if (ShouldLogHolder(ref _loggedHolder, holder) && holder is not null)
+        {
+            ServiceLog.Info($"[{driver.HandlerId}] open denied while {holder} is running; it is the likely holder");
+        }
         return false;
     }
 
-    private IHidDevice? OpenHid(int vendorId, int productId)
+    private void ClearAccessDenied()
+    {
+        _hub.SetOpenAccessDenied(false);
+        _hub.SetOpenAccessHolder(null);
+        _loggedHolder = null;
+    }
+
+    /// <summary>True when the holder differs from the last one logged, so a retry loop logs once per state.</summary>
+    internal static bool ShouldLogHolder(ref string? logged, string? holder)
+    {
+        if (string.Equals(holder, logged, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        logged = holder;
+        return true;
+    }
+
+    private IHidDevice? OpenHid(int vendorId, int productId, bool forInput)
     {
         HidDeviceInfo? best = null;
         foreach (var info in _hid.Find(vendorId, productId))
@@ -169,6 +209,6 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                 best = info;
             }
         }
-        return best == null ? null : _hid.Open(best.Path);
+        return best == null ? null : _hid.Open(best.Path, forInput);
     }
 }

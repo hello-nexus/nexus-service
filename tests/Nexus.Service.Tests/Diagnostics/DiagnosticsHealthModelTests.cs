@@ -9,6 +9,7 @@ using Nexus.Service.Diagnostics.Memory;
 using Nexus.Service.Diagnostics.Storage;
 using Nexus.Service.Diagnostics.SystemInfo;
 using Nexus.Service.Diagnostics.Temperature;
+using Nexus.Service.Models.Sensors;
 using Nexus.Service.Monitoring.History;
 using Nexus.Service.Persistence;
 using Xunit;
@@ -30,8 +31,7 @@ public class DiagnosticsHealthModelTests
         IReadOnlyDictionary<string, int>? counts30d = null,
         MemoryTestResult? lastMemoryTest = null,
         PnpProblemSnapshot? pnp = null,
-        IReadOnlyList<string>? knownGpuModels = null,
-        IReadOnlyList<TemperatureEpisode>? tempEpisodes = null,
+        IReadOnlyList<GpuReadout>? knownGpus = null,
         DateTime? generatedAtUtc = null,
         DiagnosticsSettings? diagnostics = null)
     {
@@ -42,12 +42,14 @@ public class DiagnosticsHealthModelTests
             counts30d: counts30d ?? new Dictionary<string, int>(),
             lastMemoryTest: lastMemoryTest,
             pnp: pnp ?? EmptyPnp,
-            knownGpuModels: knownGpuModels ?? Array.Empty<string>(),
+            knownGpus: knownGpus ?? Array.Empty<GpuReadout>(),
             windowsSupported: true,
             generatedAtUtc: generatedAtUtc ?? T0,
-            tempEpisodes: tempEpisodes,
             diagnostics: diagnostics);
     }
+
+    private static GpuReadout Gpu(string id, string name, string vendor, bool integrated = false) =>
+        new() { Id = id, Name = name, Vendor = vendor, Integrated = integrated };
 
     [Fact]
     public void StorageDriveAct_PropagatesToComponentAndOverall()
@@ -162,31 +164,13 @@ public class DiagnosticsHealthModelTests
     }
 
     [Fact]
-    public void IgnoredDrive_TemperatureEpisode_DoesNotReachTheCoolingAggregate()
-    {
-        var episodes = new List<TemperatureEpisode>
-        {
-            new("storage:Z52AFCNF", "ST2000VX008", T0.AddMinutes(-10), T0, PeakC: 74.5, ThresholdC: 70, Kind: "storage"),
-            new("storage:OTHER", "Healthy", T0.AddMinutes(-10), T0, PeakC: 72.0, ThresholdC: 70, Kind: "storage"),
-        };
-        var settings = new DiagnosticsSettings { IgnoredComponents = new List<string> { "storage:Z52AFCNF" } };
-
-        var result = Compute(tempEpisodes: episodes, diagnostics: settings);
-
-        var cooling = Assert.Single(result.Components, c => c.Id == "cooling");
-        var reason = Assert.Single(cooling.Reasons);
-        Assert.Contains("componentId=storage:OTHER", reason.Detail);
-        Assert.Equal(HealthStatuses.Watch, result.Overall);
-    }
-
-    [Fact]
     public void BuildHealth_RecomputesWhenTheIgnoreListChanges_WithinTheCacheTtl()
     {
         var store = new InMemoryConfigStore();
         var model = new DiagnosticsHealthModel(
-            new SmartHealthMonitor(), new CoolingStallDetector(), new GpuHealthMonitor(), new EventLogMonitor(),
+            new UnsupportedSmartHealthSource(), new CoolingStallDetector(), new GpuHealthMonitor(), new EventLogMonitor(),
             new MemoryDiagnosticOrchestrator(), new PnpProblemScanner(), new Mcp.McpTestHarness.StubSensorProvider(),
-            new InMemoryMetricsHistoryStore(), store);
+            store);
 
         var first = model.BuildHealth();
         Assert.Same(first, model.BuildHealth());
@@ -198,6 +182,41 @@ public class DiagnosticsHealthModelTests
 
         store.Update(s => s.Diagnostics.IgnoredComponents = null!);
         Assert.NotSame(afterIgnore, model.BuildHealth());
+    }
+
+    [Fact]
+    public void BuildHealth_RecomputesWhenAFanLeavesNexusControl_WithinTheCacheTtl()
+    {
+        var store = new InMemoryConfigStore();
+        var model = new DiagnosticsHealthModel(
+            new UnsupportedSmartHealthSource(), new CoolingStallDetector(), new GpuHealthMonitor(), new EventLogMonitor(),
+            new MemoryDiagnosticOrchestrator(), new PnpProblemScanner(), new Mcp.McpTestHarness.StubSensorProvider(),
+            store);
+
+        var first = model.BuildHealth();
+        Assert.Same(first, model.BuildHealth());
+
+        store.Update(s => s.Cooling.UncontrolledFanChannels = new List<string> { "fan6" });
+
+        Assert.NotSame(first, model.BuildHealth());
+    }
+
+    [Fact]
+    public void BuildHealth_RecomputesWhenTheCoolingGateFlips_WithinTheCacheTtl()
+    {
+        var store = new InMemoryConfigStore();
+        var model = new DiagnosticsHealthModel(
+            new UnsupportedSmartHealthSource(), new CoolingStallDetector(), new GpuHealthMonitor(), new EventLogMonitor(),
+            new MemoryDiagnosticOrchestrator(), new PnpProblemScanner(), new Mcp.McpTestHarness.StubSensorProvider(),
+            store);
+        store.Update(s => s.FeaturesOnboardingCompleted = true);
+
+        var first = model.BuildHealth();
+        Assert.Same(first, model.BuildHealth());
+
+        store.Update(s => s.Features.Cooling = false);
+
+        Assert.NotSame(first, model.BuildHealth());
     }
 
     [Fact]
@@ -217,7 +236,7 @@ public class DiagnosticsHealthModelTests
             counts30d: new Dictionary<string, int>(),
             lastMemoryTest: null,
             pnp: EmptyPnp,
-            knownGpuModels: Array.Empty<string>(),
+            knownGpus: Array.Empty<GpuReadout>(),
             windowsSupported: false,
             generatedAtUtc: T0,
             diagnostics: settings);
@@ -295,7 +314,7 @@ public class DiagnosticsHealthModelTests
             counts30d: new Dictionary<string, int>(),
             lastMemoryTest: null,
             pnp: PnpProblemSnapshot.Unsupported,
-            knownGpuModels: Array.Empty<string>(),
+            knownGpus: Array.Empty<GpuReadout>(),
             windowsSupported: false,
             generatedAtUtc: T0);
 
@@ -330,7 +349,7 @@ public class DiagnosticsHealthModelTests
             counts30d: new Dictionary<string, int>(),
             lastMemoryTest: null,
             pnp: EmptyPnp,
-            knownGpuModels: Array.Empty<string>(),
+            knownGpus: Array.Empty<GpuReadout>(),
             windowsSupported: false,
             generatedAtUtc: T0);
 
@@ -343,11 +362,11 @@ public class DiagnosticsHealthModelTests
     }
 
     [Fact]
-    public void GpuPlaceholder_FromKnownModels_StaysWindowsOnly()
+    public void GpuPlaceholder_FromKnownGpus_StaysWindowsOnly()
     {
-        // Off Windows with no live GPU health (NVML unsupported) but a model
-        // name present (system_profiler/lspci), the Unknown placeholder tile
-        // must NOT appear - it would flip Supported true with no real signal.
+        // Off Windows with no live GPU health (NVML unsupported) but an NVIDIA GPU
+        // present (e.g. Linux without NVML), the Unknown placeholder tile must NOT
+        // appear - it would flip Supported true with no real signal.
         var offWindows = DiagnosticsHealthModel.Compute(
             smart: SmartSnapshotUnsupported(),
             cooling: new CoolingStallSnapshot(true, new List<CoolingStallDevice>()),
@@ -355,13 +374,13 @@ public class DiagnosticsHealthModelTests
             counts30d: new Dictionary<string, int>(),
             lastMemoryTest: null,
             pnp: PnpProblemSnapshot.Unsupported,
-            knownGpuModels: new[] { "Apple M1 Max" },
+            knownGpus: new[] { Gpu("gpu/0", "NVIDIA GeForce RTX 4080", "nvidia") },
             windowsSupported: false,
             generatedAtUtc: T0);
         Assert.DoesNotContain(offWindows.Components, c => c.Kind == "gpu");
         Assert.False(offWindows.Supported);
 
-        // On Windows the same inputs still produce the Unknown placeholder.
+        // On Windows an NVIDIA GPU without NVML still produces the Unknown placeholder.
         var onWindows = DiagnosticsHealthModel.Compute(
             smart: SmartSnapshotUnsupported(),
             cooling: new CoolingStallSnapshot(true, new List<CoolingStallDevice>()),
@@ -369,16 +388,119 @@ public class DiagnosticsHealthModelTests
             counts30d: new Dictionary<string, int>(),
             lastMemoryTest: null,
             pnp: PnpProblemSnapshot.Unsupported,
-            knownGpuModels: new[] { "NVIDIA GeForce RTX 4080" },
+            knownGpus: new[] { Gpu("/gpu-nvidia/0", "NVIDIA GeForce RTX 4080", "nvidia") },
             windowsSupported: true,
             generatedAtUtc: T0);
         Assert.Single(onWindows.Components, c => c.Kind == "gpu");
     }
 
     [Fact]
+    public void AmdOnlyPc_EmitsNoGpuComponent_AndCountsNoUnknown()
+    {
+        var result = Compute(knownGpus: new[]
+        {
+            Gpu("/gpu-amd/0", "AMD Radeon RX 7900 XTX", "amd"),
+        });
+
+        Assert.DoesNotContain(result.Components, c => c.Kind == "gpu");
+        Assert.DoesNotContain(result.Components, c => c.Status == HealthStatuses.Unknown);
+        Assert.Equal(HealthStatuses.Ok, result.Overall);
+    }
+
+    [Fact]
+    public void IntelOnlyPc_EmitsNoGpuComponent_AndCountsNoUnknown()
+    {
+        var result = Compute(knownGpus: new[]
+        {
+            Gpu("/gpu-intel/0", "Intel Arc A770", "intel"),
+        });
+
+        Assert.DoesNotContain(result.Components, c => c.Kind == "gpu");
+        Assert.DoesNotContain(result.Components, c => c.Status == HealthStatuses.Unknown);
+        Assert.Equal(HealthStatuses.Ok, result.Overall);
+    }
+
+    [Fact]
+    public void NvidiaWithNvmlSupported_ReportsLiveHealth_AndThrottleWarning()
+    {
+        var healthy = Compute(
+            gpu: new GpuHealthSnapshot(true, new List<GpuInfo>
+            {
+                new("NVIDIA GeForce RTX 4080", "566.36", 52, 180, new GpuThrottleInfo(Array.Empty<string>(), null, null, null, null)),
+            }),
+            knownGpus: new[] { Gpu("/gpu-nvidia/0", "NVIDIA GeForce RTX 4080", "nvidia") });
+
+        var healthyGpu = Assert.Single(healthy.Components, c => c.Kind == "gpu");
+        Assert.Equal("gpu:0", healthyGpu.Id);
+        Assert.Equal("NVIDIA GeForce RTX 4080", healthyGpu.Name);
+        Assert.Equal(HealthStatuses.Ok, healthyGpu.Status);
+        Assert.Empty(healthyGpu.Reasons);
+
+        var throttling = Compute(
+            gpu: new GpuHealthSnapshot(true, new List<GpuInfo>
+            {
+                new("NVIDIA GeForce RTX 4080", "566.36", 88, 320, new GpuThrottleInfo(new[] { "hwThermal" }, null, null, null, null)),
+            }),
+            knownGpus: new[] { Gpu("/gpu-nvidia/0", "NVIDIA GeForce RTX 4080", "nvidia") });
+
+        var throttlingGpu = Assert.Single(throttling.Components, c => c.Kind == "gpu");
+        Assert.Equal(HealthStatuses.Watch, throttlingGpu.Status);
+        Assert.Equal("gpu.thermalThrottle", Assert.Single(throttlingGpu.Reasons).Code);
+    }
+
+    [Fact]
+    public void EmptyKnownGpus_WithNvmlSupported_StillEmitsGpuComponent_AndUnsupportedEmitsNoPlaceholder()
+    {
+        var withNvml = Compute(
+            gpu: new GpuHealthSnapshot(true, new List<GpuInfo>
+            {
+                new("NVIDIA GeForce RTX 4080", "566.36", 52, 180, new GpuThrottleInfo(Array.Empty<string>(), null, null, null, null)),
+            }),
+            knownGpus: Array.Empty<GpuReadout>());
+
+        var liveGpu = Assert.Single(withNvml.Components, c => c.Kind == "gpu");
+        Assert.Equal("gpu:0", liveGpu.Id);
+        Assert.Equal("NVIDIA GeForce RTX 4080", liveGpu.Name);
+        Assert.Equal(HealthStatuses.Ok, liveGpu.Status);
+
+        var withoutNvml = Compute(knownGpus: Array.Empty<GpuReadout>());
+        Assert.DoesNotContain(withoutNvml.Components, c => c.Kind == "gpu");
+    }
+
+    [Fact]
+    public void MixedAmdAndNvidia_UsesNvidiaForLiveHealthAndPlaceholder()
+    {
+        var mixedGpus = new[]
+        {
+            Gpu("/gpu-amd/0", "AMD Radeon(TM) Graphics", "amd", integrated: true),
+            Gpu("/gpu-amd/1", "AMD Radeon RX 7800 XT", "amd"),
+            Gpu("/gpu-nvidia/0", "NVIDIA GeForce RTX 4090", "nvidia"),
+        };
+
+        var withNvml = Compute(
+            gpu: new GpuHealthSnapshot(true, new List<GpuInfo>
+            {
+                new("NVIDIA GeForce RTX 4090", "566.36", 55, 250, new GpuThrottleInfo(Array.Empty<string>(), null, null, null, null)),
+            }),
+            knownGpus: mixedGpus);
+        var liveGpu = Assert.Single(withNvml.Components, c => c.Kind == "gpu");
+        Assert.Equal("NVIDIA GeForce RTX 4090", liveGpu.Name);
+        Assert.Equal(HealthStatuses.Ok, liveGpu.Status);
+
+        var withoutNvml = Compute(knownGpus: mixedGpus);
+        var placeholder = Assert.Single(withoutNvml.Components, c => c.Kind == "gpu");
+        Assert.Equal("gpu:0", placeholder.Id);
+        Assert.Equal("NVIDIA GeForce RTX 4090", placeholder.Name);
+        Assert.Equal(HealthStatuses.Unknown, placeholder.Status);
+        var reason = Assert.Single(placeholder.Reasons);
+        Assert.Equal("gpu.noHealthSource", reason.Code);
+        Assert.Contains("NVIDIA GeForce RTX 4090", reason.Summary);
+    }
+
+    [Fact]
     public void GpuPlaceholder_CarriesAnUnknownReason_ExplainingTheMissingSource()
     {
-        var result = Compute(knownGpuModels: new[] { "AMD Radeon RX 6800" });
+        var result = Compute(knownGpus: new[] { Gpu("/gpu-nvidia/0", "NVIDIA GeForce RTX 4080", "nvidia") });
 
         var gpu = Assert.Single(result.Components, c => c.Kind == "gpu");
         Assert.Equal(HealthStatuses.Unknown, gpu.Status);
@@ -393,7 +515,7 @@ public class DiagnosticsHealthModelTests
     public void GpuPlaceholder_DoesNotMaskHealthySiblings_InOverall()
     {
         // A probe with no source is not a finding about the machine.
-        var result = Compute(knownGpuModels: new[] { "AMD Radeon RX 6800" });
+        var result = Compute(knownGpus: new[] { Gpu("/gpu-nvidia/0", "NVIDIA GeForce RTX 4080", "nvidia") });
 
         Assert.Contains(result.Components, c => c.Kind == "gpu" && c.Status == HealthStatuses.Unknown);
         Assert.Contains(result.Components, c => c.Status == HealthStatuses.Ok);
@@ -424,6 +546,28 @@ public class DiagnosticsHealthModelTests
     }
 
     [Fact]
+    public void StorageSpaceWithListedMembers_IsAssessedThroughItsMembers()
+    {
+        var smart = new SmartSnapshot
+        {
+            Supported = true,
+            Drives = new List<SmartDriveInfo>
+            {
+                new() { Id = "storage:{SPACE}", Name = "Microsoft Storage Space Device", Status = "unknown" },
+                new() { Id = "storage:MEMBER1", Name = "Pooled NVMe", Status = "good", MemberOf = "storage:{SPACE}" },
+                new() { Id = "storage:{EMPTY}", Name = "Space Without Members", Status = "unknown" },
+            },
+        };
+
+        var result = Compute(smart: smart);
+
+        Assert.DoesNotContain(result.Components, c => c.Id == "storage:{SPACE}");
+        Assert.Equal(HealthStatuses.Ok, Assert.Single(result.Components, c => c.Id == "storage:MEMBER1").Status);
+        var unlisted = Assert.Single(result.Components, c => c.Id == "storage:{EMPTY}");
+        Assert.Equal("storage.noSmartSource", Assert.Single(unlisted.Reasons).Code);
+    }
+
+    [Fact]
     public void EveryUnknownComponent_ExplainsItself()
     {
         // The aggregation lets a healthy sibling outrank an unknown, so an
@@ -438,7 +582,7 @@ public class DiagnosticsHealthModelTests
             },
         };
 
-        var result = Compute(smart: smart, knownGpuModels: new[] { "AMD Radeon RX 6800" });
+        var result = Compute(smart: smart, knownGpus: new[] { Gpu("/gpu-nvidia/0", "NVIDIA GeForce RTX 4080", "nvidia") });
 
         Assert.Contains(result.Components, c => c.Status == HealthStatuses.Unknown);
         Assert.All(
@@ -449,15 +593,15 @@ public class DiagnosticsHealthModelTests
     [Fact]
     public void OverallUnknown_OnlyWhenNoComponentProducedARealSignal()
     {
-        // Storage unsupported, memory/system gated off: the placeholder is the
+        // Storage unsupported, memory ignored and system gated off: the placeholder is the
         // only component, so there is nothing to be healthy about.
         var diagnostics = new DiagnosticsSettings();
-        diagnostics.Components.Ram = false;
+        diagnostics.IgnoredComponents.Add("memory");
         diagnostics.Components.System = false;
 
         var result = Compute(
             smart: SmartSnapshotUnsupported(),
-            knownGpuModels: new[] { "AMD Radeon RX 6800" },
+            knownGpus: new[] { Gpu("/gpu-nvidia/0", "NVIDIA GeForce RTX 4080", "nvidia") },
             diagnostics: diagnostics);
 
         var gpu = Assert.Single(result.Components);
@@ -475,7 +619,7 @@ public class DiagnosticsHealthModelTests
             counts30d: new Dictionary<string, int>(),
             lastMemoryTest: null,
             pnp: PnpProblemSnapshot.Unsupported,
-            knownGpuModels: Array.Empty<string>(),
+            knownGpus: Array.Empty<GpuReadout>(),
             windowsSupported: false,
             generatedAtUtc: T0);
 
@@ -494,40 +638,35 @@ public class DiagnosticsHealthModelTests
         Assert.Equal(HealthStatuses.Act, memory.Status);
     }
 
+    [Fact]
+    public void Memory_IsPresentOnWindows_EvenWhenTheLegacyRamToggleIsOff()
+    {
+        var diagnostics = new DiagnosticsSettings();
+        diagnostics.Components.Ram = false;
+
+        var result = Compute(diagnostics: diagnostics);
+
+        Assert.Single(result.Components, c => c.Kind == "memory");
+    }
+
+#if DEV_TOOLS
+    [Fact]
+    public void FilterSimulated_KeepsMemory_WhenTheLegacyRamToggleIsOff()
+    {
+        var diagnostics = new DiagnosticsSettings();
+        diagnostics.Components.Ram = false;
+        var memory = new HealthComponent { Id = "memory", Kind = "memory" };
+
+        var kept = DiagnosticsHealthModel.FilterSimulated(new[] { memory }, diagnostics);
+
+        Assert.Single(kept);
+    }
+#endif
+
     private static SmartSnapshot SmartSnapshotUnsupported() => new() { Supported = false, Drives = Array.Empty<SmartDriveInfo>() };
 
     [Fact]
-    public void SustainedHighTemp_OngoingEpisode_AddsWatchReasonToCoolingAggregate()
-    {
-        // Ends exactly at "now" - still hot at generation time.
-        var episode = new TemperatureEpisode("gpu:0", "RTX 5080", T0.AddHours(-1), T0, 91.5, 85, "gpu");
-
-        var result = Compute(tempEpisodes: new[] { episode });
-
-        var aggregate = Assert.Single(result.Components, c => c.Id == "cooling");
-        Assert.Equal(HealthStatuses.Watch, aggregate.Status);
-        var reason = Assert.Single(aggregate.Reasons);
-        Assert.Equal("cooling.sustainedHighTemp", reason.Code);
-        Assert.Equal(HealthStatuses.Watch, reason.Severity);
-        Assert.Contains("RTX 5080", reason.Summary);
-        Assert.Equal(HealthStatuses.Watch, result.Overall);
-    }
-
-    [Fact]
-    public void SustainedHighTemp_EpisodeEndedBeforeTheRecencyWindow_ProducesNoReason()
-    {
-        // Default linger is 0, so the recency window is one bucket (5 min);
-        // an episode that cooled 20 minutes ago is well outside it.
-        var episode = new TemperatureEpisode("gpu:0", "RTX 5080", T0.AddHours(-1), T0.AddMinutes(-20), 91.5, 85, "gpu");
-
-        var result = Compute(tempEpisodes: new[] { episode });
-
-        Assert.DoesNotContain(result.Components, c => c.Id == "cooling");
-        Assert.Equal(HealthStatuses.Ok, result.Overall);
-    }
-
-    [Fact]
-    public void SustainedHighTemp_NoEpisodes_AggregateOmittedWhenNoCoolingDevicesEither()
+    public void Cooling_NoDevices_AggregateOmitted()
     {
         var result = Compute();
 
@@ -535,48 +674,24 @@ public class DiagnosticsHealthModelTests
     }
 
     [Fact]
-    public void SustainedHighTemp_CombinesWithStalledPump_WorstStatusWins()
+    public void Cooling_StalledPump_AggregateStaysOk_AndNeverCarriesHeatReasons()
     {
         var cooling = new CoolingStallSnapshot(true, new List<CoolingStallDevice>
         {
             new("pump1", "Q60 Pump", "pump", 0, 60, CoolingStallStatuses.Stalled, T0),
         });
-        var episode = new TemperatureEpisode("cpu", "CPU", T0.AddHours(-1), T0, 92, 90, "cpu");
-
-        var result = Compute(cooling: cooling, tempEpisodes: new[] { episode });
+        var result = Compute(cooling: cooling);
 
         var stalled = Assert.Single(result.Components, c => c.Id == "cooling:pump1");
         Assert.Equal(HealthStatuses.Act, stalled.Status);
         var aggregate = Assert.Single(result.Components, c => c.Id == "cooling");
-        Assert.Equal(HealthStatuses.Watch, aggregate.Status);
+        Assert.Equal(HealthStatuses.Ok, aggregate.Status);
+        Assert.Empty(aggregate.Reasons);
         Assert.Equal(HealthStatuses.Act, result.Overall);
     }
 
     [Fact]
-    public void WarningLingerMinutes_KeepsAPastEpisodeVisibleWithinTheLingerWindow()
-    {
-        var diagnostics = new DiagnosticsSettings { WarningLingerMinutes = 30 };
-        var episode = new TemperatureEpisode("gpu:0", "RTX 5080", T0.AddHours(-1), T0.AddMinutes(-20), 91.5, 85, "gpu");
-
-        var result = Compute(tempEpisodes: new[] { episode }, diagnostics: diagnostics);
-
-        var aggregate = Assert.Single(result.Components, c => c.Id == "cooling");
-        Assert.Equal(HealthStatuses.Watch, aggregate.Status);
-    }
-
-    [Fact]
-    public void WarningLingerMinutes_DoesNotKeepAnEpisodeVisibleBeyondTheLingerWindow()
-    {
-        var diagnostics = new DiagnosticsSettings { WarningLingerMinutes = 30 };
-        var episode = new TemperatureEpisode("gpu:0", "RTX 5080", T0.AddHours(-1), T0.AddMinutes(-40), 91.5, 85, "gpu");
-
-        var result = Compute(tempEpisodes: new[] { episode }, diagnostics: diagnostics);
-
-        Assert.DoesNotContain(result.Components, c => c.Id == "cooling");
-    }
-
-    [Fact]
-    public void DisabledStorageComponent_ExcludedFromStatusAndOverall()
+    public void RetiredStorageToggle_IsIgnoredAndTheDriveStillReports()
     {
         var smart = new SmartSnapshot
         {
@@ -600,43 +715,12 @@ public class DiagnosticsHealthModelTests
 
         var result = Compute(smart: smart, diagnostics: diagnostics);
 
-        Assert.DoesNotContain(result.Components, c => c.Kind == "storage");
-        Assert.Equal(HealthStatuses.Ok, result.Overall);
+        Assert.Contains(result.Components, c => c.Kind == "storage");
+        Assert.Equal(HealthStatuses.Act, result.Overall);
     }
 
     [Fact]
-    public void DisabledCpuComponent_ExcludesCpuTempEpisodeFromCoolingAggregate()
-    {
-        var diagnostics = new DiagnosticsSettings();
-        diagnostics.Components.Cpu = false;
-        var episode = new TemperatureEpisode("cpu", "CPU", T0.AddHours(-1), T0, 95, 90, "cpu");
-
-        var result = Compute(tempEpisodes: new[] { episode }, diagnostics: diagnostics);
-
-        Assert.DoesNotContain(result.Components, c => c.Id == "cooling");
-        Assert.Equal(HealthStatuses.Ok, result.Overall);
-    }
-
-    [Fact]
-    public void DisabledCoolingComponent_ExcludesStallDevices_ButNotOtherKindsTempWarnings()
-    {
-        var cooling = new CoolingStallSnapshot(true, new List<CoolingStallDevice>
-        {
-            new("pump1", "Q60 Pump", "pump", 0, 60, CoolingStallStatuses.Stalled, T0),
-        });
-        var diagnostics = new DiagnosticsSettings();
-        diagnostics.Components.Cooling = false;
-        var episode = new TemperatureEpisode("gpu:0", "RTX 5080", T0.AddHours(-1), T0, 95, 85, "gpu");
-
-        var result = Compute(cooling: cooling, tempEpisodes: new[] { episode }, diagnostics: diagnostics);
-
-        Assert.DoesNotContain(result.Components, c => c.Id == "cooling:pump1");
-        var aggregate = Assert.Single(result.Components, c => c.Id == "cooling");
-        Assert.Equal(HealthStatuses.Watch, aggregate.Status);
-    }
-
-    [Fact]
-    public void DisabledGpuComponent_ExcludesGpuThrottleComponent()
+    public void RetiredGpuToggle_IsIgnoredAndThrottleStillReports()
     {
         var gpu = new GpuHealthSnapshot(true, new List<GpuInfo>
         {
@@ -647,7 +731,6 @@ public class DiagnosticsHealthModelTests
 
         var result = Compute(gpu: gpu, diagnostics: diagnostics);
 
-        Assert.DoesNotContain(result.Components, c => c.Kind == "gpu");
-        Assert.Equal(HealthStatuses.Ok, result.Overall);
+        Assert.Contains(result.Components, c => c.Kind == "gpu");
     }
 }

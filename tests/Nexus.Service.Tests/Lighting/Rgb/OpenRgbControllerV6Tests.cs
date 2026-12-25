@@ -18,6 +18,10 @@ public class OpenRgbControllerV6Tests
         private TcpClient? _client;
 
         public int Port { get; }
+        public System.Collections.Concurrent.ConcurrentDictionary<OpenRgbProtocol.PacketId, byte[]> Bodies { get; } = new();
+        public Func<OpenRgbProtocol.PacketId, uint?> StatusFor { get; set; } = _ => OpenRgbProtocol.StatusOk;
+        /// <summary>Controller ids whose packets get neither reply nor ACK, like one queued behind a hung device write.</summary>
+        public HashSet<uint> Silent { get; } = new();
 
         public ScriptedDaemon(Func<NetworkStream, OpenRgbProtocol.PacketId, uint, Task> onPacket)
         {
@@ -39,9 +43,15 @@ public class OpenRgbControllerV6Tests
                     var header = new byte[OpenRgbProtocol.HeaderSize];
                     await stream.ReadExactlyAsync(header, _cts.Token);
                     var (dev, id, size) = OpenRgbProtocol.ReadHeader(header);
+                    var body = new byte[size];
                     if (size > 0)
                     {
-                        await stream.ReadExactlyAsync(new byte[size], _cts.Token);
+                        await stream.ReadExactlyAsync(body, _cts.Token);
+                    }
+                    Bodies[id] = body;
+                    if (Silent.Contains(dev))
+                    {
+                        continue;
                     }
                     switch (id)
                     {
@@ -55,7 +65,10 @@ public class OpenRgbControllerV6Tests
                             await _onPacket(stream, id, dev);
                             break;
                     }
-                    await AckAsync(stream, dev, id, OpenRgbProtocol.StatusOk);
+                    if (StatusFor(id) is { } status)
+                    {
+                        await AckAsync(stream, dev, id, status);
+                    }
                 }
             }
             catch { }
@@ -139,6 +152,57 @@ public class OpenRgbControllerV6Tests
     }
 
     [Fact]
+    public async Task A_controller_that_stops_answering_keeps_its_last_description_and_the_session_stays_up()
+    {
+        var mouse = MouseV6();
+        await using var daemon = new ScriptedDaemon(async (stream, id, dev) =>
+        {
+            if (id == OpenRgbProtocol.PacketId.RequestControllerCount)
+            {
+                await ScriptedDaemon.SendAsync(stream, 0, id, CountWithIds(6, 5));
+            }
+            else if (id == OpenRgbProtocol.PacketId.RequestControllerData)
+            {
+                await ScriptedDaemon.SendAsync(stream, dev, id, mouse);
+            }
+        });
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        Assert.True(await controller.TryConnectAsync());
+        Assert.Equal(new[] { 6, 5 }, (await controller.GetDevicesAsync()).Select(d => d.Address));
+
+        daemon.Silent.Add(6);
+        var devices = await controller.GetDevicesAsync();
+
+        Assert.Equal(new[] { 6, 5 }, devices.Select(d => d.Address));
+        Assert.Equal(new[] { 0, 1 }, devices.Select(d => d.Index));
+        Assert.True(controller.IsConnected);
+    }
+
+    [Fact]
+    public async Task A_controller_that_never_answered_is_skipped_and_the_session_stays_up()
+    {
+        var mouse = MouseV6();
+        await using var daemon = new ScriptedDaemon(async (stream, id, dev) =>
+        {
+            if (id == OpenRgbProtocol.PacketId.RequestControllerCount)
+            {
+                await ScriptedDaemon.SendAsync(stream, 0, id, CountWithIds(6, 5));
+            }
+            else if (id == OpenRgbProtocol.PacketId.RequestControllerData && dev == 5)
+            {
+                await ScriptedDaemon.SendAsync(stream, 5, id, mouse);
+            }
+        });
+        daemon.Silent.Add(6);
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        Assert.True(await controller.TryConnectAsync());
+
+        var device = Assert.Single(await controller.GetDevicesAsync());
+        Assert.Equal(5, device.Address);
+        Assert.True(controller.IsConnected);
+    }
+
+    [Fact]
     public async Task A_refused_write_raises_WriteRejected_with_its_address_and_status()
     {
         await using var daemon = new ScriptedDaemon(async (stream, id, dev) =>
@@ -212,5 +276,54 @@ public class OpenRgbControllerV6Tests
 
         await completed.Task.WaitAsync(TimeSpan.FromSeconds(2));
         lock (states) { Assert.Equal(new[] { "started", "progress", "complete" }, states); }
+    }
+
+    private static RgbMode OffMode() => new() { Index = 3, Name = "Off", ColorMode = 0, Bytes = new byte[] { 1, 2, 3, 4, 5 } };
+
+    [Fact]
+    public async Task SaveMode_sends_the_save_packet_with_the_mode_body_and_is_true_on_an_ok_ack()
+    {
+        await using var daemon = new ScriptedDaemon((_, _, _) => Task.CompletedTask);
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        Assert.True(await controller.TryConnectAsync());
+        var mode = OffMode();
+
+        Assert.True(await controller.SaveModeAsync(7, mode));
+
+        Assert.Equal(1102, (int)OpenRgbProtocol.PacketId.RgbControllerSaveMode);
+        var body = daemon.Bodies[OpenRgbProtocol.PacketId.RgbControllerSaveMode];
+        Assert.Equal(OpenRgbProtocol.BuildUpdateModeBody(mode.Index, mode.Bytes), body);
+        Assert.Equal((uint)body.Length, BinaryPrimitives.ReadUInt32LittleEndian(body));
+        Assert.Equal(3, BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(4)));
+    }
+
+    [Fact]
+    public async Task SaveMode_is_false_when_the_daemon_refuses()
+    {
+        await using var daemon = new ScriptedDaemon((_, _, _) => Task.CompletedTask);
+        daemon.StatusFor = id => id == OpenRgbProtocol.PacketId.RgbControllerSaveMode ? 1u : OpenRgbProtocol.StatusOk;
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        Assert.True(await controller.TryConnectAsync());
+
+        Assert.False(await controller.SaveModeAsync(7, OffMode()));
+    }
+
+    [Fact]
+    public async Task SaveMode_is_false_when_the_ack_never_arrives()
+    {
+        await using var daemon = new ScriptedDaemon((_, _, _) => Task.CompletedTask);
+        daemon.StatusFor = id => id == OpenRgbProtocol.PacketId.RgbControllerSaveMode ? null : OpenRgbProtocol.StatusOk;
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        Assert.True(await controller.TryConnectAsync());
+
+        Assert.False(await controller.SaveModeAsync(7, OffMode()));
+    }
+
+    [Fact]
+    public async Task SaveMode_is_false_without_a_session()
+    {
+        await using var controller = new OpenRgbController(port: 1);
+
+        Assert.False(await controller.SaveModeAsync(7, OffMode()));
     }
 }

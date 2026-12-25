@@ -172,9 +172,8 @@ public static class LightingDevicesCatalog
 
         // First-party devices Nexus drives natively lead the list with correct
         // model/category and a "nexus" source. The bundled OpenRGB fork registers
-        // some of the same hardware under its own controllers (the "HYTE Nexus"
-        // detector groups the THICC Q60 and Nexus Portal NP50 into one mislabeled
-        // row; LianLiController and CorsairICueLinkController cover exactly the Uni
+        // some of the same hardware under its own controllers (the HYTE
+        // THICC Q60, Nexus Portal NP50 and CNVS detectors; LianLiController and CorsairICueLinkController cover exactly the Uni
         // Fan/Strimer/Galahad and iCUE LINK hubs we now drive ourselves), so those
         // controllers are skipped to avoid duplicate, wrongly-typed rows.
         var result = new List<SupportedDeviceDto>(FirstPartyDevices.Count + file.Devices.Count);
@@ -198,7 +197,7 @@ public static class LightingDevicesCatalog
                 Category = ResolveCategory(detector, d.Controller, d.Kind, d.Type),
                 VendorId = d.Vid ?? "-",
                 ProductId = d.Pid ?? "-",
-                Capabilities = new List<string> { "rgb" },
+                Capabilities = HasNativeScreen(d.Vid, d.Pid) ? new List<string> { "rgb", "screen" } : new List<string> { "rgb" },
                 Source = "openrgb",
             });
         }
@@ -216,6 +215,9 @@ public static class LightingDevicesCatalog
         "CorsairICueLinkController",  // iCUE LINK System Hub
         "NollieController",           // Nollie ARGB channel controllers + Prism8
     };
+
+    internal static readonly SupportedDeviceDto EdgeHubAdvRow =
+        Native("Lian Li", "EDGE Hub ADV", "controller", "0x39B0", "0x0101", screen: false, rgb: false, sensors: true);
 
     /// <summary>
     /// Devices Nexus drives natively, curated so they carry the correct model,
@@ -245,6 +247,8 @@ public static class LightingDevicesCatalog
         Native("HYTE",    "Y70 Touch",              "case",     "0x3402", "0x0C00", screen: true, rgb: false),
         Native("HYTE",    "Y70 Touch Infinite",     "case",     "0x3402", "0x0C01", screen: true, rgb: false),
         Native("HYTE",    "Y70 Touch Infinite",     "case",     "0x3402", "0x0C02", screen: true, rgb: false),
+        // hidden: pre-release, out of the Supported Devices list until launch.
+        Native("HYTE",    "Y70 GT",                 "case",     "0x3402", "0x0C06", screen: true, hidden: true),
         Native("HYTE",    "Y70 Touch GW",           "case",     "-",      "-",      screen: true, rgb: false),
         Native("HYTE",    "Y70 Ina Touch",          "case",     "-",      "-",      screen: true, rgb: false),
 
@@ -274,6 +278,7 @@ public static class LightingDevicesCatalog
         Native("Lian Li", "TL LCD Flex Fan Screen", "fan",      "0x1CBE", "0xA018", screen: true, rgb: false),
         Native("Lian Li", "SL-INF LCD Flex Fan",    "fan",      "0x43A8", "0x0104", screen: true),
         Native("Lian Li", "SL-INF LCD Flex Fan Screen", "fan",  "0x1CBE", "0xA019", screen: true, rgb: false),
+        Native("Lian Li", "P28 V2 Fan",             "fan",      "0x43A8", "0x0105"),
         Native("Lian Li", "Strimer",                "light",    "0x0CF2", "0xA200"),
         Native("Lian Li", "Galahad II Trinity",     "aio",      "0x0416", "0x7373"),
         Native("Lian Li", "Galahad II Performance", "aio",      "0x0416", "0x7371"),
@@ -281,11 +286,16 @@ public static class LightingDevicesCatalog
         // RF-only behind the kit's dongle: no USB identity of its own, so keyless
         // like the DDC panels (a VID:PID row would merge into the kit's).
         Native("Lian Li", "Strimer Wireless",       "light",    "-",      "-"),
+        Native("Lian Li", "LANCOOL 217 INF",        "case",     "-",      "-"),
         Native("Lian Li", "SL-LCD",                 "light",    "0x1CBE", "0x0005", screen: true),
         Native("Lian Li", "TL-LCD",                 "light",    "0x1CBE", "0x0006", screen: true),
         Native("Lian Li", "Uni Fan TL LCD",         "light",    "0x04FC", "0x7393", screen: true),
+#if WINDOWS
+        EdgeHubAdvRow,
+#endif
 
-        // Asiahorse - VID/PID from src/Peripherals/AsiahorseUmbra/UmbraProtocol.cs. ARGB + PWM controller.
+        // Asiahorse - VID/PIDs from src/Peripherals/AsiahorseUmbra/UmbraProtocol.cs.
+        Native("Asiahorse", "Umbra V1",             "fan",      "0x1A86", "0xFE05"),
         Native("Asiahorse", "Umbra V2",             "fan",      "0x1A86", "0xFE04"),
 
         // Nollie - VID/PIDs from src/Peripherals/Nollie/NollieProtocol.cs. ARGB
@@ -310,14 +320,35 @@ public static class LightingDevicesCatalog
         // Tryx - PIDs from src/Peripherals/Tryx/Panorama. All are LCD-screen AIOs.
         Native("Tryx",    "Panorama",               "aio",      "0x391A", "0x1011", screen: true),
         Native("Tryx",    "Panorama SE",            "aio",      "0x391A", "0x1021", screen: true),
+        Native("Tryx",    "Panorama SE",            "aio",      "0x391A", "0x1061", screen: true),
         Native("Tryx",    "Panorama WaterBlock",    "aio",      "0x391A", "0x1031", screen: true),
+        Native("Tryx",    "Panorama WaterBlock",    "aio",      "0x391A", "0x10A1", screen: true),
         Native("Tryx",    "Panorama v2",            "aio",      "0x391A", "0x10B1", screen: true),
+
+        // Corsair Galleon 100 SD keyboard - IDs from src/Peripherals/Corsair/Galleon.
+        Native("Corsair", "Galleon 100 SD Keyboard", "keyboard", "0x1B1C", "0x2B0C"),
+        Native("Corsair", "Galleon 100 SD Dials", "keyboard", "0x1B1C", "0x2B18"),
 
         // Corsair iCUE LINK - PIDs from src/Peripherals/CorsairLink. The LCD/XD5 pumps
         // carry a screen.
         Native("Corsair", "iCUE LINK System Hub",   "fan",      "0x1B1C", "0x0C3F"),
         Native("Corsair", "iCUE LINK LCD",          "aio",      "0x1B1C", "0x0C4E", screen: true),
         Native("Corsair", "iCUE LINK XD5 Elite LCD","aio",      "0x1B1C", "0x0C43", screen: true),
+
+        // Corsair HXi and RMi PSUs: fan control only, IDs from src/Peripherals/Corsair/Psu.
+        Native("Corsair", "HX550i PSU", "fan", "0x1B1C", "0x1C03", rgb: false),
+        Native("Corsair", "HX650i PSU", "fan", "0x1B1C", "0x1C04", rgb: false),
+        Native("Corsair", "HX750i PSU", "fan", "0x1B1C", "0x1C05", rgb: false),
+        Native("Corsair", "HX850i PSU", "fan", "0x1B1C", "0x1C06", rgb: false),
+        Native("Corsair", "HX1000i PSU", "fan", "0x1B1C", "0x1C07", rgb: false),
+        Native("Corsair", "HX1000i PSU", "fan", "0x1B1C", "0x1C1E", rgb: false),
+        Native("Corsair", "HX1200i PSU", "fan", "0x1B1C", "0x1C08", rgb: false),
+        Native("Corsair", "HX1500i PSU", "fan", "0x1B1C", "0x1C1F", rgb: false),
+        Native("Corsair", "RM550i PSU", "fan", "0x1B1C", "0x1C09", rgb: false),
+        Native("Corsair", "RM650i PSU", "fan", "0x1B1C", "0x1C0A", rgb: false),
+        Native("Corsair", "RM750i PSU", "fan", "0x1B1C", "0x1C0B", rgb: false),
+        Native("Corsair", "RM850i PSU", "fan", "0x1B1C", "0x1C0C", rgb: false),
+        Native("Corsair", "RM1000i PSU", "fan", "0x1B1C", "0x1C0D", rgb: false),
 
         // NZXT Kraken - PIDs from src/Peripherals/Nzxt/KrakenModel.cs. The 2023 Kraken and
         // Kraken Elite carry an LCD but no addressable LEDs anywhere, so they are screen-only.
@@ -329,8 +360,10 @@ public static class LightingDevicesCatalog
         Native("NZXT",    "Kraken X3",              "aio",      "0x1E71", "0x2007"),
         Native("NZXT",    "Kraken X3 RGB",          "aio",      "0x1E71", "0x2014"),
 
-        // ZMatrices LCD AIOs - PID from src/Peripherals/BulkPanels/ZMatricesPanelDriver.cs.
+        // ZMatrices LCDs - PIDs from ZMatricesModel in src/Peripherals/BulkPanels/ZMatricesPanelDriver.cs.
         Native("Aftershock", "Glacier Matrix 360",  "aio",      "0x38C1", "0x0026", screen: true, rgb: false),
+        Native("ZMatrices",  "MAX E87",             "light",    "0x38C1", "0x0032", screen: true, rgb: false),
+        Native("ZMatrices",  "Arc",                 "aio",      "0x3402", "0x0C08", screen: true, rgb: false),
 
         // JPEG-over-HID cooler LCDs - PIDs from src/Peripherals/JpegPanels/JpegPanelModel.cs.
         // Screen only: Nexus drives the glass on these, not their RGB, except the HydroShift
@@ -343,14 +376,23 @@ public static class LightingDevicesCatalog
         Native("Corsair",    "XC7 RGB Elite LCD",   "aio",      "0x1B1C", "0x0C42", screen: true, rgb: false),
         Native("Corsair",    "Elite Capellix LCD",  "aio",      "0x1B1C", "0x0C39", screen: true, rgb: false),
         Native("Corsair",    "Elite Capellix LCD",  "aio",      "0x1B1C", "0x0C33", screen: true, rgb: false),
+        Native("Corsair",    "Nautilus LCD Cap",    "aio",      "0x1B1C", "0x0C55", screen: true, rgb: false),
         Native("ID-Cooling", "FX-LCD",              "aio",      "0x2000", "0x3000", screen: true, rgb: false),
         Native("ASRock",     "AIO LCD",             "aio",      "0x26CE", "0x0A10", screen: true, rgb: false),
+        Native("ASUS",       "ROG Strix SLC IV LCD","aio",      "0x0B05", "0x1DE6", screen: true, rgb: false),
 
         // Bulk-pipe cooler LCDs - drivers in src/Peripherals/BulkPanels/. Reachable only
         // where Windows has bound WinUSB, and likewise untested.
         Native("Thermalright", "Vision LCD",        "aio",      "0x87AD", "0x70DB", screen: true, rgb: false),
+        Native("Thermalright", "Trofeo Vision 9.16", "light",   "0x0416", "0x5408", screen: true, rgb: false),
         Native("ASUS",       "Ryujin LCD",          "aio",      "0x0B05", "0x1AA2", screen: true, rgb: false),
+        Native("ASUS",       "ROG Ryujin III Extreme", "aio", "0x0B05", "0x1BCB", screen: false, rgb: false),
+        Native("ASUS",       "ROG Ryujin III White Edition", "aio", "0x0B05", "0x1ADA", screen: false, rgb: false),
+        Native("ASUS",       "ROG Ryujin II",       "aio",      "0x0B05", "0x1988", screen: false, rgb: false),
+        Native("ASUS",       "ROG STRIX LC III LCD","aio",      "0x0B05", "0x1B4F", screen: true, rgb: false),
         Native("Lian Li",    "Universal Screen 8.8","light",    "0x1CBE", "0xA088", screen: true, rgb: false),
+        Native("ASUS",       "ROG Crosshair X870E Glacial LCD", "light", "0x0B05", "0x1D93", screen: true, rgb: false),
+        Native("DeepCool",   "Mystique",            "aio",      "0x3633", "0x0009", screen: true, rgb: false),
 
         // HydroShift II LCD-S / LCD-C over USB: glass, pump, fan headers and ring on one bulk
         // pipe - src/Peripherals/BulkPanels/HydroShift2LcdDriver.cs.
@@ -372,25 +414,35 @@ public static class LightingDevicesCatalog
     private static readonly HashSet<string> NativelyDrivenDetectors = new()
     {
         "NZXT Kraken 2024 ELITE Series RGB",
+        "NZXT Kraken 2024 Plus",
         "NZXT Kraken X3 Series",
         "NZXT Kraken X3 Series RGB",
     };
 
     private static SupportedDeviceDto Native(
-        string vendor, string model, string category, string vid, string pid, bool screen = false, bool rgb = true) => new()
+        string vendor, string model, string category, string vid, string pid, bool screen = false, bool rgb = true, bool hidden = false, bool sensors = false) => new()
     {
         Vendor = vendor,
         Model = model,
         Category = category,
         VendorId = vid,
         ProductId = pid,
-        Capabilities = BuildCapabilities(rgb, screen),
+        Capabilities = BuildCapabilities(rgb, screen, sensors),
         Source = "nexus",
+        Hidden = hidden,
     };
 
-    private static List<string> BuildCapabilities(bool rgb, bool screen)
+    /// <summary>
+    /// A keyboard whose OLED Nexus drives as a panel. It stays an OpenRGB row so the keyboard keeps its
+    /// name and system-device identity; only the screen capability is added.
+    /// </summary>
+    private static bool HasNativeScreen(string? vid, string? pid) =>
+        string.Equals(vid, $"0x{Peripherals.SteelSeries.ApexOledProtocol.VendorId:X4}", System.StringComparison.OrdinalIgnoreCase)
+        && System.Array.Exists(Peripherals.SteelSeries.ApexOledProtocol.ProductIds, id => string.Equals(pid, $"0x{id:X4}", System.StringComparison.OrdinalIgnoreCase));
+
+    private static List<string> BuildCapabilities(bool rgb, bool screen, bool sensors = false)
     {
-        var caps = new List<string>(2);
+        var caps = new List<string>(3);
         if (rgb)
         {
             caps.Add("rgb");
@@ -398,6 +450,10 @@ public static class LightingDevicesCatalog
         if (screen)
         {
             caps.Add("screen");
+        }
+        if (sensors)
+        {
+            caps.Add("sensors");
         }
         return caps;
     }

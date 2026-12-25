@@ -93,6 +93,24 @@ public sealed class Galahad2LcdAio : BackgroundService
         return true;
     }, false);
 
+    /// <summary>Plays a firmware animation on the pump-head ring; false when nothing is attached or the write fails.</summary>
+    public bool SetRingEffect(byte mode, byte brightness, byte speed, ReadOnlySpan<byte> colors)
+    {
+        // A span cannot cross into the exchange lambda, so the colours are copied first.
+        var packed = colors.ToArray();
+        return _hub.Exchange((device, report) =>
+        {
+            LianLiAioProtocol.FillSetPumpEffect(report, LianLiAioProtocol.LightScopeBoth, mode, brightness, speed, packed);
+            if (!device.Write(report))
+            {
+                return false;
+            }
+            Span<byte> ack = stackalloc byte[64];
+            device.Read(ack, AckTimeoutMs);
+            return true;
+        }, false);
+    }
+
     /// <summary>Drives the pump at a duty percent from the next tick, or hands it back with null.</summary>
     public void SetPumpDuty(int? dutyPercent)
     {
@@ -101,6 +119,32 @@ public sealed class Galahad2LcdAio : BackgroundService
             _pumpDuty = dutyPercent is { } d ? Math.Clamp(d, LianLiAioProtocol.GalahadPumpDutyFloor, 100) : null;
         }
     }
+
+    /// <summary>
+    /// Service stop: a pump Nexus drives is written <paramref name="safePwm"/> now, since no tick follows. The unit has
+    /// no mode to go back to, so the duty written here is what it keeps. Nothing is written when the pump was never driven.
+    /// </summary>
+    public bool HandBackForShutdown(int safePwm) => _hub.Exchange((device, report) =>
+    {
+        lock (_lock)
+        {
+            _pumpDuty = null;
+            if (!_driving)
+            {
+                return true;
+            }
+        }
+        LianLiAioProtocol.FillSetPumpPwm(report, safePwm);
+        if (!device.Write(report))
+        {
+            return false;
+        }
+        lock (_lock)
+        {
+            _driving = false;
+        }
+        return true;
+    }, true);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {

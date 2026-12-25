@@ -14,14 +14,21 @@ namespace Nexus.Service.Platform;
 ///
 /// Rotation: on every service start the previous run's nexus-service.log is
 /// archived to nexus-service-&lt;timestamp&gt;.log and a fresh nexus-service.log is
-/// begun, so each run has its own log instead of accumulating across restarts. The newest
-/// <see cref="MaxRotatedLogs"/> archives are kept; older ones are deleted. Best
-/// effort, not audit logging.
+/// begun, so each run has its own log instead of accumulating across restarts. Archives are
+/// kept by age and total size (see <see cref="PruneRotated"/>). Best effort, not audit logging.
 /// </summary>
 public static class ServiceLog
 {
-    /// <summary>Number of timestamped, rotated-out logs kept; older ones are deleted.</summary>
-    public const int MaxRotatedLogs = 5;
+    /// <summary>Rotated logs always kept regardless of age or size, so a crash loop of short runs cannot erase the run before it.</summary>
+    public const int MinRotatedLogs = 3;
+
+    public static readonly TimeSpan MaxRotatedAge = TimeSpan.FromDays(7);
+
+    /// <summary>Most rotated logs kept; a crash loop of tiny runs stays under the byte cap but would otherwise leave a thousand files.</summary>
+    public const int MaxRotatedFiles = 100;
+
+    /// <summary>Cap on the rotated logs plus the current one.</summary>
+    public const long MaxTotalLogBytes = 50L * 1024 * 1024;
 
     private static readonly object Lock = new();
     private static StreamWriter? _writer;
@@ -49,6 +56,37 @@ public static class ServiceLog
     /// </summary>
     public static string LogsDirectory =>
         _path is not null ? Path.GetDirectoryName(_path)! : ResolveLogsDir();
+
+    /// <summary>
+    /// Per-user fallback for user-session writers (helper, tray) whose %ProgramData% log file is
+    /// not writable for them. Resolved against the calling user's LocalAppData.
+    /// </summary>
+    internal static string UserFallbackLogsDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Nexus", "logs");
+
+    // File names whose shared-dir write failed this process: later lines go straight to the fallback.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> s_userLogPrimaryFailed = new();
+
+    /// <summary>Appends to a user-session log under the shared logs dir, falling back to the per-user dir when that is not writable.</summary>
+    internal static void AppendUserSessionLog(string fileName, byte[] bytes)
+    {
+        if (!s_userLogPrimaryFailed.ContainsKey(fileName))
+        {
+            try
+            {
+                var dir = LogsDirectory;
+                Directory.CreateDirectory(dir);
+                using var fs = new FileStream(Path.Combine(dir, fileName), FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                fs.Write(bytes, 0, bytes.Length);
+                return;
+            }
+            catch { s_userLogPrimaryFailed[fileName] = true; }
+        }
+        var fallback = UserFallbackLogsDirectory;
+        Directory.CreateDirectory(fallback);
+        using var ffs = new FileStream(Path.Combine(fallback, fileName), FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+        ffs.Write(bytes, 0, bytes.Length);
+    }
 
     public static void Initialize()
     {
@@ -142,6 +180,9 @@ public static class ServiceLog
         }
     }
 
+    /// <summary>Verbose diagnostic trace - logged at DBG.</summary>
+    public static void Debug(string message) => Write("DBG", message, isError: false);
+
     /// <summary>Routine status (lifecycle, connect, discovery) - logged at INF.</summary>
     public static void Info(string message) => Write("INF", message, isError: false);
 
@@ -175,7 +216,11 @@ public static class ServiceLog
         }
 
         WriteToFile($"{DateTime.UtcNow:yyyy-MM-ddTHH:mm:ss.fffZ} {level} {message}", newLine: true);
+        LineWritten?.Invoke(message);
     }
+
+    /// <summary>Every message written, for tests that count their own lines; the recent-lines ring is too small for that while other tests log.</summary>
+    internal static event Action<string>? LineWritten;
 
     private static string ResolveLogsDir()
     {
@@ -212,7 +257,7 @@ public static class ServiceLog
                 return;
 
             // Archive the previous run to nexus-service-<localtimestamp>.log so each
-            // run gets its own log; names sort chronologically. Keep newest MaxRotatedLogs.
+            // run gets its own log; names sort chronologically.
             var dir = Path.GetDirectoryName(path)!;
             var rotated = Path.Combine(dir, $"nexus-service-{DateTime.Now:yyyyMMdd-HHmmss}.log");
             if (File.Exists(rotated))
@@ -227,16 +272,111 @@ public static class ServiceLog
     {
         try
         {
-            // The yyyyMMdd-HHmmss stamp makes the names sort oldest-first by
-            // ordinal, so delete everything before the last MaxRotatedLogs.
-            var rotated = Directory.GetFiles(dir, "nexus-service-*.log");
-            if (rotated.Length <= MaxRotatedLogs)
-                return;
-            Array.Sort(rotated, StringComparer.Ordinal);
-            for (var i = 0; i < rotated.Length - MaxRotatedLogs; i++)
-                File.Delete(rotated[i]);
+            PruneRotated(dir, DateTime.Now, MaxRotatedAge, MaxTotalLogBytes, MinRotatedLogs);
         }
         catch { /* best effort */ }
+    }
+
+    /// <summary>Deletes rotated logs older than <paramref name="maxAge"/>, then the oldest until the count is within <paramref name="maxFiles"/> and the total (current log included) fits <paramref name="maxTotalBytes"/>; the newest <paramref name="minKeep"/> always stay.</summary>
+    internal static void PruneRotated(string dir, DateTime now, TimeSpan maxAge, long maxTotalBytes, int minKeep, int maxFiles = MaxRotatedFiles)
+    {
+        // The yyyyMMdd-HHmmss stamp makes names sort oldest-first by ordinal.
+        var rotated = Directory.GetFiles(dir, "nexus-service-*.log");
+        Array.Sort(rotated, StringComparer.Ordinal);
+        var total = 0L;
+        var sizes = new long[rotated.Length];
+        for (var i = 0; i < rotated.Length; i++)
+        {
+            sizes[i] = new FileInfo(rotated[i]).Length;
+            total += sizes[i];
+        }
+        var current = Path.Combine(dir, "nexus-service.log");
+        if (File.Exists(current))
+        {
+            total += new FileInfo(current).Length;
+        }
+        for (var i = 0; i < rotated.Length - minKeep; i++)
+        {
+            var tooOld = now - File.GetLastWriteTime(rotated[i]) > maxAge;
+            var tooMany = rotated.Length - i > maxFiles;
+            if (!tooOld && !tooMany && total <= maxTotalBytes)
+            {
+                continue;
+            }
+            File.Delete(rotated[i]);
+            total -= sizes[i];
+        }
+    }
+
+    /// <summary>
+    /// Marks an identity-bearing value (game, process, app, url, user, path) at the log source (PLAN Section 11 R1).
+    /// Flattens CR/LF to a single space so every marked span is guaranteed single-line on disk, and normalizes
+    /// <paramref name="kind"/> to [a-z0-9_-]. Local user-saved bundles unwrap the marker; Remote Assist session
+    /// downloads and off-machine crash uploads replace it with &lt;redacted-kind&gt;.
+    /// </summary>
+    public static string Redactable(string kind, string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return string.Empty;
+        var cleanKind = SanitizeMarkerKind(kind);
+        var cleanValue = SanitizeMarkerValue(value);
+        return $"«r1:{cleanKind}|{cleanValue}»";
+    }
+
+    /// <summary>
+    /// Formats an exception on an identity-bearing log line so local bundles retain the full message
+    /// while Remote Assist session downloads and off-machine crash uploads reduce it to exception type
+    /// and HResult only (PLAN Section 11 R1). Flattens CR/LF so the marker never splits across lines.
+    /// </summary>
+    public static string RedactableException(Exception ex)
+    {
+        ArgumentNullException.ThrowIfNull(ex);
+        var msg = ex.Message;
+        if (string.IsNullOrEmpty(msg))
+            return $"{ex.GetType().Name} (0x{ex.HResult:X8})";
+        var cleanMsg = SanitizeMarkerValue(msg);
+        return $"{ex.GetType().Name} (0x{ex.HResult:X8}): «r1:detail|{cleanMsg}»";
+    }
+
+    private static string SanitizeMarkerKind(string? kind)
+    {
+        if (string.IsNullOrWhiteSpace(kind))
+            return "value";
+        var sb = new System.Text.StringBuilder(kind.Length);
+        foreach (var ch in kind.Trim())
+        {
+            var lower = char.ToLowerInvariant(ch);
+            if ((lower >= 'a' && lower <= 'z') || (lower >= '0' && lower <= '9') || lower is '_' or '-')
+                sb.Append(lower);
+        }
+        return sb.Length > 0 ? sb.ToString() : "value";
+    }
+
+    private static string SanitizeMarkerValue(string value)
+    {
+        var sb = new System.Text.StringBuilder(value.Length);
+        var prevSpace = false;
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (c is '\r' or '\n')
+            {
+                if (!prevSpace)
+                {
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+                continue;
+            }
+            prevSpace = false;
+            sb.Append(c switch
+            {
+                '«' => '<',
+                '»' => '>',
+                _ => c,
+            });
+        }
+        return sb.ToString();
     }
 
     // Resolves the log writer through ServiceLog on each write rather than

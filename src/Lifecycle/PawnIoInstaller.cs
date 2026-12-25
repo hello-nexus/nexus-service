@@ -22,7 +22,7 @@ public enum PawnIoInstallResult
     UpgradeStagedPendingReboot,
     UserDenied,
     Failed,
-    NotApplicable, // non-Windows
+    NotApplicable, // non-Windows, or an ARM64 OS with no PawnIO driver
 }
 
 /// <summary>
@@ -83,7 +83,7 @@ public static class PawnIoInstaller
     /// </summary>
     public static async Task<PawnIoInstallResult> EnsureInstalledAsync(CancellationToken ct = default)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || !PawnIoPlatform.IsApplicableHere())
         {
             return PawnIoInstallResult.NotApplicable;
         }
@@ -274,7 +274,7 @@ public static class PawnIoInstaller
         Process? proc;
         try
         {
-            proc = Process.Start(psi);
+            proc = Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
@@ -433,7 +433,7 @@ public static class PawnIoInstaller
     /// </summary>
     public static int RunElevatedInstall(bool upgrade = false, bool repair = false)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || !PawnIoPlatform.IsApplicableHere())
         {
             return 1;
         }
@@ -974,7 +974,10 @@ public static class PawnIoInstaller
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
-            File.AppendAllText(LogPath, $"{DateTime.Now:O} {msg}\n");
+            var isError = msg.StartsWith("ERROR: ", StringComparison.Ordinal);
+            var text = isError ? msg["ERROR: ".Length..] : msg;
+            File.AppendAllText(LogPath, Nexus.Service.Platform.LogLineFormat.Line(
+                DateTime.UtcNow, isError ? Nexus.Service.Platform.LogLineFormat.Error : Nexus.Service.Platform.LogLineFormat.Info, "pawnio-install", text, newline: true));
         }
         catch { /* logging is best-effort */ }
     }

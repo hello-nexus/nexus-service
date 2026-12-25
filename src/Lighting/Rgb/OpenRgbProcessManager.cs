@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Net.NetworkInformation;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -21,6 +22,9 @@ public sealed class OpenRgbProcessManager : IDisposable
 {
     public const int DefaultPort = 6742;
 
+    /// <summary>How long a kill waits for the process to be gone.</summary>
+    internal static readonly TimeSpan PostKillWait = TimeSpan.FromMilliseconds(500);
+
     private static readonly TimeSpan StableUptime = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan InitialBackoff = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
@@ -29,11 +33,22 @@ public sealed class OpenRgbProcessManager : IDisposable
     /// drivers that report their negotiated wire parameters only at debug.</summary>
     internal const string VerbosityEnvVar = "NEXUS_OPENRGB_VERBOSITY";
 
+    /// <summary>Environment variable carrying the per-launch SDK auth secret to the child daemon.</summary>
+    internal const string AuthTokenEnvVar = "NEXUS_OPENRGB_AUTH_TOKEN";
+
+    internal const string DefaultHost = "127.0.0.1";
+
     private const int VersionProbeTimeoutMs = 2000;
 
     private static int _daemonBuildLogged;
 
+    internal sealed record StartStrategy(Action CleanupOrphans, Action ReclaimBeforeSpawn, Func<Process?> Spawn);
+
     private readonly object _lock = new();
+    private readonly object _startGate = new();
+    private readonly StartStrategy? _testStartStrategy;
+    private long _stopGeneration;
+    private bool _shutdownLatched;
     private readonly string _exePath;
     private readonly Nexus.Service.Persistence.IConfigStore? _store;
     private readonly Nexus.Service.Devices.DeviceControlGate? _gate;
@@ -43,13 +58,32 @@ public sealed class OpenRgbProcessManager : IDisposable
     private TimeSpan _backoff = InitialBackoff;
     private CancellationTokenSource? _supervisorCts;
     private bool _disposed;
+    private readonly OpenRgbLoaderFailureTracker _loaderFailures;
+    private int _refusalLogged;
+    private string? _authToken;
+
+    /// <summary>Per-launch secret presented by <see cref="OpenRgbController"/> on connect; rotated on every daemon spawn.</summary>
+    public string? AuthToken => Volatile.Read(ref _authToken);
+
+    internal static string GenerateAuthToken()
+        => Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
 
     public OpenRgbProcessManager(string? overrideExePath = null, Nexus.Service.Persistence.IConfigStore? store = null,
-        Nexus.Service.Devices.DeviceControlGate? gate = null)
+        Nexus.Service.Devices.DeviceControlGate? gate = null, bool? giveUpOnLoaderFailures = null)
+        : this(overrideExePath, store, gate, giveUpOnLoaderFailures, testStartStrategy: null)
     {
+    }
+
+    internal OpenRgbProcessManager(string? overrideExePath, Nexus.Service.Persistence.IConfigStore? store,
+        Nexus.Service.Devices.DeviceControlGate? gate, bool? giveUpOnLoaderFailures, StartStrategy? testStartStrategy)
+    {
+        // The emulated x64 daemon on an ARM64 OS fails to load the same way on every launch.
+        _loaderFailures = new OpenRgbLoaderFailureTracker(giveUpOnLoaderFailures
+            ?? (OperatingSystem.IsWindows() && System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64));
         _exePath = overrideExePath ?? ResolveDefaultPath();
         _store = store;
         _gate = gate;
+        _testStartStrategy = testStartStrategy;
     }
 
     public bool IsAvailable => (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() || OperatingSystem.IsLinux()) && File.Exists(_exePath);
@@ -70,36 +104,30 @@ public sealed class OpenRgbProcessManager : IDisposable
         };
 
     /// <summary>
-    /// Kill any OpenRGB-headless processes left behind by a crashed or force-killed
-    /// service. Called on startup before spawning a new instance.
+    /// Kills Nexus-owned OpenRGB-headless processes left behind by a crashed or
+    /// force-killed service. Never stops a user's separate OpenRGB install.
     /// </summary>
     public static void CleanupOrphans()
+        => OpenRgbOrphanCleanup.Cleanup(ResolveDefaultPath(), ResolveConfigDir());
+
+    internal static void CleanupOrphans(string expectedExePath, string expectedConfigDir)
+        => OpenRgbOrphanCleanup.Cleanup(expectedExePath, expectedConfigDir);
+
+    // A listener left after the orphan sweep may be the user's own OpenRGB or a Nexus process the sweep logged as still alive.
+    internal static bool LogForeignPortHolder(int port = DefaultPort)
     {
         try
         {
-            var name = OperatingSystem.IsWindows() ? "OpenRGB-headless" : "openrgb-headless";
-            foreach (var proc in Process.GetProcessesByName(name))
-            {
-                try
-                {
-                    proc.Kill(entireProcessTree: true);
-                    if (proc.WaitForExit(1000))
-                    {
-                        ServiceLog.Info($"[openrgb-proc] killed orphan PID {proc.Id}");
-                    }
-                    else
-                    {
-                        ServiceLog.Warn($"[openrgb-proc] orphan PID {proc.Id} still alive 1s after kill");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    ServiceLog.Warn($"[openrgb-proc] orphan PID {proc.Id} kill failed: {ex.GetType().Name}: {ex.Message}");
-                }
-                finally { proc.Dispose(); }
-            }
+            if (!IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(ep => ep.Port == port))
+                return false;
+            ServiceLog.Warn($"[openrgb-proc] port conflict: port {port} is still in use after the orphan sweep; whatever holds it is left running");
+            return true;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            ServiceLog.Info($"[openrgb-proc] port check skipped: {ex.GetType().Name}");
+            return false;
+        }
     }
 
     public bool IsRunning
@@ -139,10 +167,9 @@ public sealed class OpenRgbProcessManager : IDisposable
 
     /// <summary>
     /// Resolved path: <c>{AppContext.BaseDirectory}/openrgb/&lt;binary&gt;</c>. The
-    /// bundled binary name differs per platform - Windows ships
-    /// <c>OpenRGB-headless.exe</c>, macOS <c>OpenRGB-headless</c>, and Linux the
-    /// lowercase <c>openrgb-headless</c> (which is also what <see cref="CleanupOrphans"/>
-    /// greps for off-Windows).
+    /// bundled binary name differs per platform: Windows ships
+    /// <c>OpenRGB-headless.exe</c>, macOS <c>OpenRGB-headless</c>, and Linux
+    /// <c>openrgb-headless</c>.
     /// </summary>
     public static string ResolveDefaultPath()
     {
@@ -200,12 +227,31 @@ public sealed class OpenRgbProcessManager : IDisposable
     }
 
     /// <summary>The detectors held off with Nexus Control on everywhere.</summary>
-    internal static string[] BuildDisabledDetectors(bool macOS)
-        => NativeDetectorClaims.ResolveDisabled(_ => true, macOS).ToArray();
+    internal static string[] BuildDisabledDetectors(bool macOS, bool linux = false)
+    {
+        var list = NativeDetectorClaims.ResolveDisabled(_ => true, macOS);
+        if (linux)
+        {
+            list.AddRange(OpenRgbAmdGpuI2cDetectors.Names);
+        }
+        return list.ToArray();
+    }
 
     /// <summary>Detectors held off by the Nexus Control choice (<see cref="NativeDetectorClaims.ResolveDisabled"/>). Reads the choice and the build lock, so a running vendor app's pause does not move the set; without a gate nothing is on.</summary>
     internal System.Collections.Generic.List<string> ResolveNativeDisabledDetectors()
-        => NativeDetectorClaims.ResolveDisabled(handler => _gate?.IsChosenOn(handler) == true, OperatingSystem.IsMacOS());
+    {
+        var list = NativeDetectorClaims.ResolveDisabled(handler => _gate?.IsChosenOn(handler) == true, OperatingSystem.IsMacOS());
+        if (HoldAmdGpuDetectorsOff(OperatingSystem.IsLinux(), _store))
+        {
+            // Probing a Radeon's I2C buses can hang the amdgpu SMU, so the AMD GPU I2C detectors stay off on Linux unless the user opted in. NVIDIA cards are not affected.
+            list.AddRange(OpenRgbAmdGpuI2cDetectors.Names);
+        }
+        return list;
+    }
+
+    /// <summary>True when the AMD GPU I2C detectors stay force-disabled: on Linux only, and only while the AMD graphics card lighting setting is off. A persisted value is ignored off Linux.</summary>
+    internal static bool HoldAmdGpuDetectorsOff(bool linux, Nexus.Service.Persistence.IConfigStore? store)
+        => linux && !(store?.Load().AmdGpuLighting ?? false);
 
     private string _appliedNativeSignature = "";
 
@@ -229,7 +275,10 @@ public sealed class OpenRgbProcessManager : IDisposable
     /// walk DIMM addresses outside that gate. Names are the registration
     /// strings verbatim: "Corsair Vengeance RGB DRAM" is DDR4, "Corsair DRAM"
     /// DDR5, and each Patriot file defines its own PATRIOT_CONTROLLER_NAME.
-    /// Motherboard and GPU I2C detectors share the bus and stay enabled.
+    /// Motherboard I2C detectors share the bus and stay enabled. GPU I2C
+    /// detectors stay enabled too, except on Linux where
+    /// <see cref="OpenRgbAmdGpuI2cDetectors"/> holds the AMD ones off in
+    /// <see cref="ResolveNativeDisabledDetectors"/>.
     /// </summary>
     internal static readonly string[] SmbusDramDetectors =
     {
@@ -268,12 +317,29 @@ public sealed class OpenRgbProcessManager : IDisposable
             var names = OpenRgbGamepadDefaults.HeldOffDetectors(settings);
             foreach (var kv in settings.Devices.OpenRgbDetectorExclusions)
             {
-                if (!string.IsNullOrEmpty(kv.Value.DetectorName))
+                if (!kv.Value.PerDevice && !string.IsNullOrEmpty(kv.Value.DetectorName))
                 {
                     names.Add(kv.Value.DetectorName);
                 }
             }
             return names;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The devices released from control one by one (<see cref="Nexus.Service.Persistence.OpenRgbDetectorExclusion.PerDevice"/>); null when settings could not be read, which leaves the on-disk list as it is.</summary>
+    private System.Collections.Generic.IReadOnlyCollection<(string Location, string Name, string Serial)>? ResolveReleasedDevices()
+    {
+        if (_store is null)
+        {
+            return Array.Empty<(string, string, string)>();
+        }
+        try
+        {
+            return OpenRgbDetectorExclusions.ReleasedDevices(_store.Load());
         }
         catch
         {
@@ -290,7 +356,7 @@ public sealed class OpenRgbProcessManager : IDisposable
     {
         var configDir = ResolveConfigDir();
         var native = ResolveNativeDisabledDetectors();
-        EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native);
+        EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native, releasedDevices: ResolveReleasedDevices());
         Volatile.Write(ref _appliedNativeSignature, SignatureOf(native));
         try
         {
@@ -316,10 +382,15 @@ public sealed class OpenRgbProcessManager : IDisposable
     /// </summary>
     /// <param name="nativeDisabledDetectors">Detectors held off for an enabled native driver; null holds every native-claimed detector. A claimed detector outside it and outside the other lists is returned to OpenRGB's default by dropping its entry.</param>
     /// <param name="busDisabledDetectors">Detectors held off because their shared bus is toggled off (<see cref="SmbusDramDetectors"/>). Tracked in the service-owned <c>Detectors.bus_disabled</c> array with the same drop-to-re-enable rule as user exclusions.</param>
+    /// <param name="linux">Overrides the OS check, for tests.</param>
+    /// <param name="releasedDevices">Written as <c>Detectors.released_devices</c>: the daemon deletes a controller matching one on location, name and serial as it registers, so it hands its device back; null leaves the array as it is.</param>
     internal static void EnsureDetectorOverrides(string configDir, System.Collections.Generic.IReadOnlyCollection<string>? placeholderOnlyDetectors,
         System.Collections.Generic.IReadOnlyCollection<string>? busDisabledDetectors = null,
-        System.Collections.Generic.IReadOnlyCollection<string>? nativeDisabledDetectors = null)
+        System.Collections.Generic.IReadOnlyCollection<string>? nativeDisabledDetectors = null,
+        bool? linux = null,
+        System.Collections.Generic.IReadOnlyCollection<(string Location, string Name, string Serial)>? releasedDevices = null)
     {
+        var onLinux = linux ?? OperatingSystem.IsLinux();
         try
         {
             var path = Path.Combine(configDir, "OpenRGB.json");
@@ -346,7 +417,7 @@ public sealed class OpenRgbProcessManager : IDisposable
             }
 
             var changed = false;
-            var nativeDisabled = nativeDisabledDetectors ?? BuildDisabledDetectors(OperatingSystem.IsMacOS());
+            var nativeDisabled = nativeDisabledDetectors ?? BuildDisabledDetectors(OperatingSystem.IsMacOS(), onLinux);
             var nativeSet = new System.Collections.Generic.HashSet<string>(nativeDisabled, StringComparer.Ordinal);
             foreach (var name in nativeDisabled)
             {
@@ -464,7 +535,11 @@ public sealed class OpenRgbProcessManager : IDisposable
                 {
                     held.UnionWith(busDisabledDetectors);
                 }
-                foreach (var name in NativeDetectorClaims.Universe())
+                // On Linux the pass also releases stale GPU I2C names.
+                var releasable = onLinux
+                    ? NativeDetectorClaims.Universe().Concat(OpenRgbLegacyGpuI2cDetectors.Names)
+                    : NativeDetectorClaims.Universe();
+                foreach (var name in releasable)
                 {
                     if (!nativeSet.Contains(name) && !held.Contains(name) && map[name] is System.Text.Json.Nodes.JsonValue v
                         && v.TryGetValue<bool>(out var b) && b == false)
@@ -475,10 +550,29 @@ public sealed class OpenRgbProcessManager : IDisposable
                 }
             }
 
+            if (releasedDevices is not null)
+            {
+                var arr = new System.Text.Json.Nodes.JsonArray();
+                foreach (var (location, name, serial) in releasedDevices)
+                {
+                    arr.Add((System.Text.Json.Nodes.JsonNode)new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["location"] = location,
+                        ["name"] = name,
+                        ["serial"] = serial,
+                    });
+                }
+                if (detectors["released_devices"]?.ToJsonString() != arr.ToJsonString())
+                {
+                    detectors["released_devices"] = arr;
+                    changed = true;
+                }
+            }
+
             if (changed)
             {
                 File.WriteAllText(path, root.ToJsonString());
-                ServiceLog.Info($"[openrgb-proc] detector overrides written ({nativeDisabled.Count} native-driven, {(placeholderOnlyDetectors is null ? "unchanged" : placeholderOnlyDetectors.Count.ToString())} placeholder-only, {(busDisabledDetectors is null ? "unchanged" : busDisabledDetectors.Count.ToString())} bus-disabled) in {path}");
+                ServiceLog.Info($"[openrgb-proc] detector overrides written ({nativeDisabled.Count} native-driven, {(placeholderOnlyDetectors is null ? "unchanged" : placeholderOnlyDetectors.Count.ToString())} placeholder-only, {(busDisabledDetectors is null ? "unchanged" : busDisabledDetectors.Count.ToString())} bus-disabled, {(releasedDevices is null ? "unchanged" : releasedDevices.Count.ToString())} released) in {path}");
             }
         }
         catch (Exception ex)
@@ -586,126 +680,344 @@ public sealed class OpenRgbProcessManager : IDisposable
             return;
         }
 
+        if (_loaderFailures.GivenUp)
+        {
+            if (Interlocked.Exchange(ref _refusalLogged, 1) == 0)
+            {
+                ServiceLog.Warn("[openrgb-proc] not starting OpenRGB: it failed to load repeatedly and respawns are suspended");
+            }
+            return;
+        }
+
+        // Captured before the _startGate wait so a Stop issued while this caller queues behind another start aborts it.
+        long startGen;
         lock (_lock)
         {
-            if (_disposed)
+            startGen = _stopGeneration;
+        }
+
+        lock (_startGate)
+        {
+            lock (_lock)
             {
-                return;
+                if (_disposed || _shutdownLatched || _stopGeneration != startGen || _proc is { HasExited: false })
+                {
+                    return;
+                }
             }
 
-            if (_proc is { HasExited: false })
+            // Reclaim outside _lock so a busy SMBus does not stall Stop/Dispose callers waiting on _lock.
+            // _startGate serializes overlapping Start() calls so a second caller cannot sweep a daemon the first just spawned.
+            if (_testStartStrategy is not null)
             {
-                return;
+                _testStartStrategy.CleanupOrphans();
+                _testStartStrategy.ReclaimBeforeSpawn();
+            }
+            else
+            {
+                CleanupOrphans(_exePath, ResolveConfigDir());
+                _ = LogForeignPortHolder();
+                // A child that exited on its own can leave the mutex abandoned too, and no kill path ran for it.
+                SmbusMutexReclaimer.Reclaim("before OpenRGB spawn");
             }
 
-            CleanupProcessLocked();
-            CleanupOrphans();
-
-            // Use a service-owned config directory so we don't collide with any
-            // user-installed OpenRGB. Lives under %ProgramData%\Nexus on Windows.
-            var configDir = ResolveConfigDir();
-            try
-            { Directory.CreateDirectory(configDir); }
-            catch { /* will fail loudly when OpenRGB itself tries */ }
-
-            // Keep OpenRGB from claiming devices nexus-service drives directly
-            // or the user excluded. Re-asserted on every (re)launch so a
-            // supervisor restart can't run an instance that re-grabs them.
-            var native = ResolveNativeDisabledDetectors();
-            EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native);
-            Volatile.Write(ref _appliedNativeSignature, SignatureOf(native));
-
-            // Registrations for hardware no detector can match on its own (QMK
-            // boards, E1.31 devices). Re-asserted per launch for the same
-            // reason as the overrides above.
-            if (_store is not null)
+            lock (_lock)
             {
-                try { OpenRgbManualDeviceConfig.Write(configDir, _store.Load().Devices.OpenRgbManualDevices); }
-                catch (Exception ex) { ServiceLog.Warn($"[openrgb-proc] manual-device write skipped: {ex.GetType().Name}: {ex.Message}"); }
-            }
-
-            // The MSBuild Content copy (and tar/zip round-trips) drop the
-            // executable bit on Linux/macOS - restore it or Process.Start fails
-            // with EACCES and RGB silently never comes up.
-            EnsureExecutable(_exePath);
-            LogDaemonBuildOnce(_exePath);
-
-            var psi = new ProcessStartInfo
-            {
-                FileName = _exePath,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = Path.GetDirectoryName(_exePath)!,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            psi.ArgumentList.Add("--server");
-            psi.ArgumentList.Add("--server-port");
-            psi.ArgumentList.Add(DefaultPort.ToString());
-            psi.ArgumentList.Add("--noautoconnect");
-            psi.ArgumentList.Add("--config");
-            psi.ArgumentList.Add(configDir);
-            psi.ArgumentList.Add("--loglevel");
-            psi.ArgumentList.Add("error");
-
-            var verbosity = ResolveVerbosityFlag(Environment.GetEnvironmentVariable(VerbosityEnvVar));
-            if (verbosity is not null)
-            {
-                ServiceLog.Info($"[openrgb-proc] {VerbosityEnvVar} set: relaying daemon output at '{verbosity}'");
-                psi.ArgumentList.Add(verbosity);
-            }
-
-            try
-            {
-                var proc = Process.Start(psi);
-                if (proc is null)
+                if (_disposed || _shutdownLatched || _stopGeneration != startGen || _proc is { HasExited: false })
                 {
                     return;
                 }
 
-                _proc = proc;
-                _startedUtc = DateTime.UtcNow;
-                Volatile.Write(ref _startedTicks, _startedUtc.Ticks);
-                ServiceLog.Info($"[openrgb-proc] spawned pid={proc.Id}");
+                CleanupProcessLocked();
+
+                if (_testStartStrategy is not null)
+                {
+                    var testProc = _testStartStrategy.Spawn();
+                    if (testProc is not null)
+                    {
+                        _proc = testProc;
+                        _startedUtc = DateTime.UtcNow;
+                        Volatile.Write(ref _startedTicks, _startedUtc.Ticks);
+                    }
+                    return;
+                }
+
+                // Use a service-owned config directory so we don't collide with any
+                // user-installed OpenRGB. Lives under %ProgramData%\Nexus on Windows.
+                var configDir = ResolveConfigDir();
+                try
+                { Directory.CreateDirectory(configDir); }
+                catch { /* will fail loudly when OpenRGB itself tries */ }
+
+                // Keep OpenRGB from claiming devices nexus-service drives directly
+                // or the user excluded. Re-asserted on every (re)launch so a
+                // supervisor restart can't run an instance that re-grabs them.
+                var native = ResolveNativeDisabledDetectors();
+                EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native, releasedDevices: ResolveReleasedDevices());
+                Volatile.Write(ref _appliedNativeSignature, SignatureOf(native));
+
+                // Registrations for hardware no detector can match on its own (QMK
+                // boards, E1.31 devices). Re-asserted per launch for the same
+                // reason as the overrides above.
+                if (_store is not null)
+                {
+                    try { OpenRgbManualDeviceConfig.Write(configDir, _store.Load().Devices.OpenRgbManualDevices); }
+                    catch (Exception ex) { ServiceLog.Warn($"[openrgb-proc] manual-device write skipped: {ex.GetType().Name}: {ex.Message}"); }
+                }
+
+                // The MSBuild Content copy (and tar/zip round-trips) drop the
+                // executable bit on Linux/macOS - restore it or Process.Start fails
+                // with EACCES and RGB silently never comes up.
+                EnsureExecutable(_exePath);
+                LogDaemonBuildOnce(_exePath);
+
+                var authToken = GenerateAuthToken();
+                Volatile.Write(ref _authToken, authToken);
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = _exePath,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WorkingDirectory = Path.GetDirectoryName(_exePath)!,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+                psi.Environment[AuthTokenEnvVar] = authToken;
+                psi.ArgumentList.Add("--server");
+                psi.ArgumentList.Add("--server-host");
+                psi.ArgumentList.Add(DefaultHost);
+                psi.ArgumentList.Add("--server-port");
+                psi.ArgumentList.Add(DefaultPort.ToString());
+                psi.ArgumentList.Add("--noautoconnect");
+                psi.ArgumentList.Add("--config");
+                psi.ArgumentList.Add(configDir);
+                psi.ArgumentList.Add("--loglevel");
+                psi.ArgumentList.Add("warning");
+
+                var verbosity = ResolveVerbosityFlag(Environment.GetEnvironmentVariable(VerbosityEnvVar));
+                if (verbosity is not null)
+                {
+                    ServiceLog.Info($"[openrgb-proc] {VerbosityEnvVar} set: relaying daemon output at '{verbosity}'");
+                    psi.ArgumentList.Add(verbosity);
+                }
+
+                try
+                {
+                    var proc = Process.Start(psi);
+                    if (proc is null)
+                    {
+                        return;
+                    }
+
+                    _proc = proc;
+                    _startedUtc = DateTime.UtcNow;
+                    Volatile.Write(ref _startedTicks, _startedUtc.Ticks);
+                    ServiceLog.Info($"[openrgb-proc] spawned pid={proc.Id}");
 
 #if WINDOWS
-                // Tie the headless server's lifetime to ours: an abrupt Nexus.exe
-                // exit reaps it via the kill-job instead of orphaning it (it would
-                // otherwise keep openrgb\*.dll locked against an OTA file swap).
-                Nexus.Service.Lifecycle.ChildProcessJob.Assign(proc);
+                    // Tie the headless server's lifetime to ours: an abrupt Nexus.exe
+                    // exit reaps it via the kill-job instead of orphaning it (it would
+                    // otherwise keep openrgb\*.dll locked against an OTA file swap).
+                    Nexus.Service.Lifecycle.ChildProcessJob.Assign(proc);
 #endif
 
-                // Drain stdout/stderr so the OS pipe buffers don't fill up
-                _ = Task.Run(() => DrainStreamAsync(proc.StandardOutput, "stdout"));
-                _ = Task.Run(() => DrainStreamAsync(proc.StandardError, "stderr"));
+                    // Drain stdout/stderr so the OS pipe buffers don't fill up. The readers are taken here, under
+                    // the lock: a pool thread that dereferenced them later could find Stop() already disposed the
+                    // Process and fault with nobody awaiting the task.
+                    var stdoutReader = proc.StandardOutput;
+                    var stderrReader = proc.StandardError;
+                    _ = Task.Run(() => DrainStreamAsync(stdoutReader, "stdout"));
+                    _ = Task.Run(() => DrainStreamAsync(stderrReader, "stderr"));
 
-                // Replace the previous CTS so Stop() can cancel only the current
-                // supervisor - and dispose the old one to avoid leaks.
-                var oldCts = _supervisorCts;
-                _supervisorCts = new CancellationTokenSource();
-                try
-                { oldCts?.Dispose(); }
-                catch { }
+                    // Replace the previous CTS so Stop() can cancel only the current
+                    // supervisor - and dispose the old one to avoid leaks.
+                    var oldCts = _supervisorCts;
+                    _supervisorCts = new CancellationTokenSource();
+                    try
+                    { oldCts?.Dispose(); }
+                    catch { }
 
-                var token = _supervisorCts.Token;
-                _ = Task.Run(() => SupervisorAsync(proc, token));
-            }
-            catch (Exception ex)
-            {
-                ServiceLog.Error($"[openrgb-proc] failed to launch {_exePath}: {ex.Message}");
+                    var token = _supervisorCts.Token;
+                    _ = Task.Run(() => SupervisorAsync(proc, token));
+                }
+                catch (Exception ex)
+                {
+                    ServiceLog.Error($"[openrgb-proc] failed to launch {_exePath}: {ex.Message}");
+                }
             }
         }
     }
 
+    /// <summary>How <see cref="StopGracefulAsync"/> ended the subprocess.</summary>
+    public enum GracefulStopOutcome
+    {
+        /// <summary>No subprocess was running.</summary>
+        NotRunning,
+
+        /// <summary>The daemon exited by itself inside the deadline.</summary>
+        Exited,
+
+        /// <summary>No request was made (the caller asked for a plain stop); it was killed at once.</summary>
+        KilledWithoutRequest,
+
+        /// <summary>The daemon answered that it has no such request (an older build); it was killed at once.</summary>
+        KilledUnsupported,
+
+        /// <summary>The request never reached the daemon (no connection, a failure, or the deadline first); it was killed.</summary>
+        KilledNotSent,
+
+        /// <summary>The request was accepted but the daemon did not exit inside the deadline; it was killed.</summary>
+        KilledAtDeadline,
+
+        /// <summary>The daemon exited by itself but reported a controller left unreleased (exit code 4 cut, 5 skipped), either on a full release or a drain-exit hand-back.</summary>
+        ExitedReleaseIncomplete,
+    }
+
+    /// <summary>Daemon exit codes of a release that did not hand every device back: 4 cut mid-call, 5 left without cutting a call.</summary>
+    internal static bool IsReleaseIncompleteExitCode(int exitCode) => exitCode is 4 or 5;
+
+    /// <summary>Refuses every later Start: the shutdown SPD page reset relies on no daemon touching the SMBus after the shutdown stop.</summary>
+    public void LatchShutdown()
+    {
+        lock (_lock)
+        {
+            _shutdownLatched = true;
+        }
+    }
+
     /// <summary>
-    /// Stop the subprocess. Idempotent. Sends a kill (no graceful shutdown signal;
-    /// the headless server holds no on-disk state, so kill is safe).
+    /// Stops the subprocess after giving it <paramref name="deadline"/> to finish its pending device writes.
+    /// <paramref name="requestExit"/> asks the daemon to do that and returns whether its exit is coming
+    /// (<see cref="GracefulExitRequest.Drained"/> or <see cref="GracefulExitRequest.Exiting"/>); it runs
+    /// under the deadline token; <paramref name="release"/> only labels the log, the request itself carries it. Respawning is latched off first, so the exit is not mistaken for a crash.
+    /// The kill of <see cref="Stop"/> always runs afterwards: whatever the daemon did, the process is
+    /// gone and its files are free when this returns. Never throws.
+    /// </summary>
+    public async Task<GracefulStopOutcome> StopGracefulAsync(Func<CancellationToken, Task<GracefulExitRequest>>? requestExit, TimeSpan deadline, bool release = false)
+    {
+        Process? proc;
+        CancellationTokenSource? cts;
+        lock (_lock)
+        {
+            _stopGeneration++;
+            proc = _proc;
+            cts = _supervisorCts;
+            _supervisorCts = null;
+        }
+        try
+        { cts?.Cancel(); }
+        catch { }
+        try
+        { cts?.Dispose(); }
+        catch { }
+
+        var outcome = GracefulStopOutcome.NotRunning;
+        var exitCode = 0;
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            if (proc is not null && !HasExited(proc))
+            {
+                outcome = GracefulStopOutcome.KilledWithoutRequest;
+                if (requestExit is not null)
+                {
+                    using var deadlineCts = new CancellationTokenSource(deadline);
+                    var request = GracefulExitRequest.NotSent;
+                    try
+                    { request = await requestExit(deadlineCts.Token).ConfigureAwait(false); }
+                    catch { }
+                    outcome = request switch
+                    {
+                        GracefulExitRequest.Unsupported => GracefulStopOutcome.KilledUnsupported,
+                        GracefulExitRequest.NotSent => GracefulStopOutcome.KilledNotSent,
+                        _ => GracefulStopOutcome.KilledAtDeadline,
+                    };
+                    if (outcome == GracefulStopOutcome.KilledAtDeadline)
+                    {
+                        try
+                        {
+                            await proc.WaitForExitAsync(deadlineCts.Token).ConfigureAwait(false);
+                            exitCode = proc.ExitCode;
+                            outcome = IsReleaseIncompleteExitCode(exitCode)
+                                ? GracefulStopOutcome.ExitedReleaseIncomplete
+                                : GracefulStopOutcome.Exited;
+                        }
+                        catch { /* deadline hit, or the process object was disposed under us */ }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        if (outcome != GracefulStopOutcome.NotRunning)
+        {
+            ServiceLog.Info($"[openrgb-proc] graceful stop{(release ? " (release)" : "")} {outcome}{(outcome is GracefulStopOutcome.Exited or GracefulStopOutcome.ExitedReleaseIncomplete ? $" code={exitCode}" : "")} after {sw.ElapsedMilliseconds}ms");
+        }
+        StopCaptured(proc);
+        // A daemon that gave up its drain exits mid-transaction and can leave the SMBus mutex abandoned; the kill
+        // path reclaims it, a graceful exit with a non-zero code has to as well.
+        if (outcome is GracefulStopOutcome.Exited or GracefulStopOutcome.ExitedReleaseIncomplete && exitCode != 0)
+        {
+            SmbusMutexReclaimer.Reclaim($"after OpenRGB exit code {exitCode}");
+        }
+        return outcome;
+    }
+
+    /// <summary>Test seam: manage an already-running process without the launch path, which sweeps every OpenRGB daemon on the machine.</summary>
+    internal void AdoptForTest(Process proc)
+    {
+        lock (_lock)
+        {
+            _proc = proc;
+            _supervisorCts = new CancellationTokenSource();
+        }
+    }
+
+    /// <summary>Test seam: whether a crash of the child would still respawn it.</summary>
+    internal bool RespawnArmed
+    {
+        get { lock (_lock) { return _supervisorCts is not null; } }
+    }
+
+    /// <summary>Stops the process this stop began with: a daemon started since is not ours to kill, and keeps its supervisor.</summary>
+    private void StopCaptured(Process? proc)
+    {
+        bool current;
+        lock (_lock)
+        {
+            current = ReferenceEquals(_proc, proc);
+        }
+        if (current || proc is null)
+        {
+            Stop();
+            return;
+        }
+        try
+        { if (!proc.HasExited) { proc.Kill(entireProcessTree: true); proc.WaitForExit((int)PostKillWait.TotalMilliseconds); } }
+        catch { }
+        try
+        { proc.Dispose(); }
+        catch { }
+    }
+
+    private static bool HasExited(Process proc)
+    {
+        try
+        { return proc.HasExited; }
+        catch { return true; }
+    }
+
+    /// <summary>
+    /// Stop the subprocess. Idempotent. Sends a kill; use <see cref="StopGracefulAsync"/> where the
+    /// daemon's last device writes matter.
     /// </summary>
     public void Stop()
     {
         CancellationTokenSource? cts;
         lock (_lock)
         {
+            _stopGeneration++;
             cts = _supervisorCts;
             _supervisorCts = null;
             CleanupProcessLocked();
@@ -719,6 +1031,15 @@ public sealed class OpenRgbProcessManager : IDisposable
         catch { }
     }
 
+    /// <summary>Re-arms respawning after a loader-failure give-up; called when lighting is re-activated.</summary>
+    public void ResetLoaderFailures()
+    {
+        _loaderFailures.Reset();
+        Volatile.Write(ref _refusalLogged, 0);
+    }
+
+    internal bool LoaderGaveUp => _loaderFailures.GivenUp;
+
     private void CleanupProcessLocked()
     {
         try
@@ -727,14 +1048,15 @@ public sealed class OpenRgbProcessManager : IDisposable
             {
                 var pid = _proc.Id;
                 _proc.Kill(entireProcessTree: true);
-                if (_proc.WaitForExit(500))
+                if (_proc.WaitForExit((int)PostKillWait.TotalMilliseconds))
                 {
                     ServiceLog.Info($"[openrgb-proc] killed pid={pid}");
+                    SmbusMutexReclaimer.Reclaim("after OpenRGB kill");
                 }
                 else
                 {
                     // Start() sweeps it again via CleanupOrphans.
-                    ServiceLog.Warn($"[openrgb-proc] pid={pid} still alive 500ms after kill");
+                    ServiceLog.Warn($"[openrgb-proc] pid={pid} still alive {PostKillWait.TotalMilliseconds:F0}ms after kill");
                 }
             }
         }
@@ -746,6 +1068,27 @@ public sealed class OpenRgbProcessManager : IDisposable
         { _proc?.Dispose(); }
         catch { }
         _proc = null;
+    }
+
+    /// <summary>Feeds one exit to the loader-failure tracker; true when respawning must stop.</summary>
+    internal bool ShouldStopRespawning(int exitCode, TimeSpan uptime)
+    {
+        if (uptime > StableUptime)
+        {
+            _loaderFailures.Reset();
+            return false;
+        }
+
+        var giveUp = _loaderFailures.RecordExit(exitCode);
+        if (OpenRgbLoaderFailureTracker.IsLoaderFailure(exitCode, out var statusName) && _loaderFailures.IsFirstInRun)
+        {
+            ServiceLog.Error($"[openrgb-proc] OpenRGB cannot load (exit 0x{unchecked((uint)exitCode):X8} {statusName}); a missing or wrong-architecture DLL makes every launch fail the same way");
+        }
+        if (giveUp)
+        {
+            ServiceLog.Error("[openrgb-proc] giving up on OpenRGB respawns until lighting is re-activated or the service restarts");
+        }
+        return giveUp;
     }
 
     private async Task SupervisorAsync(Process proc, CancellationToken ct)
@@ -775,6 +1118,11 @@ public sealed class OpenRgbProcessManager : IDisposable
 
         var uptime = DateTime.UtcNow - _startedUtc;
         ServiceLog.Warn($"[openrgb-proc] subprocess exited code={exitCode} after {uptime.TotalSeconds:F0}s");
+
+        if (ShouldStopRespawning(exitCode, uptime))
+        {
+            return;
+        }
 
         // Reset backoff if it lived long enough to be considered "stable"
         TimeSpan backoff;

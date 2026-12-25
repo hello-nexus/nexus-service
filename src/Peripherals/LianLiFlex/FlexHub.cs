@@ -20,7 +20,7 @@ public sealed class FlexUnit
     /// <summary>Wired control applies only while the receiver is not bound to an RF master.</summary>
     public bool Controllable => !Info.RfBound;
 
-    public int Fans => Math.Max(1, Info.Fans);
+    public int Fans => Family == FlexFamily.P28V2 ? Math.Clamp(Info.Fans, 1, FlexProtocol.P28MaxFans) : Math.Max(1, Info.Fans);
 
     public int LedCount => Fans * FlexProtocol.LedsPerFan(Family);
 }
@@ -63,6 +63,9 @@ internal sealed class FlexUnitLink : IDisposable
 /// </summary>
 public sealed class FlexHub : IDisposable
 {
+    // Receivers already reported as silent, so a persistent one logs once until it answers.
+    private readonly HashSet<string> _silentReceivers = new(StringComparer.OrdinalIgnoreCase);
+
     public const int PollPeriodMs = 750;
     public const int ClockPeriodMs = 3000;
     public const int SaveSettleMs = 10_000;
@@ -208,9 +211,14 @@ public sealed class FlexHub : IDisposable
         PollLocked(link);
         if (link.Info is null)
         {
+            if (_silentReceivers.Add(port.ReceiverPath))
+            {
+                ServiceLog.Warn($"[lianli-flex] receiver {port.ReceiverPath} opened but did not answer GetInfo");
+            }
             link.Dispose();
             return null;
         }
+        _silentReceivers.Remove(port.ReceiverPath);
         link.FirmwareVersion = ReadVersion(link);
         return link;
     }
@@ -291,7 +299,7 @@ public sealed class FlexHub : IDisposable
     private void PollOnce(FlexUnitLink link)
     {
         var reply = Exchange(link, FlexProtocol.BuildGetInfo(), FlexProtocol.CmdGetInfo);
-        var info = reply is null ? null : FlexProtocol.ParseInfo(reply);
+        var info = reply is null ? null : FlexProtocol.ParseInfo(reply, link.Port.Family);
         link.LastPollMs = _nowMs();
         if (info is null)
         {
@@ -353,24 +361,29 @@ public sealed class FlexHub : IDisposable
         }
     }
 
-    private void ApplyDuty(FlexUnitLink link)
+    private void ApplyDuty(FlexUnitLink link, TimeSpan wait = default)
     {
-        var want = link.DesiredDuty;
-        if (want == -2 || want == link.AppliedDuty || link.Info is not { RfBound: false } info)
+        if (link.DesiredDuty == -2 || link.Info is not { RfBound: false })
         {
             return;
         }
-        var family = link.Port.Family;
-        var frame = want == -1
-            ? FlexProtocol.BuildFollowMotherboard()
-            : FlexProtocol.BuildSetPwm(FlexProtocol.EncodeDuty(family, want));
         // An upload holds the receiver; the wanted duty stays set and goes out on the next pass.
-        if (!Monitor.TryEnter(link.Io))
+        if (!Monitor.TryEnter(link.Io, wait))
         {
             return;
         }
         try
         {
+            // Read under the lock: a duty changed while this pass waited for it (the stop hand-back) must not be overwritten by the one read before.
+            var want = link.DesiredDuty;
+            if (want == -2 || want == link.AppliedDuty || link.Info is not { RfBound: false } info)
+            {
+                return;
+            }
+            var family = link.Port.Family;
+            var frame = want == -1
+                ? FlexProtocol.BuildFollowMotherboard()
+                : FlexProtocol.BuildSetPwm(FlexProtocol.EncodeDuty(family, want), family == FlexFamily.P28V2 ? info.Fans : 4);
             if (Send(link, frame))
             {
                 link.AppliedDuty = want;
@@ -478,6 +491,39 @@ public sealed class FlexHub : IDisposable
         }
     }
 
+    /// <summary>
+    /// Service stop, for receivers Nexus actually wrote a duty to (never one it left on its own): a receiver whose
+    /// PWM line from a motherboard header is present goes back to following it, any other gets
+    /// <paramref name="safePercent"/> (a receiver with no header signal stops on the follow byte). Sent now, with the
+    /// wait for an upload to let go taken from one shared <paramref name="budget"/>, not one per receiver. A receiver
+    /// bound over RF is left to its own link.
+    /// </summary>
+    public void HandBackForShutdown(int safePercent, TimeSpan budget)
+    {
+        FlexUnitLink[] links;
+        lock (_linksLock)
+        {
+            links = _links.Values.ToArray();
+        }
+        var started = Environment.TickCount64;
+        foreach (var link in links)
+        {
+            // Driven: a duty went out, or one is wanted that has not (a reopened link, a receiver that rebooted its screen and forgot what was applied).
+            var mac = link.Info?.Mac.ToUpperInvariant();
+            var driven = link.AppliedDuty >= 0 || link.DesiredDuty >= 0
+                || (mac is not null && _wantedDuty.TryGetValue(mac, out var remembered) && remembered >= 0);
+            if (!driven || link.Info is not { RfBound: false } info)
+            {
+                continue;
+            }
+            var wanted = info.PwmLinePresent ? -1 : Math.Clamp(safePercent, 0, 100);
+            _wantedDuty[info.Mac.ToUpperInvariant()] = wanted;
+            link.DesiredDuty = wanted;
+            var left = budget - TimeSpan.FromMilliseconds(Environment.TickCount64 - started);
+            ApplyDuty(link, left > TimeSpan.Zero ? left : TimeSpan.Zero);
+        }
+    }
+
     /// <summary>How long a requested duty is reported before the receiver's own echo is trusted again.</summary>
     public const int PendingDutyMs = 3000;
 
@@ -505,7 +551,7 @@ public sealed class FlexHub : IDisposable
     /// <summary>Hands the receiver's lighting to the motherboard ARGB input (true) or back to USB. Never sent to an RF-bound receiver.</summary>
     public bool SetMotherboardArgb(string mac, bool on)
     {
-        if (LinkOf(mac) is not { } link || link.Info is not { RfBound: false })
+        if (LinkOf(mac) is not { } link || link.Info is not { RfBound: false } || link.Port.Family == FlexFamily.P28V2)
         {
             return false;
         }

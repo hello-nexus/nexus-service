@@ -1,12 +1,13 @@
-#if WINDOWS
 using System;
 using System.Collections.Generic;
+using Nexus.Service.Models.Activity;
+#if WINDOWS
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Nexus.Service.Models.Activity;
 using Nexus.Service.Serialization;
+#endif
 
 namespace Nexus.Service.Helper.Domains;
 
@@ -16,9 +17,19 @@ namespace Nexus.Service.Helper.Domains;
 /// </summary>
 public sealed class AudioMixerSnapshotPayload
 {
+    private string _defaultEndpointId = "";
+
     public List<AudioSessionDto> Sessions { get; set; } = new();
+    /// <summary>Default eConsole render endpoint id at snapshot time. Empty
+    /// when no default endpoint exists or when sent by an older helper build.</summary>
+    public string DefaultEndpointId
+    {
+        get => _defaultEndpointId;
+        set => _defaultEndpointId = value ?? "";
+    }
 }
 
+#if WINDOWS
 /// <summary>
 /// Payload for <c>audioMixer.stream</c>. Service-to-helper. Enabled raises the
 /// helper's sampling rate to something a level meter can animate; disabled
@@ -52,6 +63,9 @@ public sealed class AudioMixerSetPayload
     public double Volume { get; set; }
     public bool HasMuted { get; set; }
     public bool Muted { get; set; }
+    /// <summary>Touch only sessions on the default output endpoint. Absent from an
+    /// older service, which means every endpoint, as before.</summary>
+    public bool DefaultOnly { get; set; }
 }
 
 // JSON source-gen registration lives in src/Serialization/AppJsonContext.cs.
@@ -64,7 +78,11 @@ public static class AudioMixerCommands
     public static Task StreamAsync(HelperRegistry registry, bool enabled, CancellationToken ct = default)
     {
         var conn = registry.GetAny();
-        if (conn is null) return Task.CompletedTask;
+        return conn is null ? Task.CompletedTask : StreamAsync(conn, enabled, ct);
+    }
+
+    public static Task StreamAsync(HelperConnection conn, bool enabled, CancellationToken ct = default)
+    {
         return conn.SendAsync(
             type: "audioMixer.stream",
             payload: new AudioMixerStreamPayload { Enabled = enabled },
@@ -91,7 +109,7 @@ public static class AudioMixerCommands
         catch { return false; }
     }
 
-    public static Task SetAsync(HelperRegistry registry, string id, double? volume, bool? muted, CancellationToken ct = default)
+    public static Task SetAsync(HelperRegistry registry, string id, double? volume, bool? muted, bool defaultOnly = false, CancellationToken ct = default)
     {
         var conn = registry.GetAny();
         if (conn is null) return Task.CompletedTask;
@@ -104,6 +122,7 @@ public static class AudioMixerCommands
                 Volume = volume ?? 0,
                 HasMuted = muted.HasValue,
                 Muted = muted ?? false,
+                DefaultOnly = defaultOnly,
             },
             payloadType: AppJsonContext.Default.AudioMixerSetPayload,
             ct: ct);
@@ -114,12 +133,12 @@ public static class AudioMixerCommands
 public sealed class AudioMixerHandler
 {
     private readonly Action<bool> _setStreaming;
-    private readonly Action<string, double?, bool?> _apply;
+    private readonly Action<string, double?, bool?, bool> _apply;
     private readonly Func<string, bool> _setDefaultDevice;
 
     public AudioMixerHandler(
         Action<bool> setStreaming,
-        Action<string, double?, bool?> apply,
+        Action<string, double?, bool?, bool> apply,
         Func<string, bool> setDefaultDevice)
     {
         _setStreaming = setStreaming;
@@ -146,7 +165,7 @@ public sealed class AudioMixerHandler
             var p = JsonSerializer.Deserialize(env.Payload.Value, AppJsonContext.Default.AudioMixerSetPayload);
             if (p is not null && p.Id.Length > 0)
             {
-                try { _apply(p.Id, p.HasVolume ? p.Volume : null, p.HasMuted ? p.Muted : null); } catch { }
+                try { _apply(p.Id, p.HasVolume ? p.Volume : null, p.HasMuted ? p.Muted : null, p.DefaultOnly); } catch { }
             }
             return Task.FromResult(env.Ok());
         });

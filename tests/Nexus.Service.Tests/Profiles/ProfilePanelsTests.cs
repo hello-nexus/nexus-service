@@ -37,7 +37,7 @@ public class ProfilePanelsTests : IDisposable
         DisplayName = "Y70",
         Capabilities = new PanelDeviceCapabilities { Surface = PanelSurfaces.Y70, Orientation = "landscape" },
         FirstSeenAt = 5,
-        Flip180 = true,
+        Rotation = 180,
         LcdBrightness = 40,
     };
 
@@ -56,6 +56,12 @@ public class ProfilePanelsTests : IDisposable
         _pm.SetCategoryShared(ProfileSharing.Panels, false);
     }
 
+    private void InitializeShared()
+    {
+        _pm.Initialize();
+        _pm.SetCategoryShared(ProfileSharing.Panels, true);
+    }
+
     private PanelDeviceRecord Live(string id) => _store.Load().PanelDevices[id];
 
     [Fact]
@@ -72,7 +78,7 @@ public class ProfilePanelsTests : IDisposable
             r.AccentColor = "#222222";
             r.Presets = new() { new PanelPreset { Id = "p1", Name = "One", ThemeMode = "dark" } };
             r.ActivePresetId = "p1";
-            r.Flip180 = false;
+            r.Rotation = null;
             r.DisplayName = "Renamed";
         });
 
@@ -82,7 +88,7 @@ public class ProfilePanelsTests : IDisposable
         Assert.Equal("#111111", back.AccentColor);
         Assert.Null(back.Presets);
         Assert.Null(back.ActivePresetId);
-        Assert.False(back.Flip180);
+        Assert.Null(back.Rotation);
         Assert.Equal("Renamed", back.DisplayName);
         Assert.Equal(40, back.LcdBrightness);
         Assert.Equal(5, back.FirstSeenAt);
@@ -123,7 +129,7 @@ public class ProfilePanelsTests : IDisposable
     public void Import_with_panels_shared_adds_the_imported_look_and_presets_without_touching_the_live_look()
     {
         _store.Update(s => s.PanelDevices["y70-a"] = Y70());
-        _pm.Initialize();
+        InitializeShared();
         _store.Update(s => s.PanelDevices["y70-a"].AccentColor = "#111111");
         var changed = 0;
         _pm.PanelsChanged += () => changed++;
@@ -197,7 +203,7 @@ public class ProfilePanelsTests : IDisposable
     public void Replacing_the_active_profile_by_import_flushes_the_new_presets_to_the_other_files_and_redraws_once()
     {
         _store.Update(s => s.PanelDevices["y70-a"] = Y70());
-        _pm.Initialize();
+        InitializeShared();
         var first = _pm.GetActiveEntry()!;
         var other = _pm.CreateProfile("Other").Id;
         _pm.SwitchProfile(first.Id);
@@ -241,7 +247,7 @@ public class ProfilePanelsTests : IDisposable
     public void ImportProfileWithId_replacing_the_active_profile_merges_flushes_and_redraws_once()
     {
         _store.Update(s => s.PanelDevices["y70-a"] = Y70());
-        _pm.Initialize();
+        InitializeShared();
         var first = _pm.GetActiveEntry()!;
         var other = _pm.CreateProfile("Other").Id;
         _pm.SwitchProfile(first.Id);
@@ -281,7 +287,7 @@ public class ProfilePanelsTests : IDisposable
     public void An_imported_loaded_preset_is_named_after_itself_and_its_stale_copy_is_skipped()
     {
         _store.Update(s => s.PanelDevices["y70-a"] = Y70());
-        _pm.Initialize();
+        InitializeShared();
         var src = Y70("y70-x");
         src.AccentColor = "#aaaaaa";
         src.Presets = new() { new PanelPreset { Id = "t", Name = "Theirs", AccentColor = "#stale1" } };
@@ -522,7 +528,7 @@ public class ProfilePanelsTests : IDisposable
         Assert.Null(r.AccentColor);
         Assert.Null(r.Presets);
         Assert.Equal("Y70", r.DisplayName);
-        Assert.True(r.Flip180);
+        Assert.Equal(180, r.Rotation);
         Assert.Equal(new TryxSettings().OverlayColor, s.Tryx.OverlayColor);
     }
 
@@ -575,6 +581,73 @@ public class ProfilePanelsTests : IDisposable
         saved.AccentColor = "#abc";
         ProfileSharing.ApplyCategory(y, FileWith(saved), ProfileSharing.Panels);
         Assert.Equal("#abc", y.PanelDevices["y-new"].AccentColor);
+    }
+
+    private static PanelDeviceRecord Kraken(string id, string surface, string? accent = null) => new()
+    {
+        Id = id,
+        Capabilities = new PanelDeviceCapabilities { Surface = surface, Family = "nzxt-kraken" },
+        AccentColor = accent,
+    };
+
+    [Fact]
+    public void A_look_saved_under_the_legacy_kraken_surface_reaches_the_folded_live_kraken()
+    {
+        var saved = new PanelDeviceRecord
+        {
+            Id = "old",
+            Capabilities = new PanelDeviceCapabilities { Surface = PanelSurfaces.LegacyKraken },
+            AccentColor = "#abc",
+        };
+        var live = new NexusSettings();
+        live.PanelDevices["k"] = Kraken("k", PanelSurfaces.LcdRound);
+
+        ProfileSharing.ApplyCategory(live, FileWith(saved), ProfileSharing.Panels);
+
+        Assert.Equal("#abc", live.PanelDevices["k"].AccentColor);
+    }
+
+    [Fact]
+    public void A_kraken_look_never_pairs_with_another_round_cooler()
+    {
+        var saved = new PanelDeviceRecord
+        {
+            Id = "old",
+            Capabilities = new PanelDeviceCapabilities { Surface = PanelSurfaces.LegacyKraken },
+            AccentColor = "#abc",
+        };
+        var live = new NexusSettings();
+        live.PanelDevices["other"] = Lcd("other", "#keep");
+
+        ProfileSharing.ApplyCategory(live, FileWith(saved), ProfileSharing.Panels);
+
+        Assert.Equal("#keep", live.PanelDevices["other"].AccentColor);
+    }
+
+    [Fact]
+    public void A_live_kraken_is_written_under_the_legacy_surface_so_older_builds_still_match_it()
+    {
+        var source = new NexusSettings();
+        source.PanelDevices["k"] = Kraken("k", PanelSurfaces.LcdRound, "#abc");
+        var file = new NexusSettings();
+
+        ProfileSharing.WriteCategory(file, source, ProfileSharing.Panels);
+
+        Assert.Equal(PanelSurfaces.LegacyKraken, file.PanelDevices["k"].Capabilities!.Surface);
+        Assert.Equal("#abc", file.PanelDevices["k"].AccentColor);
+    }
+
+    [Fact]
+    public void An_unattached_legacy_kraken_record_still_matches_its_saved_look()
+    {
+        var live = new NexusSettings();
+        live.PanelDevices["k"] = Kraken("k", PanelSurfaces.LegacyKraken);
+        var saved = Kraken("old", PanelSurfaces.LcdRound, "#abc");
+        saved.Capabilities = new PanelDeviceCapabilities { Surface = PanelSurfaces.LegacyKraken };
+
+        ProfileSharing.ApplyCategory(live, FileWith(saved), ProfileSharing.Panels);
+
+        Assert.Equal("#abc", live.PanelDevices["k"].AccentColor);
     }
 
     [Fact]

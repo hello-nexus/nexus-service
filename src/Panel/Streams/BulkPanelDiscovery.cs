@@ -28,7 +28,9 @@ public sealed class BulkPanelDiscovery : IStreamedPanelDiscovery
 
     public bool ListedWhileWithheld { get; }
 
-    public string? WithheldSerial => _hub.IsConnected && Withheld ? _hub.Serial ?? _hub.Driver.HandlerId : null;
+    public string? WithheldSerial => _hub.IsConnected && Withheld ? StreamSerial : null;
+
+    private string StreamSerial => _hub.StreamSerial;
 
     public string HandlerId => _hub.Driver.HandlerId;
 
@@ -45,7 +47,8 @@ public sealed class BulkPanelDiscovery : IStreamedPanelDiscovery
         {
             new StreamedPanelDeviceInfo
             {
-                Serial = _hub.Serial ?? driver.HandlerId,
+                Serial = StreamSerial,
+                AdoptsFamilyRecords = driver.SingleUnitPerPc,
                 Profile = new StreamedPanelProfile
                 {
                     Kind = driver.HandlerId,
@@ -59,7 +62,10 @@ public sealed class BulkPanelDiscovery : IStreamedPanelDiscovery
                     SupportsBrightness = driver.SupportsBrightness,
                     SupportsSecondaryMonitor = driver.SupportsSecondaryMonitor && _monitors is { IsAvailable: true },
                     SupportsPortrait = driver.SupportsPortrait,
+                    SupportsRenderTurn = !driver.SupportsPortrait,
+                    SupportsTouch = driver.HasTouch,
                     Dpi = driver.Dpi,
+                    MultiInstance = driver.MultiInstance,
                     // The driver owns compression - JPEG for most, raw pixels for the
                     // Ryujin - so the overlay hands back whole frames either way.
                     Codec = StreamCodec.RawBgra,
@@ -69,5 +75,5 @@ public sealed class BulkPanelDiscovery : IStreamedPanelDiscovery
     }
 
     public IStreamedPanelTransport CreateTransport(StreamedPanelDeviceInfo info) =>
-        new BulkPanelStreamTransport(_hub, info.Serial, _monitors);
+        new BulkPanelStreamTransport(_hub, info.Serial, _monitors, info.Profile.RenderTurned);
 }

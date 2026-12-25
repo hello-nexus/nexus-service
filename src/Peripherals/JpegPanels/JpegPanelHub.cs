@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Platform;
@@ -221,22 +222,28 @@ public sealed class JpegPanelHub : IDisposable
             }
             int offset = 0;
             int chunkIndex = 0;
+            int frameStamp = DateTime.UtcNow.Second;
             while (offset < jpeg.Length)
             {
                 int written = JpegPanelProtocol.FillChunk(
-                    _report, _model.HeaderStyle, _model.Selector, jpeg, offset, chunkIndex);
+                    _report, _model.HeaderStyle, _model.Selector, jpeg, offset, chunkIndex, frameStamp);
                 if (written <= 0)
                 {
+                    NoteFailureLocked($"frame of {jpeg.Length} bytes does not fit the panel's chunk counter");
                     return false;
                 }
+                long writeStart = Stopwatch.GetTimestamp();
                 if (!_device.Write(_report))
                 {
-                    NoteFailureLocked($"report write rejected at chunk {chunkIndex} ({offset} of {jpeg.Length} bytes sent)");
+                    long writeMs = (long)Stopwatch.GetElapsedTime(writeStart).TotalMilliseconds;
+                    NoteFailureLocked(JpegPanelDiagnostics.FormatWriteFailure(
+                        chunkIndex, written, offset, jpeg.Length, writeMs, _device.LastWriteError));
                     return false;
                 }
                 offset += written;
                 chunkIndex++;
             }
+            (_model.Handshake as IJpegPanelFrameObserver)?.OnFrameSent(jpeg.Length, chunkIndex);
             return true;
         }
     }

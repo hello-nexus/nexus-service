@@ -40,6 +40,8 @@ public sealed class CompositeLightingDeviceProvider : ILightingDeviceProvider
     private readonly Galahad2LcdLightingProvider _galahad2Lcd;
     private readonly HydroShiftLcdLightingProvider _hydroShiftLcd;
     private readonly AsiahorseUmbraLightingDeviceProvider _umbra;
+    private readonly GalleonSdLightingDeviceProvider _galleon;
+    private readonly Y70GtLightingDeviceProvider _y70Gt;
     private readonly Peripherals.LianLiTl.TlFanHub _tl;
     private readonly Nexus.Service.Lighting.Smart.SmartLightProvider _smart;
     private readonly IConfigStore _store;
@@ -67,6 +69,8 @@ public sealed class CompositeLightingDeviceProvider : ILightingDeviceProvider
         Galahad2LcdLightingProvider galahad2Lcd,
         HydroShiftLcdLightingProvider hydroShiftLcd,
         AsiahorseUmbraLightingDeviceProvider umbra,
+        GalleonSdLightingDeviceProvider galleon,
+        Y70GtLightingDeviceProvider y70Gt,
         Peripherals.LianLiTl.TlFanHub tl,
         Nexus.Service.Lighting.Smart.SmartLightProvider smart,
         IConfigStore store,
@@ -94,6 +98,8 @@ public sealed class CompositeLightingDeviceProvider : ILightingDeviceProvider
         _galahad2Lcd = galahad2Lcd;
         _hydroShiftLcd = hydroShiftLcd;
         _umbra    = umbra;
+        _galleon  = galleon;
+        _y70Gt    = y70Gt;
         _tl       = tl;
         _smart    = smart;
         _store    = store;
@@ -155,7 +161,7 @@ public sealed class CompositeLightingDeviceProvider : ILightingDeviceProvider
         };
     }
 
-    public bool IsConnected => _openRgb.IsConnected || _np50.IsConnected || _miniHub.IsConnected || _smartHub.IsConnected || _cnvs.IsConnected || _qseries.IsConnected || _keeb.IsConnected || _ibp.IsConnected || _lianLi.IsConnected || _lianLiWireless.IsConnected || _flex.IsConnected || _corsair.IsConnected || _strimer.IsConnected || _galahad2.IsConnected || _nollie.IsConnected || _kraken.IsConnected || _hydroShift2.IsConnected || _hydroShift2Curve.IsConnected || _galahad2Lcd.IsConnected || _hydroShiftLcd.IsConnected || _umbra.IsConnected || _smart.IsConnected;
+    public bool IsConnected => _openRgb.IsConnected || _np50.IsConnected || _miniHub.IsConnected || _smartHub.IsConnected || _cnvs.IsConnected || _qseries.IsConnected || _keeb.IsConnected || _ibp.IsConnected || _lianLi.IsConnected || _lianLiWireless.IsConnected || _flex.IsConnected || _corsair.IsConnected || _strimer.IsConnected || _galahad2.IsConnected || _nollie.IsConnected || _kraken.IsConnected || _hydroShift2.IsConnected || _hydroShift2Curve.IsConnected || _galahad2Lcd.IsConnected || _hydroShiftLcd.IsConnected || _umbra.IsConnected || _galleon.IsConnected || _y70Gt.IsConnected || _smart.IsConnected;
 
     public GetLightingDevicesResponse GetAll() => Listing(mirrorIntoEngine: true);
 
@@ -341,6 +347,18 @@ public sealed class CompositeLightingDeviceProvider : ILightingDeviceProvider
             TagControlHandler(umbra.Devices, AsiahorseUmbraLightingDeviceProvider.DeviceId);
             rgb.Devices.AddRange(umbra.Devices);
         }
+        var galleon = _galleon.GetAll();
+        if (galleon.Devices.Count > 0)
+        {
+            rgb.IsInit = rgb.IsInit || galleon.IsInit;
+            rgb.Devices.AddRange(galleon.Devices);
+        }
+        var y70Gt = _y70Gt.GetAll();
+        if (y70Gt.Devices.Count > 0)
+        {
+            rgb.IsInit = rgb.IsInit || y70Gt.IsInit;
+            rgb.Devices.AddRange(y70Gt.Devices);
+        }
         if (BuildTlCard(_tl.IsConnected, _tl.Snapshot, _store.Load()) is { } tlCard)
         {
             rgb.Devices.Add(tlCard);
@@ -375,6 +393,8 @@ public sealed class CompositeLightingDeviceProvider : ILightingDeviceProvider
         // Must run AFTER the CNVS / NP50 / MiniHub merges so newly-added hub devices also pick up a default slot.
         ApplyDefaultLayouts(rgb.Devices, settings);
 
+        ApplyAreaSampling(_engine, rgb.Devices, settings);
+
         // Mirror into engine frames so running effects sample from the same rectangles. Without this, RgbBridge's
         // existing-frame-wins rule would pin pre-grid coordinates in memory. O(N²), trivial for typical N (<30).
         if (mirrorIntoEngine)
@@ -391,6 +411,36 @@ public sealed class CompositeLightingDeviceProvider : ILightingDeviceProvider
             }
         }
         return rgb;
+    }
+
+    /// <summary>Stamps each card with its sampling mode and, for a cell mode, the nearest-LED cells of the engine frame it is sampled from. Read only: the engine follows the same settings dictionary through its mode source.</summary>
+    internal static void ApplyAreaSampling(LightingEngine engine, List<LightingDevice> devices, NexusSettings settings)
+    {
+        var modes = settings.Devices.SamplingModes;
+        var colorModes = settings.Devices.ColorSamplingModes;
+        var frames = engine.Devices;
+        foreach (var dev in devices)
+        {
+            dev.ColorSampling = ColorSamplings.Name(ColorSamplings.Of(colorModes, dev.Id));
+            var mode = SamplingModes.Of(modes, dev.Id);
+            dev.Sampling = SamplingModes.Name(mode);
+            if (mode == SamplingMode.Led)
+            {
+                continue;
+            }
+            DeviceFrame? frame = null;
+            foreach (var f in frames)
+            {
+                if (f.Id == dev.Id)
+                {
+                    frame = f;
+                    break;
+                }
+            }
+            // Exactly what the engine samples for this card id (frames are created under their card's id). A card with no
+            // frame is never sampled, so its cells are all empty; the list always has LedCount entries.
+            dev.AreaCells = engine.AreaCellsForCard(frame, dev.LedCount, mode);
+        }
     }
 
     /// <summary>
@@ -485,6 +535,8 @@ public sealed class CompositeLightingDeviceProvider : ILightingDeviceProvider
         var galahad2LcdIds = new List<string>(ids.Count);
         var hydroShiftLcdIds = new List<string>(ids.Count);
         var umbraIds      = new List<string>(ids.Count);
+        var galleonIds    = new List<string>(ids.Count);
+        var y70GtIds      = new List<string>(ids.Count);
         var smartLightIds = new List<string>(ids.Count);
         foreach (var id in ids)
         {
@@ -507,6 +559,8 @@ public sealed class CompositeLightingDeviceProvider : ILightingDeviceProvider
             else if (Galahad2LcdLightingProvider.IsGalahad2LcdId(id)) galahad2LcdIds.Add(id);
             else if (HydroShiftLcdLightingProvider.IsHydroShiftLcdId(id)) hydroShiftLcdIds.Add(id);
             else if (AsiahorseUmbraLightingDeviceProvider.IsUmbraId(id)) umbraIds.Add(id);
+            else if (GalleonSdLightingDeviceProvider.IsGalleonId(id)) galleonIds.Add(id);
+            else if (Y70GtLightingDeviceProvider.IsY70GtId(id)) y70GtIds.Add(id);
             else if (_smart.Owns(id))   smartLightIds.Add(id);
             else                        rgbIds.Add(id);
         }
@@ -530,6 +584,8 @@ public sealed class CompositeLightingDeviceProvider : ILightingDeviceProvider
         if (galahad2LcdIds.Count > 0) _galahad2Lcd.SetDisabled(galahad2LcdIds);
         if (hydroShiftLcdIds.Count > 0) _hydroShiftLcd.SetDisabled(hydroShiftLcdIds);
         if (umbraIds.Count > 0)      _umbra.SetDisabled(umbraIds);
+        if (galleonIds.Count > 0)    _galleon.SetDisabled(galleonIds);
+        if (y70GtIds.Count > 0)      _y70Gt.SetDisabled(y70GtIds);
         if (smartLightIds.Count > 0) _smart.SetDisabled(smartLightIds);
     }
 
@@ -561,6 +617,8 @@ public sealed class CompositeLightingDeviceProvider : ILightingDeviceProvider
         : Galahad2LcdLightingProvider.IsGalahad2LcdId(id) ? _galahad2Lcd
         : HydroShiftLcdLightingProvider.IsHydroShiftLcdId(id) ? _hydroShiftLcd
         : AsiahorseUmbraLightingDeviceProvider.IsUmbraId(id) ? _umbra
+        : GalleonSdLightingDeviceProvider.IsGalleonId(id) ? _galleon
+        : Y70GtLightingDeviceProvider.IsY70GtId(id) ? _y70Gt
         : _smart.Owns(id)    ? _smart
         : _openRgb;
 

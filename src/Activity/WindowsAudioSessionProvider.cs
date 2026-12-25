@@ -24,16 +24,19 @@ public sealed class WindowsAudioSessionProvider : IAudioSessionProvider, IDispos
 {
     private readonly HelperRegistry _helper;
     private readonly object _lock = new();
-    private List<AudioSessionDto> _snapshot = new();
+    private AudioSessionSnapshot _snapshot = AudioSessionSnapshot.Empty;
     private int _streaming;
 
     public WindowsAudioSessionProvider(HelperRegistry helper)
     {
         _helper = helper;
-        _helper.InboundEnvelope += OnEnvelope;
+        _helper.ConsoleInboundEnvelope += OnEnvelope;
         _helper.Connected += OnConnected;
-        _helper.Disconnected += OnDisconnected;
+        _helper.ConsoleHelperChanged += OnRoutedChanged;
     }
+
+    // The previous console user's strips are not the new one's; the re-raised Connected re-asserts the stream, which pushes a fresh snapshot.
+    private void OnRoutedChanged(HelperConnection? previous, HelperConnection? current) => OnDisconnected(null!);
 
     /// <summary>No helper means no reader, which the UI reports as unavailable
     /// rather than as nothing playing.</summary>
@@ -41,15 +44,17 @@ public sealed class WindowsAudioSessionProvider : IAudioSessionProvider, IDispos
 
     public event Action? SessionsChanged;
 
-    public IReadOnlyList<AudioSessionDto> GetSessions()
+    public IReadOnlyList<AudioSessionDto> GetSessions() => GetSnapshot().Sessions;
+
+    public AudioSessionSnapshot GetSnapshot()
     {
         lock (_lock) { return _snapshot; }
     }
 
-    public void SetVolume(string id, double volume)
+    public void SetVolume(string id, double volume, bool defaultOnly = false)
     {
         if (id.Length == 0) return;
-        AudioMixerCommands.SetAsync(_helper, id, Math.Clamp(volume, 0, 1), null).ObserveFaults();
+        AudioMixerCommands.SetAsync(_helper, id, Math.Clamp(volume, 0, 1), null, defaultOnly).ObserveFaults();
     }
 
     public void SetMuted(string id, bool muted)
@@ -97,7 +102,7 @@ public sealed class WindowsAudioSessionProvider : IAudioSessionProvider, IDispos
     // mixer shows levels for apps that may have closed with it.
     private void OnDisconnected(HelperConnection conn)
     {
-        lock (_lock) { _snapshot = new List<AudioSessionDto>(); }
+        lock (_lock) { _snapshot = AudioSessionSnapshot.Empty; }
         SessionsChanged?.Invoke();
     }
 
@@ -111,7 +116,7 @@ public sealed class WindowsAudioSessionProvider : IAudioSessionProvider, IDispos
         {
             var p = JsonSerializer.Deserialize(env.Payload.Value, AppJsonContext.Default.AudioMixerSnapshotPayload);
             if (p is null) return;
-            lock (_lock) { _snapshot = p.Sessions; }
+            lock (_lock) { _snapshot = new AudioSessionSnapshot(p.Sessions, p.DefaultEndpointId); }
             SessionsChanged?.Invoke();
         }
         catch (Exception ex)
@@ -122,8 +127,8 @@ public sealed class WindowsAudioSessionProvider : IAudioSessionProvider, IDispos
 
     public void Dispose()
     {
-        _helper.InboundEnvelope -= OnEnvelope;
+        _helper.ConsoleInboundEnvelope -= OnEnvelope;
+        _helper.ConsoleHelperChanged -= OnRoutedChanged;
         _helper.Connected -= OnConnected;
-        _helper.Disconnected -= OnDisconnected;
     }
 }

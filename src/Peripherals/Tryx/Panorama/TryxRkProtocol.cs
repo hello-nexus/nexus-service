@@ -15,7 +15,7 @@ public readonly record struct TryxOverlayLine(string Label, string Value);
 /// against the physical panel. The heartbeat, brightness, and overlay layout commands
 /// are decoded; the rest of the schema is unknown, so this class exposes nothing else.
 /// </summary>
-public static class TryxRkProtocol
+public static partial class TryxRkProtocol
 {
     private static readonly byte[] FrameMagic = Encoding.ASCII.GetBytes("TRYX");
 
@@ -126,6 +126,21 @@ public static class TryxRkProtocol
     /// along in the same config so the panel keeps them.
     /// </summary>
     public static byte[] BuildPreset(string wallpaperMedia, bool screenOn, int brightnessPercent)
+        => BuildPreset(wallpaperMedia, split: false, leftMedia: "", rightMedia: "", screenOn, brightnessPercent);
+
+    /// <summary>The full-screen play modes Kanali offers; the wire value is the wallpaper block's f2,
+    /// omitted for single.</summary>
+    public const int PlayModeSingle = 0, PlayModeLoop = 1, PlayModeShuffle = 2;
+
+    /// <summary>
+    /// Same f200 select with the split block. <paramref name="split"/> sets the wallpaper block's
+    /// f1 flag (omitted = full screen); f3 is always the full-screen file, f4 the left 1:1 clip and
+    /// f5 the right one. An empty left or right is left out. Kanali keeps sending the last f4/f5
+    /// after going back to full screen, so a caller passes them in either mode.
+    /// </summary>
+    public static byte[] BuildPreset(
+        string wallpaperMedia, bool split, string leftMedia, string rightMedia, bool screenOn, int brightnessPercent,
+        int playMode = PlayModeSingle)
     {
         var clamped = Math.Clamp(brightnessPercent, 0, 100);
 
@@ -137,7 +152,23 @@ public static class TryxRkProtocol
         WriteLengthDelimited(standby, fieldNumber: 2, Encoding.UTF8.GetBytes(PresetStandbyMedia));
 
         var wallpaper = new List<byte>();
+        if (split)
+        {
+            WriteVarintField(wallpaper, fieldNumber: 1, 1);
+        }
+        if (playMode is PlayModeLoop or PlayModeShuffle)
+        {
+            WriteVarintField(wallpaper, fieldNumber: 2, (ulong)playMode);
+        }
         WriteLengthDelimited(wallpaper, fieldNumber: 3, Encoding.UTF8.GetBytes(wallpaperMedia));
+        if (!string.IsNullOrEmpty(leftMedia))
+        {
+            WriteLengthDelimited(wallpaper, fieldNumber: 4, Encoding.UTF8.GetBytes(leftMedia));
+        }
+        if (!string.IsNullOrEmpty(rightMedia))
+        {
+            WriteLengthDelimited(wallpaper, fieldNumber: 5, Encoding.UTF8.GetBytes(rightMedia));
+        }
 
         var selector = new List<byte>();
         if (screenOn)
@@ -182,11 +213,44 @@ public static class TryxRkProtocol
         int colorRgb,
         string fontName,
         int sizePercent,
-        string align)
+        string align,
+        int rotation = 0)
     {
-        var scale = sizePercent / 100.0;
+        rotation = NormalizeRotation(rotation);
+        // The layout is authored in the viewer's upright frame: landscape for 0/180,
+        // portrait for 90/270. Each widget box is then turned clockwise onto the panel.
+        var (frameW, frameH) = rotation is 90 or 270
+            ? (OverlayPanelHeight, OverlayPanelWidth)
+            : (OverlayPanelWidth, OverlayPanelHeight);
 
         var f201Body = new List<byte>();
+        AppendOverlayItems(f201Body, lines, positions, colorRgb, fontName, sizePercent, align, rotation, frameW, frameH, originX: 0, idBase: 0);
+
+        var payload = new List<byte>();
+        WriteLengthDelimited(payload, fieldNumber: 1, Array.Empty<byte>());
+        WriteLengthDelimited(payload, fieldNumber: 201, f201Body.ToArray());
+
+        return WrapFrame(payload);
+    }
+
+    /// <summary>Appends the value/label widget pairs of <paramref name="lines"/> to an f201 body, laid out in a
+    /// <paramref name="frameW"/> x <paramref name="frameH"/> frame whose left edge sits at <paramref name="originX"/>
+    /// on the panel. The full-screen overlay uses the whole panel; a split area uses its own box.</summary>
+    private static void AppendOverlayItems(
+        List<byte> f201Body,
+        IReadOnlyList<TryxOverlayLine> lines,
+        IReadOnlyList<(double X, double Y)> positions,
+        int colorRgb,
+        string fontName,
+        int sizePercent,
+        string align,
+        int rotation,
+        int frameW,
+        int frameH,
+        int originX,
+        int idBase)
+    {
+        var scale = sizePercent / 100.0;
         for (var i = 0; i < lines.Count; i++)
         {
             var (rawX, rawY) = i < positions.Count
@@ -197,45 +261,103 @@ public static class TryxRkProtocol
             var nx = Math.Clamp(rawX, 0.0, 1.0);
             var ny = Math.Clamp(rawY, 0.0, 1.0);
 
-            var anchorX = (int)Math.Round(nx * OverlayPanelWidth);
-            var (alignF6, x, w) = ResolveAlignBox(anchorX, align);
-            var valueY = (int)Math.Round(ny * OverlayPanelHeight);
-            var labelY = (int)Math.Round(ny * OverlayPanelHeight + OverlayValueLabelOffsetY * scale);
+            var anchorX = (int)Math.Round(nx * frameW);
+            var (alignF6, x, w) = ResolveAlignBox(anchorX, align, frameW);
+            var valueY = (int)Math.Round(ny * frameH);
+            var labelY = (int)Math.Round(ny * frameH + OverlayValueLabelOffsetY * scale);
             var valueFontSize = (int)Math.Round(OverlayValueFontSize * scale);
             var labelFontSize = (int)Math.Round(OverlayLabelFontSize * scale);
             var valueHeight = (int)Math.Round(OverlayValueWidgetHeight * scale);
             var labelHeight = (int)Math.Round(OverlayLabelWidgetHeight * scale);
 
-            var widgetIdBase = i * 2;
+            var widgetIdBase = idBase + i * 2;
+            (int AlignF6, int X, int Y, int W, int H) value;
+            (int AlignF6, int X, int Y, int W, int H) label;
+            if (rotation is 90 or 270)
+            {
+                // Only the stat's anchor point turns. The stat is then laid out in panel space like
+                // the unrotated path (label stacked below the value, normal heights), centered on
+                // the turned anchor, because panel glyphs run horizontally whatever the mount.
+                var (px, py) = rotation == 90
+                    ? (frameH - valueY, anchorX)
+                    : (valueY, frameW - anchorX);
+                var (centerF6, cx, cw) = CenterBox(Math.Clamp(px, 0, OverlayPanelWidth), OverlayPanelWidth);
+                var labelOffset = (int)Math.Round(OverlayValueLabelOffsetY * scale);
+                value = (centerF6, cx, py, cw, valueHeight);
+                label = (centerF6, cx, py + labelOffset, cw, labelHeight);
+            }
+            else
+            {
+                value = RotateBox(alignF6, x, valueY, w, valueHeight, frameW, frameH, rotation);
+                label = RotateBox(alignF6, x, labelY, w, labelHeight, frameW, frameH, rotation);
+            }
             AppendOverlayWidget(
-                f201Body, widgetIdBase, x, valueY, w, valueHeight, alignF6,
+                f201Body, widgetIdBase, originX + value.X, value.Y, value.W, value.H, value.AlignF6,
                 valueFontSize, colorRgb, fontName, lines[i].Value);
             AppendOverlayWidget(
-                f201Body, widgetIdBase + 1, x, labelY, w, labelHeight, alignF6,
+                f201Body, widgetIdBase + 1, originX + label.X, label.Y, label.W, label.H, label.AlignF6,
                 labelFontSize, colorRgb, fontName, lines[i].Label);
         }
 
-        var payload = new List<byte>();
-        WriteLengthDelimited(payload, fieldNumber: 1, Array.Empty<byte>());
-        WriteLengthDelimited(payload, fieldNumber: 201, f201Body.ToArray());
+    }
 
-        return WrapFrame(payload);
+    /// <summary>Folds any integer degrees to 0, 90, 180 or 270 (rounded down to a multiple of 90).</summary>
+    public static int NormalizeRotation(int degrees)
+    {
+        var d = degrees / 90 * 90 % 360;
+        return d < 0 ? d + 360 : d;
+    }
+
+    /// <summary>Turns a widget box authored in the viewer frame onto the panel for the 0 and 180
+    /// cases. 180 mirrors the box and swaps left/right alignment. The 90/270 cases lay out from
+    /// the stat's turned anchor instead (see <see cref="BuildOverlay"/>).</summary>
+    internal static (int AlignF6, int X, int Y, int W, int H) RotateBox(
+        int alignF6, int x, int y, int w, int h, int frameW, int frameH, int rotation)
+    {
+        if (rotation != 180)
+        {
+            return (alignF6, x, y, w, h);
+        }
+        var mirrored = alignF6 switch
+        {
+            OverlayAlignLeftF6 => OverlayAlignRightF6,
+            OverlayAlignRightF6 => OverlayAlignLeftF6,
+            _ => alignF6,
+        };
+        return ClampBox(mirrored, frameW - (x + w), frameH - (y + h), w, h);
+    }
+
+    // A mirrored box can start above or left of the panel; the varint writes are unsigned, so pull
+    // the origin to 0 and shrink the extent by what was cut.
+    private static (int AlignF6, int X, int Y, int W, int H) ClampBox(int alignF6, int x, int y, int w, int h)
+    {
+        if (x < 0)
+        {
+            w += x;
+            x = 0;
+        }
+        if (y < 0)
+        {
+            h += y;
+            y = 0;
+        }
+        return (alignF6, x, y, Math.Max(0, w), Math.Max(0, h));
     }
 
     /// <summary>Resolves a widget's f6/x/width from its justification anchor.
     /// Left and right pin the anchor to the box's near edge and grow toward the
     /// opposite edge; center grows both directions, shrunk to the shorter side
     /// so the box never leaves the panel.</summary>
-    private static (int AlignF6, int X, int W) ResolveAlignBox(int anchorX, string align) => align switch
+    private static (int AlignF6, int X, int W) ResolveAlignBox(int anchorX, string align, int frameW) => align switch
     {
-        "center" => CenterBox(anchorX),
+        "center" => CenterBox(anchorX, frameW),
         "right" => (OverlayAlignRightF6, 0, anchorX),
-        _ => (OverlayAlignLeftF6, anchorX, OverlayPanelWidth - anchorX),
+        _ => (OverlayAlignLeftF6, anchorX, frameW - anchorX),
     };
 
-    private static (int AlignF6, int X, int W) CenterBox(int anchorX)
+    private static (int AlignF6, int X, int W) CenterBox(int anchorX, int frameW)
     {
-        var half = Math.Min(anchorX, OverlayPanelWidth - anchorX);
+        var half = Math.Min(anchorX, frameW - anchorX);
         return (OverlayAlignCenterF6, anchorX - half, 2 * half);
     }
 
@@ -293,11 +415,16 @@ public static class TryxRkProtocol
     }
 
     /// <summary>Transfer COMMIT: f402{ f1:fileType }. fileType is "media" for a directly
-    /// playable file (custom video) or "tmp" for an encrypted file awaiting a decrypt job.</summary>
-    public static byte[] BuildFileCommit(uint sessionId, string fileType)
+    /// playable file (custom video) or "tmp" for an encrypted file awaiting a decrypt job.
+    /// <paramref name="crc32c"/> is the f2 CRC-32C of the whole file, which Kanali sends on its media uploads.</summary>
+    public static byte[] BuildFileCommit(uint sessionId, string fileType, uint? crc32c = null)
     {
         var block = new List<byte>();
         WriteLengthDelimited(block, fieldNumber: 1, Encoding.ASCII.GetBytes(fileType));
+        if (crc32c is { } crc)
+        {
+            WriteVarintField(block, fieldNumber: 2, crc);
+        }
 
         var payload = SessionEnvelope(sessionId);
         WriteLengthDelimited(payload, fieldNumber: 402, block.ToArray());
@@ -495,6 +622,9 @@ public static class TryxRkProtocol
         return payload;
     }
 
+    /// <summary>MediaHeaderPb.original_media_type: 4 for a video source, 2 for a still picture.</summary>
+    public const int MediaTypeMp4 = 4, MediaTypePicture = 2;
+
     /// <summary>MediaHeaderPb.magic in every MediaX-written container ("MXHD").</summary>
     public const uint MediaHeaderMagic = 0x4D584844;
 
@@ -503,13 +633,14 @@ public static class TryxRkProtocol
     /// description = 2, original_media_type = 3 (4 MP4), payload_format = 4 (1 H264Raw), fps = 5,
     /// width = 6, height = 7, total_frame_count = 8), then the stream.</summary>
     public static byte[] WrapMediaContainer(
-        ReadOnlySpan<byte> h264AnnexB, int fps, int width, int height, int frameCount, uint magic)
+        ReadOnlySpan<byte> h264AnnexB, int fps, int width, int height, int frameCount, uint magic,
+        int originalMediaType = MediaTypeMp4)
     {
         var hdr = new List<byte>();
         WriteVarintField(hdr, fieldNumber: 1, magic);
         WriteLengthDelimited(hdr, fieldNumber: 2,
             Encoding.ASCII.GetBytes($"Tryx media header v1, fps={fps}, size={width}x{height}"));
-        WriteVarintField(hdr, fieldNumber: 3, 4);
+        WriteVarintField(hdr, fieldNumber: 3, (ulong)originalMediaType);
         WriteVarintField(hdr, fieldNumber: 4, 1);
         WriteVarintField(hdr, fieldNumber: 5, (ulong)fps);
         WriteVarintField(hdr, fieldNumber: 6, (ulong)width);

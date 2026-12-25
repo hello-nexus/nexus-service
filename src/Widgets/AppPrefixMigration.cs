@@ -31,34 +31,32 @@ public static class AppPrefixMigration
             foreach (var record in doc.PanelDevices.Values)
             {
                 RewriteLayout(record?.Layout);
-            }
-        }
-        if (doc.Overlay?.Layout is { } overlay)
-        {
-            foreach (var widget in overlay)
-            {
-                widget?.Type = Rewrite(widget.Type);
+                RewriteLayout(record?.PortraitLayout);
             }
         }
     }
 
     private static void RewriteLayout(PanelLayoutDto? layout)
     {
-        if (layout?.Pages is not { } pages)
+        if (layout is null)
         {
             return;
         }
-        foreach (var page in pages)
+        if (layout.Pages is { } pages)
         {
-            if (page?.Widgets is not { } widgets)
+            foreach (var page in pages)
             {
-                continue;
-            }
-            foreach (var widget in widgets)
-            {
-                widget?.Type = Rewrite(widget.Type);
+                if (page?.Widgets is not { } widgets)
+                {
+                    continue;
+                }
+                foreach (var widget in widgets)
+                {
+                    widget?.Type = Rewrite(widget.Type);
+                }
             }
         }
+        layout.Docked?.Type = Rewrite(layout.Docked.Type);
     }
 
     private static void RewriteSeeds(PanelLayoutsDefaults? layouts)
@@ -80,7 +78,7 @@ public static class AppPrefixMigration
         }
     }
 
-    private static string Rewrite(string? type)
+    internal static string Rewrite(string? type)
         => type is not null && type.StartsWith(LegacyPrefix, System.StringComparison.Ordinal)
             ? WidgetSettingsService.AppTypePrefix + type.Substring(LegacyPrefix.Length)
             : type ?? "";

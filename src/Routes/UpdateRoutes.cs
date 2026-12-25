@@ -3,6 +3,7 @@ using Nexus.Service.Auth;
 using Nexus.Service.Models;
 using Nexus.Service.Models.Update;
 using Nexus.Service.Serialization;
+using Nexus.Service.Platform;
 using Nexus.Service.Update;
 
 namespace Nexus.Service.Routes;
@@ -44,12 +45,12 @@ public static class UpdateRoutes
                     AppJsonContext.Default.UpdateStartResponse);
             }
 
-            Console.Error.WriteLine($"[update] start rejected: {reason}");
+            ServiceLog.Warn($"[update] start rejected: {reason}");
             return Results.Json(
                 new UpdateStartResponse { Error = true, Started = false, Msg = reason },
                 AppJsonContext.Default.UpdateStartResponse,
                 statusCode: StatusCodes.Status409Conflict);
-        }).LocalhostOnly();
+        }).LocalhostOnly().RequireAdmin();
 
         // Preview the latest release on a channel without changing any state.
         app.MapGet("/update/channel-target", async (string? channel, UpdateService svc, CancellationToken ct) =>
@@ -77,12 +78,12 @@ public static class UpdateRoutes
                     AppJsonContext.Default.UpdateStartResponse);
             }
 
-            Console.Error.WriteLine($"[update] channel switch rejected: {reason}");
+            ServiceLog.Warn($"[update] channel switch rejected: {reason}");
             return Results.Json(
                 new UpdateStartResponse { Error = true, Started = false, Msg = reason },
                 AppJsonContext.Default.UpdateStartResponse,
                 statusCode: StatusCodes.Status409Conflict);
-        }).LocalhostOnly();
+        }).LocalhostOnly().RequireAdmin();
 
         // Progress polling during an active install.
         app.MapGet("/update/progress", (UpdateService svc) =>

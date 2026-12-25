@@ -26,7 +26,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "nexus-cloud-sync-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _store = new JsonConfigStore(Path.Combine(_tempDir, "settings.json"));
-        _profiles = new ProfileManager(_store);
+        _profiles = new ProfileManager(_store, autosave: false);
         _profiles.Initialize();
 
         _api = new FakeCloudApiClient();
@@ -163,6 +163,46 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
         Assert.Empty(_sync.GetStatus().Conflicts);
         Assert.Equal(0.9f, _store.Load().Lighting.GlobalBrightness);
         Assert.Equal(2, _store.Load().Auth!.CloudAccounts[0].ProfileSync[profileId].Revision);
+    }
+
+    [Fact]
+    public async Task ResolveConflict_choice_cloud_changes_nothing_while_a_local_save_cannot_be_read()
+    {
+        SeedAccount("acct-1", "refresh-1");
+        var profileId = _profiles.GetActiveEntry()!.Id;
+        _appData.Put(profileId, "com.test.app", "save", 0, J("1"));
+        var baseHash = CloudProfileSyncService.HashPayload(_profiles.ExportProfileForSync(profileId)!, _appData.ReadProfile(profileId));
+        _store.Update(s => s.Auth!.CloudAccounts[0].ProfileSync[profileId] = new CloudProfileSyncRecord { Revision = 1, LastSyncedHash = baseHash });
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.3f);
+        _store.FlushNow();
+        _api.OnListProfiles = _ => CloudApiResult<List<CloudProfileSummaryDto>>.Ok(new List<CloudProfileSummaryDto>
+        {
+            new() { InstallId = OwnId, ProfileId = profileId, Name = "Default", Revision = 2, UpdatedAt = "t", UpdatedByInstallId = "other" },
+        });
+        await _sync.RunSyncPassAsync("acct-1", CancellationToken.None);
+        Assert.Single(_sync.GetStatus().Conflicts);
+        var cloudSettings = new NexusSettings();
+        cloudSettings.Lighting.GlobalBrightness = 0.9f;
+        _api.OnGetProfile = (_, _, _) => CloudApiResult<CloudProfileDto>.Ok(new CloudProfileDto
+        {
+            ProfileId = profileId,
+            Name = "Default",
+            Revision = 2,
+            Payload = new ProfileExport { Name = "Default", Settings = cloudSettings },
+        });
+        var save = Directory.GetFiles(Path.Combine(_tempDir, "app-data"), "save.json", SearchOption.AllDirectories).Single();
+
+        CloudActionResult result;
+        using (new FileStream(save, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            result = await _sync.ResolveConflictAsync(profileId, "cloud", CancellationToken.None);
+        }
+
+        Assert.Equal("app_data_unreadable", result.ErrorCode);
+        Assert.Single(_sync.GetStatus().Conflicts);
+        Assert.Equal(0.3f, _store.Load().Lighting.GlobalBrightness);
+        Assert.Equal(1, _appData.Get(profileId, "com.test.app", "save").Revision);
+        Assert.Equal(1, _store.Load().Auth!.CloudAccounts[0].ProfileSync[profileId].Revision);
     }
 
     [Fact]
@@ -394,6 +434,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
             });
         };
 
+        _store.Update(st => st.Auth!.ActiveCloudAccountId = "to-acct");
         _sync.AnnounceSwitch("from-acct", "to-acct");
         await _sync.HandleSwitchAsync("from-acct", "to-acct", CancellationToken.None);
 
@@ -439,6 +480,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
         _api.OnPutProfile = (_, _, _, _) => CloudApiResult<CloudPutProfileResult>.Ok(new CloudPutProfileResult { Revision = 1 });
         _api.OnListProfiles = _ => CloudApiResult<List<CloudProfileSummaryDto>>.Ok(new List<CloudProfileSummaryDto>());
 
+        _store.Update(st => st.Auth!.ActiveCloudAccountId = "to-acct");
         _sync.AnnounceSwitch("from-acct", "to-acct");
         await _sync.HandleSwitchAsync("from-acct", "to-acct", CancellationToken.None);
 
@@ -467,6 +509,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
         // treated as "this account has zero cloud profiles".
         _api.OnListProfiles = _ => CloudApiResult<List<CloudProfileSummaryDto>>.NetworkError("dns failure");
 
+        _store.Update(st => st.Auth!.ActiveCloudAccountId = "to-acct");
         _sync.AnnounceSwitch("from-acct", "to-acct");
         await _sync.HandleSwitchAsync("from-acct", "to-acct", CancellationToken.None);
 
@@ -506,6 +549,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
             })
             : CloudApiResult<CloudProfileDto>.NetworkError("timeout");
 
+        _store.Update(st => st.Auth!.ActiveCloudAccountId = "to-acct");
         _sync.AnnounceSwitch("from-acct", "to-acct");
         await _sync.HandleSwitchAsync("from-acct", "to-acct", CancellationToken.None);
 
@@ -534,6 +578,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
         };
 
         // First attempt fails and leaves a pending switch.
+        _store.Update(st => st.Auth!.ActiveCloudAccountId = "to-acct");
         _sync.AnnounceSwitch("from-acct", "to-acct");
         await _sync.HandleSwitchAsync("from-acct", "to-acct", CancellationToken.None);
         Assert.Equal("offline", _sync.GetStatus().State);
@@ -710,6 +755,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
     {
         Assert.Equal((null, null), _sync.PendingSwitch);
 
+        _store.Update(st => st.Auth!.ActiveCloudAccountId = "to-acct");
         _sync.AnnounceSwitch("from-acct", "to-acct");
 
         Assert.Equal(("from-acct", "to-acct"), _sync.PendingSwitch);
@@ -745,6 +791,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
         // RunSyncPassAsync call (the sibling OnAccountActivated dispatch, or a
         // concurrent 15s tick) could interleave, before any background work
         // has run at all.
+        _store.Update(st => st.Auth!.ActiveCloudAccountId = "to-acct");
         _sync.AnnounceSwitch("from-acct", "to-acct");
 
         await _sync.RunSyncPassAsync("to-acct", CancellationToken.None);
@@ -930,6 +977,25 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_backup_never_uploads_a_profile_whose_save_cannot_be_read()
+    {
+        SeedAccount("acct-1", "refresh-1");
+        var id = _profiles.GetActiveEntry()!.Id;
+        _appData.Put(id, "com.test.app", "save", 0, J("1"));
+        _api.OnListProfiles = _ => CloudApiResult<List<CloudProfileSummaryDto>>.Ok(new List<CloudProfileSummaryDto>());
+        var save = Directory.GetFiles(Path.Combine(_tempDir, "app-data"), "save.json", SearchOption.AllDirectories).Single();
+
+        CloudActionResult result;
+        using (new FileStream(save, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            result = await _sync.TriggerNowAsync(id);
+        }
+
+        Assert.Equal("app_data_unreadable", result.ErrorCode);
+        Assert.Equal(0, _api.PutProfileCalls);
+    }
+
+    [Fact]
     public async Task An_api_413_app_data_too_large_is_surfaced_to_the_backup_caller()
     {
         SeedAccount("acct-1", "refresh-1");
@@ -1038,6 +1104,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
         // The wiring DI does for a library replace.
         _profiles.LibraryReplaced += () => _appData.ArchiveProfilesExcept(_profiles.GetManifest().Profiles.Select(p => p.Id).ToList());
 
+        _store.Update(st => st.Auth!.ActiveCloudAccountId = "to-acct");
         _sync.AnnounceSwitch("from-acct", "to-acct");
         await _sync.HandleSwitchAsync("from-acct", "to-acct", CancellationToken.None);
 
@@ -1106,5 +1173,198 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
 
         Assert.False(CloudProfileSyncService.AppDataTooLarge(bundle));
         Assert.InRange(CloudProfileSyncService.CanonicalAppDataJson(bundle).Length, 320_000, 330_000);
+    }
+
+    // ── a save moved aside keeps the cloud's last good copy ──────────────
+
+    /// <summary>One machine's rows in the cloud: PUT replaces a profile's app data wholesale, as the api does.</summary>
+    private sealed class CloudRows
+    {
+        public readonly Dictionary<string, (int Revision, ProfileExport Payload, Dictionary<string, Dictionary<string, System.Text.Json.JsonElement>> AppData)> Rows = new();
+        public readonly List<(string ProfileId, CloudPutProfileRequest Body)> Puts = new();
+
+        public void Wire(FakeCloudApiClient api, string ownId)
+        {
+            api.OnListProfiles = _ => CloudApiResult<List<CloudProfileSummaryDto>>.Ok(Rows
+                .Select(r => new CloudProfileSummaryDto { InstallId = ownId, ProfileId = r.Key, Name = r.Key, Revision = r.Value.Revision })
+                .ToList());
+            api.OnGetProfile = (_, _, id) => Rows.TryGetValue(id, out var row)
+                ? CloudApiResult<CloudProfileDto>.Ok(new CloudProfileDto { ProfileId = id, Name = id, Revision = row.Revision, Payload = row.Payload, AppData = row.AppData })
+                : CloudApiResult<CloudProfileDto>.Fail(404, "not_found", "Not Found");
+            api.OnPutProfile = (_, _, id, body) =>
+            {
+                Puts.Add((id, body));
+                var revision = (Rows.TryGetValue(id, out var row) ? row.Revision : 0) + 1;
+                Rows[id] = (revision, body.Payload!, body.AppData!);
+                return CloudApiResult<CloudPutProfileResult>.Ok(new CloudPutProfileResult { Revision = revision });
+            };
+        }
+    }
+
+    private void BreakSave(string profileId, string appId = "com.test.app", string key = "save") =>
+        File.WriteAllText(Path.Combine(_tempDir, "app-data", "profiles", profileId, appId, key + ".json"), "{ broken");
+
+    /// <summary>Two profiles backed up with two apps each; returns their ids, the active one first.</summary>
+    private async Task<(string First, string Second)> BackedUpLibraryAsync(CloudRows cloud)
+    {
+        SeedAccount("acct-1", "refresh-1");
+        var other = _profiles.CreateProfile("Second").Id;
+        var first = _profiles.ActiveProfileId;
+        var second = other == first ? _profiles.GetManifest().Profiles.First(p => p.Id != first).Id : other;
+        foreach (var (id, n) in new[] { (first, 1), (second, 2) })
+        {
+            _appData.Put(id, "com.test.app", "save", 0, J($$"""{"fish":{{n}}}"""));
+            _appData.Put(id, "com.other.app", "save", 0, J($$"""{"bird":{{n}}}"""));
+        }
+        cloud.Wire(_api, OwnId);
+        await _sync.TriggerNowAsync(null);
+        Assert.Equal(2, cloud.Rows.Count);
+        cloud.Puts.Clear();
+        return (first, second);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_backup_after_a_save_was_moved_aside_keeps_the_clouds_last_good_copy_of_that_key(bool manual)
+    {
+        var cloud = new CloudRows();
+        var (first, second) = await BackedUpLibraryAsync(cloud);
+        BreakSave(first);
+
+        if (manual)
+        {
+            Assert.True((await _sync.TriggerNowAsync(null)).Success);
+        }
+        else
+        {
+            await _sync.RunSyncPassAsync("acct-1", CancellationToken.None);
+            _clock.Advance(TimeSpan.FromMinutes(5));
+            await _sync.RunSyncPassAsync("acct-1", CancellationToken.None);
+        }
+
+        var (id, body) = Assert.Single(cloud.Puts);
+        Assert.Equal(first, id);
+        Assert.Equal(1, body.AppData!["com.test.app"]["save"].GetProperty("fish").GetInt32());
+        Assert.Equal(1, body.AppData["com.other.app"]["save"].GetProperty("bird").GetInt32());
+        Assert.Equal(2, cloud.Rows[second].AppData["com.test.app"]["save"].GetProperty("fish").GetInt32());
+        Assert.False(_appData.ReadProfile(first).ContainsKey("com.test.app"));
+    }
+
+    [Fact]
+    public async Task A_pull_after_that_backup_brings_back_the_last_good_save()
+    {
+        var cloud = new CloudRows();
+        var (first, _) = await BackedUpLibraryAsync(cloud);
+        BreakSave(first);
+        await _sync.TriggerNowAsync(null);
+        // Another write of the same row moves the cloud ahead, so the next pass pulls it.
+        var row = cloud.Rows[first];
+        cloud.Rows[first] = (row.Revision + 1, row.Payload, row.AppData);
+
+        await _sync.RunSyncPassAsync("acct-1", CancellationToken.None);
+
+        Assert.Equal(1, _appData.ReadProfile(first)["com.test.app"]["save"].GetProperty("fish").GetInt32());
+        Assert.Empty(_appData.MovedAsideKeys(first));
+    }
+
+    [Fact]
+    public async Task Using_the_cloud_copy_in_a_conflict_after_that_backup_brings_back_the_last_good_save()
+    {
+        var cloud = new CloudRows();
+        var (first, _) = await BackedUpLibraryAsync(cloud);
+        BreakSave(first);
+        await _sync.TriggerNowAsync(null);
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.3f);
+        _store.FlushNow();
+        var row = cloud.Rows[first];
+        cloud.Rows[first] = (row.Revision + 1, row.Payload, row.AppData);
+        await _sync.RunSyncPassAsync("acct-1", CancellationToken.None);
+        Assert.Single(_sync.GetStatus().Conflicts);
+
+        Assert.True((await _sync.ResolveConflictAsync(first, "cloud", CancellationToken.None)).Success);
+
+        Assert.Equal(1, _appData.ReadProfile(first)["com.test.app"]["save"].GetProperty("fish").GetInt32());
+    }
+
+    [Fact]
+    public async Task A_save_the_app_writes_again_is_backed_up_normally_and_replaces_the_cloud_copy()
+    {
+        var cloud = new CloudRows();
+        var (first, _) = await BackedUpLibraryAsync(cloud);
+        BreakSave(first);
+        await _sync.TriggerNowAsync(null);
+        _appData.Put(first, "com.test.app", "save", 0, J("""{"fish":5}"""));
+        cloud.Puts.Clear();
+        var gets = _api.GetProfileCalls;
+
+        await _sync.TriggerNowAsync(null);
+
+        Assert.Equal(5, Assert.Single(cloud.Puts).Body.AppData!["com.test.app"]["save"].GetProperty("fish").GetInt32());
+        Assert.Equal(gets, _api.GetProfileCalls);
+    }
+
+    [Fact]
+    public async Task A_save_the_app_deletes_after_it_was_moved_aside_leaves_the_cloud_too()
+    {
+        var cloud = new CloudRows();
+        var (first, _) = await BackedUpLibraryAsync(cloud);
+        BreakSave(first);
+        await _sync.TriggerNowAsync(null);
+        _appData.Delete(first, "com.test.app", "save");
+        _appData.Put(first, "com.other.app", "save", 1, J("""{"bird":7}"""));
+        cloud.Puts.Clear();
+
+        await _sync.TriggerNowAsync(null);
+
+        Assert.False(Assert.Single(cloud.Puts).Body.AppData!.ContainsKey("com.test.app"));
+    }
+
+    [Fact]
+    public async Task A_backup_that_cannot_read_the_cloud_copy_of_a_moved_aside_save_waits()
+    {
+        var cloud = new CloudRows();
+        var (first, _) = await BackedUpLibraryAsync(cloud);
+        BreakSave(first);
+        _api.OnGetProfile = (_, _, _) => CloudApiResult<CloudProfileDto>.NetworkError("offline");
+
+        var result = await _sync.TriggerNowAsync(null);
+
+        Assert.False(result.Success);
+        Assert.Empty(cloud.Puts);
+        Assert.Equal(1, cloud.Rows[first].AppData["com.test.app"]["save"].GetProperty("fish").GetInt32());
+    }
+
+    [Fact]
+    public async Task Keeping_this_pcs_copy_in_a_conflict_keeps_the_clouds_last_good_copy_of_a_moved_aside_save()
+    {
+        var cloud = new CloudRows();
+        var (first, _) = await BackedUpLibraryAsync(cloud);
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.3f);
+        _store.FlushNow();
+        var row = cloud.Rows[first];
+        cloud.Rows[first] = (row.Revision + 1, row.Payload, row.AppData);
+        await _sync.RunSyncPassAsync("acct-1", CancellationToken.None);
+        Assert.Single(_sync.GetStatus().Conflicts);
+        BreakSave(first);
+        _appData.ReadProfile(first);
+
+        Assert.True((await _sync.ResolveConflictAsync(first, "local", CancellationToken.None)).Success);
+
+        Assert.Equal(1, Assert.Single(cloud.Puts).Body.AppData!["com.test.app"]["save"].GetProperty("fish").GetInt32());
+    }
+
+    [Fact]
+    public async Task Back_up_now_fails_when_the_cloud_copy_of_a_moved_aside_save_comes_back_as_a_server_error()
+    {
+        var cloud = new CloudRows();
+        var (first, _) = await BackedUpLibraryAsync(cloud);
+        BreakSave(first);
+        _api.OnGetProfile = (_, _, _) => CloudApiResult<CloudProfileDto>.Fail(500, "internal", "boom");
+
+        var result = await _sync.TriggerNowAsync(null);
+
+        Assert.False(result.Success);
+        Assert.Empty(cloud.Puts);
     }
 }

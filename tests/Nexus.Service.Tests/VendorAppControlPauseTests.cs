@@ -22,6 +22,8 @@ public class VendorAppControlPauseTests
         }
         public IReadOnlyList<DetectedConflict> GetConflicts() =>
             Running.Select(id => new DetectedConflict { Id = id, DisplayName = id }).ToList();
+        public IReadOnlyList<DetectedConflict> GetAllRunning() => GetConflicts();
+        public bool CanAutoEnd(ConflictAppDefinition def) => true;
         public bool DetectionReady => true;
     }
 
@@ -37,6 +39,27 @@ public class VendorAppControlPauseTests
         store.Update(s => s.Ui.ConflictAutoKillExclusions = whitelisted.ToList());
         var detector = new FakeDetector();
         return (gate, detector, new VendorAppControlPause(gate, detector, store));
+    }
+
+    [Fact]
+    public void ADeviceHeldOnlyByASecondaryMonitorIsReleasedWhenItsAppStarts()
+    {
+        var (gate, detector, pause) = Setup("lianli");
+        gate.SetEnabled("lianli", false);
+        gate.KeepsDeviceClaimed = _ => true;
+        pause.Refresh();
+        Assert.True(gate.IsClaimed("lianli"));
+
+        detector.Running.Add("lian-li-l-connect");
+        pause.Refresh();
+
+        Assert.False(gate.IsClaimed("lianli"));
+        Assert.Equal("lian-li-l-connect", gate.PausedByApp("lianli"));
+
+        detector.Running.Clear();
+        pause.Refresh();
+
+        Assert.True(gate.IsClaimed("lianli"));
     }
 
     [Fact]

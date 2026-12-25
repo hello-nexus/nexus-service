@@ -37,6 +37,20 @@ internal static class WindowsSpecsParsers
         return Encoding.ASCII.GetString(table, MsdmDataOffset, length).TrimEnd('\0').Trim();
     }
 
+    // SL_LICENSING_STATUS_LICENSED; the other values (unlicensed, grace, notification) are not activated.
+    private const int SlStatusLicensed = 1;
+
+    /// <summary>
+    /// Whether Windows is activated given the per-SKU licensing statuses of the
+    /// Windows application: true when any SKU is licensed, false when none is,
+    /// null when the list is empty (nothing to judge).
+    /// </summary>
+    public static bool? IsActivated(IReadOnlyCollection<int> skuStatuses)
+    {
+        if (skuStatuses.Count == 0) return null;
+        return skuStatuses.Contains(SlStatusLicensed);
+    }
+
     /// <summary>
     /// Win32_OperatingSystem.Caption without its "Microsoft " prefix. The
     /// registry ProductName still says "Windows 10" on Windows 11, so a build at
@@ -168,6 +182,13 @@ internal static class WindowsSpecsParsers
             (char)('A' + (word & 0x1F) - 1),
         };
         return new string(chars);
+    }
+
+    /// <summary>The EDID product code (a model id, not the serial) as four uppercase hex digits, "" when too short.</summary>
+    public static string EdidProductCode(byte[]? edid)
+    {
+        if (edid is null || edid.Length < 12) return "";
+        return (edid[10] | (edid[11] << 8)).ToString("X4", System.Globalization.CultureInfo.InvariantCulture);
     }
 
     /// <summary>The first <c>USB\*\serial</c> id; the case-insensitive suffix match keeps a serial from matching another devnode.</summary>

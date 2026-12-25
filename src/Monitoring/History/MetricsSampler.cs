@@ -44,6 +44,7 @@ public sealed class MetricsSampler : IHostedService, IDisposable
     private readonly IScreenTimeProvider _screenTime;
     private readonly IConfigStore _config;
     private readonly IMetricsSampleSink? _sink;
+    private readonly ISensorSeriesSource? _sensorSeries;
 
     private readonly CancellationTokenSource _stopCts = new();
     private Thread? _thread;
@@ -51,6 +52,7 @@ public sealed class MetricsSampler : IHostedService, IDisposable
 
     private int _tickCount;
     private DateTime _lastPruneUtc = DateTime.MinValue;
+    private int _lastRetentionDays = int.MaxValue;
     private DateTime _lastWarnUtc = DateTime.MinValue;
     private DateTime _lastSinkWarnUtc = DateTime.MinValue;
     // Tracks the Monitoring flag's previous tick so the disabled edge flushes
@@ -66,7 +68,7 @@ public sealed class MetricsSampler : IHostedService, IDisposable
         IMetricsHistoryStore store,
         IAppUsageSource appSource, AppSampleBuffer appBuffer, IAppUsageHistoryStore appStore,
         IFpsProvider fps, IScreenTimeProvider screenTime, IConfigStore config,
-        FeatureGates? gates = null, IMetricsSampleSink? sink = null)
+        FeatureGates? gates = null, IMetricsSampleSink? sink = null, ISensorSeriesSource? sensorSeries = null)
     {
         _sensors = sensors;
         _source = source;
@@ -80,6 +82,7 @@ public sealed class MetricsSampler : IHostedService, IDisposable
         _config = config;
         _gates = gates ?? FeatureGates.AllEnabled;
         _sink = sink;
+        _sensorSeries = sensorSeries;
     }
 
     // Test seam: set at the top of Run() from inside the dedicated thread, so
@@ -140,7 +143,7 @@ public sealed class MetricsSampler : IHostedService, IDisposable
             // has to clear it or sampling starts against unread sensors and
             // writes zero-valued history rows.
             _sensors.ReadyAsync(_stopCts.Token)
-                .WaitAsync(StartupReadyTimeout + Nexus.Service.Lifecycle.StartupDelayGate.Configured, _stopCts.Token)
+                .WaitAsync(StartupReadyTimeout + Nexus.Service.Lifecycle.StartupDelayGate.Default.Configured, _stopCts.Token)
                 .GetAwaiter().GetResult();
         }
         catch (OperationCanceledException)
@@ -239,6 +242,21 @@ public sealed class MetricsSampler : IHostedService, IDisposable
             if (fps >= 1)
                 sample = sample with { Fps = fps };
         }
+        if (_sensorSeries is not null)
+        {
+            try
+            {
+                var readings = _sensorSeries.CurrentReadings(tsSec);
+                if (readings.Count > 0)
+                {
+                    sample = sample with { SensorReadings = readings };
+                }
+            }
+            catch (Exception ex)
+            {
+                MaybeWarn(ex);
+            }
+        }
         _buffer.Append(sample);
         try
         {
@@ -281,9 +299,11 @@ public sealed class MetricsSampler : IHostedService, IDisposable
     private void Flush(DateTime nowUtc)
     {
         var pending = _buffer.PendingSnapshot();
-        var isHourly = nowUtc - _lastPruneUtc >= PruneInterval;
+        var retentionDays = MetricsHistory.RetentionDays;
+        // A lowered retention prunes at this flush instead of waiting for the hourly pass.
+        var isHourly = nowUtc - _lastPruneUtc >= PruneInterval || retentionDays < _lastRetentionDays;
         long? pruneCutoffSec = isHourly
-            ? new DateTimeOffset(nowUtc).ToUnixTimeSeconds() - MetricsHistory.RetentionDays * 86_400L
+            ? new DateTimeOffset(nowUtc).ToUnixTimeSeconds() - retentionDays * 86_400L
             : null;
 
         if (pending.Count > 0)
@@ -295,6 +315,7 @@ public sealed class MetricsSampler : IHostedService, IDisposable
                 if (isHourly)
                 {
                     _lastPruneUtc = nowUtc;
+                    _lastRetentionDays = retentionDays;
                 }
             }
             catch (Exception ex)

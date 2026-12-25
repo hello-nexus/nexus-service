@@ -11,6 +11,7 @@ using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Fps;
 using Nexus.Service.Lighting;
+using Nexus.Service.Localization;
 using Nexus.Service.Models.Peripherals.StreamDeck;
 using Nexus.Service.Models.Sensors;
 using Nexus.Service.Models.Weather;
@@ -192,6 +193,8 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         public int SlotIndex;
         public DateTimeOffset StartedAt;
         public int LastFrameIndex = -1;
+        /// <summary>A held stacked dial on a deck without a touch strip: completing the hold shows the next stack entry, and nothing is drawn while it fills.</summary>
+        public bool StackCycle;
     }
 
     /// <summary>A fired blank-key hold-to-edit intent. Token is the creation epoch ms; the web dedupes the live frame against the boot GET on it.</summary>
@@ -296,6 +299,8 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         _hub.OnTopicFirstSubscriber += OnStreamDeckTilesFirstSubscriber;
         _sessionLock?.LockChanged += OnSessionLockChanged;
         _keyRenderer.PosterReady += OnPosterReady;
+        _uiLanguage = ServiceText.Resolve(_store.Load().Theme.Language);
+        _store.OnChanged += OnSettingsChanged;
     }
 
     /// <summary>
@@ -303,7 +308,22 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
     /// fallback face. The pressed-variant cache was derived from that face, so
     /// drop it, then repaint every deck (cached faces make that cheap).
     /// </summary>
-    internal void OnPosterReady(string imageId)
+    internal void OnPosterReady(string imageId) => RepaintEveryDeck();
+
+    private string? _uiLanguage;
+
+    /// <summary>Hotkey keys on the default icon draw their key names in the UI language, so a language change repaints every deck.</summary>
+    internal void OnSettingsChanged()
+    {
+        var language = ServiceText.Resolve(_store.Load().Theme.Language);
+        if (string.Equals(Interlocked.Exchange(ref _uiLanguage, language), language, StringComparison.Ordinal))
+        {
+            return;
+        }
+        RepaintEveryDeck();
+    }
+
+    private void RepaintEveryDeck()
     {
         lock (_lock)
         {
@@ -622,25 +642,26 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         bool wantFps;
         lock (_lock)
         {
-            if (!_gate.IsEnabled("streamdeck"))
+            var enabled = _gate.IsEnabled(Nexus.Service.Devices.Handlers.StreamDeckHandler.HandlerId);
+            if (!enabled)
             {
-                DisconnectAll();
-                wantFps = false;
+                DisconnectAll(keepSimulated: true);
             }
-            else
+            _monitoringPaintedThisTick.Clear();
+            _monitoringFpsDemandThisTick = false;
+            RegisterSimulatedIfNeeded();
+            // With the gate off only the simulated deck remains, so the scan that opens real HID devices stays skipped.
+            if (enabled)
             {
-                _monitoringPaintedThisTick.Clear();
-                _monitoringFpsDemandThisTick = false;
-                RegisterSimulatedIfNeeded();
                 ReconcileHidSurfaces();
-                PumpSimulatedInput();
-                ApplyLockWakeExpiry();
-                ApplySleepAfterIdle();
-                RefreshMonitoringKeys();
-                RefreshWeatherKeys();
-                RefreshDialSegments();
-                wantFps = _monitoringFpsDemandThisTick;
             }
+            PumpSimulatedInput();
+            ApplyLockWakeExpiry();
+            ApplySleepAfterIdle();
+            RefreshMonitoringKeys();
+            RefreshWeatherKeys();
+            RefreshDialSegments();
+            wantFps = _monitoringFpsDemandThisTick;
         }
 
         // Outside the lock, like TryxPanoramaHub.Disconnect: releasing the last
@@ -1946,7 +1967,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
                 continue;
             }
             var config = DeckInstanceResolver.ResolveFittedConfig(
-                settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical);
+                settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical, surface.Model.HasKeyDisplays, PageKeysOffFor(settings, surface.Serial, surface.Model));
             var page = ClampCurrentPageLocked(surface.Serial, config);
             var folderPath = _folderPathsBySerial.TryGetValue(surface.Serial, out var fp) ? fp : new List<int>();
             var view = DeckConfigNavigation.ResolveView(config, page, folderPath);
@@ -2143,6 +2164,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         var settings = snapshot.StreamDeck;
         var tempUnit = snapshot.Units.MonitoringTempUnit;
         var numberFormat = snapshot.Units.NumberFormat;
+        var wholeNumbers = snapshot.Units.MonitoringWholeNumbers == true;
         var visible = new List<MonitoringKeyRef>();
 
         foreach (var surface in _surfaces.Values)
@@ -2167,7 +2189,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
                 continue;
             }
             var config = DeckInstanceResolver.ResolveFittedConfig(
-                settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical);
+                settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical, surface.Model.HasKeyDisplays, PageKeysOffFor(settings, surface.Serial, surface.Model));
             var page = ClampCurrentPageLocked(surface.Serial, config);
             var folderPath = _folderPathsBySerial.TryGetValue(surface.Serial, out var fp) ? fp : new List<int>();
             var view = DeckConfigNavigation.ResolveView(config, page, folderPath);
@@ -2227,7 +2249,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         for (var i = 0; i < pushCount; i++)
         {
             var idx = (_monitoringRoundRobinCursor + i) % visible.Count;
-            PushMonitoringKey(visible[idx], sampled[idx], tempUnit, numberFormat);
+            PushMonitoringKey(visible[idx], sampled[idx], tempUnit, numberFormat, wholeNumbers);
         }
         _monitoringRoundRobinCursor = (_monitoringRoundRobinCursor + pushCount) % visible.Count;
     }
@@ -2254,9 +2276,11 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         var needNetwork = false;
         // The only two categories that can hold a fan tach sensor.
         var needFanNames = false;
+        var needHub = false;
         foreach (var category in categories)
         {
             needFanNames |= category is "motherboard" or "gpu";
+            needHub |= Nexus.Service.Monitoring.HubCoolerSensors.UsesHubSensors(category);
             if (SensorSnapshotResolver.CategoryUsesExtras(category))
             {
                 needExtras = true;
@@ -2274,6 +2298,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         }
 
         var extras = needExtras ? _sensors.GetSensorExtras() : null;
+        if (extras is not null && needHub) Nexus.Service.Monitoring.HubCoolerSensors.Merge(extras, _fans);
         return new SensorSnapshotSources(
             extras,
             needFps ? _fps?.GetComponent().Sensors : null,
@@ -2345,7 +2370,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
     /// web side. Shared by the pass-1 placeholder (sensor null) and the real
     /// render.
     /// </summary>
-    private MonitoringTileInput BuildMonitoringTileInput(MonitoringKeyRef key, HardwareSensor? sensor, string tempUnit, string numberFormat)
+    private MonitoringTileInput BuildMonitoringTileInput(MonitoringKeyRef key, HardwareSensor? sensor, string tempUnit, string numberFormat, bool wholeNumbers)
     {
         var action = key.Slot.Action!;
         string name;
@@ -2371,7 +2396,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
                 historyForRender.Add(MathF.Round(sample, 1));
             }
             name = DeckMonitoringFormat.ResolveLabel(action.Category, sensor.Name);
-            valueText = DeckMonitoringFormat.ResolveValueText(sensor, tempUnit, numberFormat);
+            valueText = DeckMonitoringFormat.ResolveValueText(sensor, tempUnit, numberFormat, wholeNumbers);
             sensorType = sensor.Type;
         }
 
@@ -2435,13 +2460,13 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
     /// the same placeholder frame on streamdeckTiles when subscribed, since
     /// it is what the hardware shows during pass 1 of a navigation.
     /// </summary>
-    private void PushMonitoringPlaceholder(MonitoringKeyRef key, string tempUnit, string numberFormat)
+    private void PushMonitoringPlaceholder(MonitoringKeyRef key, string tempUnit, string numberFormat, bool wholeNumbers)
     {
         if (IsKeyHeld(key.Surface.Serial, key.KeyIndex))
         {
             return;
         }
-        var input = BuildMonitoringTileInput(key, sensor: null, tempUnit, numberFormat);
+        var input = BuildMonitoringTileInput(key, sensor: null, tempUnit, numberFormat, wholeNumbers);
         var (rendered, wireBytes) = RenderMonitoringTile(input, key.Surface.Model, key.Orientation);
         using (rendered)
         {
@@ -2478,14 +2503,14 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
     /// same pixels; ForceMonitoringKeyRefresh drops the last-pushed HID hash
     /// on release so the next tick repaints it regardless.
     /// </summary>
-    private void PushMonitoringKey(MonitoringKeyRef key, HardwareSensor? sensor, string tempUnit, string numberFormat)
+    private void PushMonitoringKey(MonitoringKeyRef key, HardwareSensor? sensor, string tempUnit, string numberFormat, bool wholeNumbers)
     {
         if (IsKeyHeld(key.Surface.Serial, key.KeyIndex))
         {
             return;
         }
 
-        var input = BuildMonitoringTileInput(key, sensor, tempUnit, numberFormat);
+        var input = BuildMonitoringTileInput(key, sensor, tempUnit, numberFormat, wholeNumbers);
         var (rendered, wireBytes) = RenderMonitoringTile(input, key.Surface.Model, key.Orientation);
         using (rendered)
         {
@@ -2698,9 +2723,10 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         var settings = snapshot.StreamDeck;
         var tempUnit = snapshot.Units.MonitoringTempUnit;
         var numberFormat = snapshot.Units.NumberFormat;
+        var wholeNumbers = snapshot.Units.MonitoringWholeNumbers == true;
         settings.Decks.TryGetValue(surface.Serial, out var deck);
         var config = DeckInstanceResolver.ResolveFittedConfig(
-            settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical);
+            settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical, surface.Model.HasKeyDisplays, PageKeysOffFor(settings, surface.Serial, surface.Model));
         EvictOrphanedMonitoringEntriesForSerial(surface.Serial, config);
         var page = ClampCurrentPageLocked(surface.Serial, config);
 
@@ -2755,7 +2781,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
                 var keyRef = new MonitoringKeyRef(surface, key, BuildMonitoringKey(surface.Serial, page, slotPath), slot, deck?.Orientation ?? 0, page, slotPath);
                 if (effectiveViewChanged)
                 {
-                    PushMonitoringPlaceholder(keyRef, tempUnit, numberFormat);
+                    PushMonitoringPlaceholder(keyRef, tempUnit, numberFormat, wholeNumbers);
                 }
                 monitoringKeys.Add(keyRef);
                 continue;
@@ -2803,7 +2829,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         foreach (var keyRef in monitoringKeys)
         {
             var sensor = SampleMonitoringHistory(keyRef, sources);
-            PushMonitoringKey(keyRef, sensor, tempUnit, numberFormat);
+            PushMonitoringKey(keyRef, sensor, tempUnit, numberFormat, wholeNumbers);
             _monitoringPaintedThisTick.Add(keyRef.HistoryKey);
         }
 
@@ -2942,19 +2968,31 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
     private DeckConfig LoadConfig(string serial)
     {
         var settings = _store.Load().StreamDeck;
-        var (cols, rows) = ResolveGridLocked(serial);
-        return DeckInstanceResolver.ResolveFittedConfig(settings, DeckInstanceResolver.PhysicalInstanceId(serial), cols, rows, DeckTargetKind.Physical);
+        var model = ResolveModelLocked(serial);
+        var (cols, rows) = model is null ? (5, 3) : (model.Columns, model.Rows);
+        return DeckInstanceResolver.ResolveFittedConfig(settings, DeckInstanceResolver.PhysicalInstanceId(serial), cols, rows, DeckTargetKind.Physical, model?.HasKeyDisplays ?? true, model is null ? null : PageKeysOffFor(settings, serial, model));
     }
+
+    /// <summary>The deck's persisted "Page keys" as the fit applies it on this model.</summary>
+    internal static PageKeysOff? PageKeysOffFor(StreamDeckSettings settings, string serial, StreamDeckModel model) =>
+        model.PageKeysOffFor(settings.Decks.TryGetValue(serial, out var deck) ? deck.PageKeys : null);
 
     /// <summary>Caller must hold _lock.</summary>
     private (int Cols, int Rows) ResolveGridLocked(string serial)
+    {
+        var model = ResolveModelLocked(serial);
+        return model is null ? (5, 3) : (model.Columns, model.Rows);
+    }
+
+    /// <summary>The live surface's model, else the persisted ProductId's. Caller must hold _lock.</summary>
+    private StreamDeckModel? ResolveModelLocked(string serial)
     {
         var model = FindBySerialLocked(serial)?.Model;
         if (model is null && _store.Load().StreamDeck.Decks.TryGetValue(serial, out var deck))
         {
             model = StreamDeckModels.ByProductId(deck.ProductId);
         }
-        return model is null ? (5, 3) : (model.Columns, model.Rows);
+        return model;
     }
 
     /// <summary>The page count of the current Recent Apps view (RecentAppsPagesLocked), matching PushRecentAppsView's own layout so SetNav clamps against pages that actually exist instead of the custom preset's. Caller must hold _lock.</summary>
@@ -3221,43 +3259,76 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
             Data = Convert.ToBase64String(jpeg),
         });
 
-    private void DisconnectAll()
+    private void DisconnectAll(bool keepSimulated = false)
     {
         lock (_lock)
         {
-            var hadSurfaces = _surfaces.Count > 0;
+            var realSerials = new List<string>();
             foreach (var (key, surface) in _surfaces)
             {
                 if (key == SimulatedKey)
                 {
                     continue;
                 }
+                realSerials.Add(surface.Serial);
                 RestoreBrightnessAndResetBeforeDisconnect(surface);
                 StopInputReader(key);
                 surface.Dispose();
             }
-            _surfaces.Clear();
-            _lastKeyStates.Clear();
-            _folderPathsBySerial.Clear();
-            _lastInputAt.Clear();
-            _asleep.Clear();
-            _sleptForLock.Clear();
-            _brightnessRamps.Clear();
-            _anyRampActive = false;
-            _currentPageBySerial.Clear();
-            _heldKeysBySerial.Clear();
-            ClearDialStatesLocked();
-            _activeHolds.Clear();
-            _anyHoldActive = false;
-            _monitoringHistory.Clear();
-            _monitoringLastHash.Clear();
-            _monitoringLastPushedBytes.Clear();
-            _tileBroadcastHash.Clear();
+            var hadSurfaces = keepSimulated ? realSerials.Count > 0 : _surfaces.Count > 0;
+            if (keepSimulated)
+            {
+                // A kept simulated deck keeps its surface and serial-keyed state; only real decks leave.
+                foreach (var key in _surfaces.Keys.Where(k => k != SimulatedKey).ToList())
+                {
+                    _surfaces.Remove(key);
+                    _lastKeyStates.Remove(key);
+                }
+                foreach (var serial in realSerials)
+                {
+                    ForgetSerialLocked(serial);
+                }
+            }
+            else
+            {
+                _surfaces.Clear();
+                _lastKeyStates.Clear();
+                _folderPathsBySerial.Clear();
+                _lastInputAt.Clear();
+                _asleep.Clear();
+                _sleptForLock.Clear();
+                _brightnessRamps.Clear();
+                _anyRampActive = false;
+                _currentPageBySerial.Clear();
+                _heldKeysBySerial.Clear();
+                ClearDialStatesLocked();
+                _activeHolds.Clear();
+                _anyHoldActive = false;
+                _monitoringHistory.Clear();
+                _monitoringLastHash.Clear();
+                _monitoringLastPushedBytes.Clear();
+                _tileBroadcastHash.Clear();
+            }
             if (hadSurfaces)
             {
                 BroadcastDecksChanged(null);
             }
         }
+    }
+
+    /// <summary>Drops one deck's serial-keyed state with the same helpers as the unplug path in ReconcileHidSurfaces. Caller holds _lock.</summary>
+    private void ForgetSerialLocked(string serial)
+    {
+        _folderPathsBySerial.Remove(serial);
+        _lastInputAt.Remove(serial);
+        _asleep.Remove(serial);
+        _sleptForLock.Remove(serial);
+        CancelBrightnessRampLocked(serial);
+        _currentPageBySerial.Remove(serial);
+        _heldKeysBySerial.Remove(serial);
+        RemoveDialStateForSerial(serial);
+        RemoveAllHoldsForSerial(serial);
+        RemoveMonitoringStateForSerial(serial);
     }
 
     /// <summary>Never a literal 0% - the deck may be blanked at runtime brightness 0 by ApplySleepAfterIdle even though its persisted setting is not.</summary>
@@ -3321,6 +3392,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         _hub.OnTopicFirstSubscriber -= OnStreamDeckTilesFirstSubscriber;
         _sessionLock?.LockChanged -= OnSessionLockChanged;
         _keyRenderer.PosterReady -= OnPosterReady;
+        _store.OnChanged -= OnSettingsChanged;
         DisconnectAll();
         // A host stop that is not a process exit leaves IFpsProvider holding
         // this source otherwise, so ETW capture would keep running with no

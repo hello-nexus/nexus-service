@@ -63,13 +63,47 @@ public class OpenRgbNativeDetectorPolicyTests : IDisposable
     }
 
     [Theory]
-    [InlineData("np50")]
-    [InlineData("qseries")]
-    public void Hyte_nexus_detector_is_on_only_where_control_is_on_and_no_native_driver_exists(string handler)
+    [InlineData("np50", "HYTE THICC Q60")]
+    [InlineData("np50", "HYTE Nexus Portal NP50")]
+    [InlineData("qseries", "HYTE THICC Q60")]
+    [InlineData("qseries", "HYTE Nexus Portal NP50")]
+    public void Hyte_nexus_detector_is_on_only_where_control_is_on_and_no_native_driver_exists(string handler, string detector)
     {
-        Assert.Contains("HYTE Nexus", Resolve(h => h == handler, macOS: false));
-        Assert.DoesNotContain("HYTE Nexus", Resolve(h => h == handler, macOS: true));
-        Assert.Contains("HYTE Nexus", Resolve(_ => false, macOS: true));
+        Assert.Contains(detector, Resolve(h => h == handler, macOS: false));
+        Assert.DoesNotContain(detector, Resolve(h => h == handler, macOS: true));
+        Assert.Contains(detector, Resolve(_ => false, macOS: true));
+    }
+
+    [Theory]
+    [InlineData("HYTE THICC Q60")]
+    [InlineData("HYTE Nexus Portal NP50")]
+    public void Every_current_hyte_detector_is_held_off_then_released_in_the_openrgb_config(string detector)
+    {
+        Assert.Contains(detector, OpenRgbProcessManager.BuildDisabledDetectors(macOS: false));
+
+        OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>(), null, Resolve(h => h == "qseries", macOS: false));
+        Assert.True(IsOff(Map(), detector));
+
+        OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>(), null, Resolve(h => h == "qseries", macOS: true));
+        Assert.False(Map().ContainsKey(detector));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_legacy_hyte_nexus_detector_is_never_held_but_a_stale_false_is_cleared(bool macOS)
+    {
+        Assert.DoesNotContain("HYTE Nexus", Resolve(_ => true, macOS));
+        Assert.DoesNotContain("HYTE Nexus", Resolve(_ => false, macOS));
+        Assert.DoesNotContain("HYTE Nexus", OpenRgbProcessManager.BuildDisabledDetectors(macOS));
+
+        File.WriteAllText(Path.Combine(_dir, "OpenRGB.json"),
+            """{"Detectors":{"detectors":{"HYTE Nexus":false,"Unrelated":false}}}""");
+        OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>(), null, Resolve(h => h == "qseries", macOS));
+
+        var map = Map();
+        Assert.False(map.ContainsKey("HYTE Nexus"));
+        Assert.True(IsOff(map, "Unrelated"));
     }
 
     [Fact]
@@ -134,6 +168,28 @@ public class OpenRgbNativeDetectorPolicyTests : IDisposable
     {
         OpenRgbProcessManager.EnsureDetectorOverrides(_dir, new[] { "Corsair Katar Pro" }, null, Array.Empty<string>());
         Assert.True(IsOff(Map(), "Corsair Katar Pro"));
+    }
+
+    [Fact]
+    public void Process_manager_holds_amd_gpu_i2c_detectors_off_only_on_linux()
+    {
+        var held = new OpenRgbProcessManager("missing-exe").ResolveNativeDisabledDetectors();
+
+        foreach (var name in OpenRgbAmdGpuI2cDetectors.Names)
+        {
+            Assert.Equal(OperatingSystem.IsLinux(), held.Contains(name));
+        }
+    }
+
+    [Theory]
+    [InlineData("ASUS ROG STRIX GeForce RTX 4090 Gaming OC")]
+    [InlineData("Gigabyte GeForce RTX 3080 Gaming OC")]
+    [InlineData("MSI GeForce RTX 3070 Gaming Trio")]
+    public void Process_manager_never_holds_nvidia_gpu_i2c_detectors(string name)
+    {
+        var held = new OpenRgbProcessManager("missing-exe").ResolveNativeDisabledDetectors();
+
+        Assert.DoesNotContain(name, held);
     }
 
     [Fact]
@@ -258,6 +314,88 @@ public class OpenRgbNativeDetectorPolicyTests : IDisposable
             if (model.Lighting == Nexus.Service.Peripherals.Nzxt.KrakenLightingProtocol.None) continue;
             Assert.True(KrakenDetectors.ContainsKey(model.ProductId), $"0x{model.ProductId:X4} is lit natively but has no row here");
         }
+    }
+
+    /// <summary>Unlit models count too: their LCD stream shares the HID device an OpenRGB detector would open.</summary>
+    [Fact]
+    public void Every_openrgb_detector_on_a_native_kraken_pid_is_claimed()
+    {
+        var claimed = NativeDetectorClaims.All.Single(c => c.Key == NativeDetectorClaims.Kraken).Detectors;
+        var resolved = Resolve(_ => true);
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "data", "openrgb-supported-devices.json")));
+        var checkedRows = 0;
+        foreach (var row in doc.RootElement.GetProperty("devices").EnumerateArray())
+        {
+            if (!string.Equals(row.GetProperty("vid").GetString(), "0x1E71", StringComparison.OrdinalIgnoreCase)) continue;
+            var pid = Convert.ToInt32(row.GetProperty("pid").GetString(), 16);
+            if (Nexus.Service.Peripherals.Nzxt.KrakenModel.Find(pid) is null) continue;
+            var name = row.GetProperty("name").GetString()!;
+            Assert.Contains(name, claimed);
+            Assert.Contains(name, resolved);
+            checkedRows++;
+        }
+        Assert.True(checkedRows > 0);
+    }
+
+    /// <summary>
+    /// Every VID:PID-keyed OpenRGB detector in the bundled catalog whose VID:PID overlaps a natively
+    /// driven Nexus device (except the original 0x0CF2:0x7750 Lian Li Uni Hub, which only OpenRGB
+    /// drives) must be blocked at the OpenRGB.json detector level so OpenRGB skips it completely.
+    /// </summary>
+    [Fact]
+    public void Every_openrgb_detector_overlapping_a_native_device_is_blocked_at_detector_level()
+    {
+        var nativeIds = Nexus.Service.Peripherals.AllSupportedDevices.All
+            .Where(d => d.Source == "nexus" && d.VendorId.StartsWith("0x", StringComparison.OrdinalIgnoreCase) && d.ProductId.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            .Select(d => (d.VendorId.ToUpperInvariant(), d.ProductId.ToUpperInvariant()))
+            .ToHashSet();
+
+        var disabledOn = Resolve(_ => true);
+        var disabledOff = Resolve(_ => false);
+        OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>(), null, disabledOn);
+        var configMapOn = Map();
+        OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>(), null, disabledOff);
+        var configMapOff = Map();
+
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "data", "openrgb-supported-devices.json")));
+        var checkedRows = 0;
+        foreach (var row in doc.RootElement.GetProperty("devices").EnumerateArray())
+        {
+            var vid = row.GetProperty("vid").GetString();
+            var pid = row.GetProperty("pid").GetString();
+            if (string.IsNullOrEmpty(vid) || string.IsNullOrEmpty(pid)) continue;
+            var key = (vid.ToUpperInvariant(), pid.ToUpperInvariant());
+            if (!nativeIds.Contains(key)) continue;
+            // Original Lian Li Uni Hub (0x0CF2:0x7750) is intentionally OpenRGB-only.
+            if (key == ("0X0CF2", "0X7750")) continue;
+
+            var name = row.GetProperty("name").GetString()!;
+            Assert.Contains(name, AllClaimed);
+            Assert.Contains(name, disabledOn);
+            Assert.Contains(name, disabledOff);
+            Assert.True(IsOff(configMapOn, name), $"Detector '{name}' ({vid}:{pid}) was not written as false in OpenRGB.json (control on)");
+            Assert.True(IsOff(configMapOff, name), $"Detector '{name}' ({vid}:{pid}) was not written as false in OpenRGB.json (control off)");
+            checkedRows++;
+        }
+
+        Assert.True(checkedRows >= 31, $"Expected at least 31 overlapping native detectors, checked {checkedRows}");
+        Assert.True(IsOff(configMapOn, "NZXT Kraken 2024 Plus"));
+        Assert.True(IsOff(configMapOff, "NZXT Kraken 2024 Plus"));
+        Assert.True(IsOff(configMapOn, "Elgato Stream Deck MK.2"));
+    }
+
+    // Detectors whose RGB is intentionally left to OpenRGB (no native RGB driver; for NZXT RGB & Fan
+    // Controller Nexus drives fan channels only and deliberately leaves lighting to OpenRGB).
+    [Theory]
+    [InlineData("NZXT Hue 2")]
+    [InlineData("NZXT RGB & Fan Controller")]
+    [InlineData("Nollie 8 Plus")]
+    [InlineData("Akko 3068B Plus / PC75B Plus")]
+    [InlineData("Akko 3068B Plus / Dukharo VN66 (Vendor)")]
+    public void Upstream_non_native_detectors_are_not_blocked(string detector)
+    {
+        Assert.DoesNotContain(detector, Resolve(_ => true));
+        Assert.DoesNotContain(detector, Resolve(_ => false));
     }
 
     [Theory]

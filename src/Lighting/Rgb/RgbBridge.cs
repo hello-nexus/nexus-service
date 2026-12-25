@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -9,6 +10,7 @@ using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
+using Nexus.Service.Sensors;
 
 namespace Nexus.Service.Lighting.Rgb;
 
@@ -86,6 +88,10 @@ public sealed class RgbBridge : IDisposable
     /// <summary>Watchdog bounces per <see cref="WatchdogWindow"/> before it gives up until the next user rescan.</summary>
     private const int WatchdogMaxBounces = 3;
     private static readonly TimeSpan WatchdogWindow = TimeSpan.FromMinutes(10);
+    /// <summary>A restarted daemon that still lists no controller this long after spawn, with no detection activity for the quiet window, never finished: devices were present before the restart.</summary>
+    private static readonly TimeSpan SettleStallTimeout = TimeSpan.FromSeconds(30);
+    /// <summary>A resume older than this no longer justifies restarting the whole service.</summary>
+    private static readonly TimeSpan SelfRestartWindow = TimeSpan.FromMinutes(15);
 
     // Covers the PawnIO install gate LhmComputer waits on plus the open itself.
     private static readonly TimeSpan LhmEnumerationWait = TimeSpan.FromSeconds(30);
@@ -123,6 +129,30 @@ public sealed class RgbBridge : IDisposable
     private long _watchdogWindowStartTicks;
     private int _watchdogBouncesInWindow;
     private bool _watchdogGaveUp;
+    // Devices listed before the last daemon restart that no settled list has replaced yet; Interlocked.
+    private int _expectedDevices;
+    // Settle-stall restarts spent under the current arming of _expectedDevices; Interlocked.
+    private int _settleStallBounces;
+    // Resume bookkeeping for the service self-restart; Interlocked.
+    private long _resumeTicks;
+    private int _devicesAtResume;
+    private long _selfRestartResumeTicks;
+    private long _selfRestartRefusedResume;
+    private long _heldDiagResume;
+    private long _quiesceProbeResume;
+    private int _selfRestartDeciding;
+    private int _bounceCount;
+
+    /// <summary>Daemon restarts decided so far; tests read it to prove a refusal without waiting.</summary>
+    internal int BounceCount => Volatile.Read(ref _bounceCount);
+
+    /// <summary>The settle-stall recovery needs the SMBus mutex, which exists only on Windows; elsewhere restarts behave as before it.</summary>
+    internal bool SettleStallEnabled { get; set; } = OperatingSystem.IsWindows();
+    internal bool SelfRestartDeciding => Volatile.Read(ref _selfRestartDeciding) != 0;
+    /// <summary>Restarts the service; the argument names what triggered it. Null where self-restart is not wired.</summary>
+    internal Func<string, bool>? SelfRestart { get; set; }
+    /// <summary>Clock for the detection-activity and settle-stall gates, replaceable so tests need no wall-clock waits.</summary>
+    internal Func<long> NowTicks { get; set; } = () => DateTime.UtcNow.Ticks;
     /// <summary>Test stand-in for both the watchdog's uptime and the reconnect's time since spawn (the process manager is sealed).</summary>
     internal Func<TimeSpan>? DaemonUptimeProbe { get; set; }
     private long _lastBounceTicks;         // DateTime.UtcNow.Ticks; updated via Interlocked
@@ -139,6 +169,9 @@ public sealed class RgbBridge : IDisposable
     // A re-detect asked for while a pass was running, which a rescan would skip; replayed on COMPLETE. Guarded by _lock.
     private string? _deferredRedetectReason;
     private bool _deferredDetectorsChanged;
+    // A release asked for by a device leaving Nexus control. Sticky: it survives a re-detect that is skipped or
+    // deferred and a bounce that lands first, and clears only when a stop that carried it was sent or a rescan took it.
+    private int _pendingRelease;
     // Completed and replaced on every committed list, so a USB arrival can wait for the device to show up.
     private TaskCompletionSource _listCommitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _refreshPending;           // 0 = idle, 1 = refresh scheduled/running
@@ -207,13 +240,55 @@ public sealed class RgbBridge : IDisposable
     // Per-physical-device colour buffers. When a motherboard is split into zones
     // in the engine, each zone's DeviceFrame writes its slice into this buffer
     // at the zone's LED offset; the whole physical device is then pushed once.
-    // ConcurrentDictionary so the 30fps OnFrame reader can't tear when
-    // SyncPhysicalBuffers mutates on the refresh thread.
-    private readonly ConcurrentDictionary<int, RgbColor[]> _physBuffers = new();
+    // One snapshot, never mutated after construction except for the colours inside the buffer arrays: the
+    // buffers and everything derived from the list they were sized from travel together, so a reader that
+    // takes it once sees skip set, caps and buffers from the same device list.
+    private sealed class PhysicalState
+    {
+        public static readonly PhysicalState Empty = new(
+            Array.Empty<RgbDevice>(),
+            System.Collections.Frozen.FrozenDictionary<int, RgbColor[]>.Empty,
+            new HashSet<int>(),
+            new Dictionary<string, int>(),
+            new Dictionary<int, string>());
+
+        public PhysicalState(
+            IReadOnlyList<RgbDevice> devices,
+            IReadOnlyDictionary<int, RgbColor[]> buffers,
+            IReadOnlySet<int> saveOnly,
+            IReadOnlyDictionary<string, int> defaultRatesHz,
+            IReadOnlyDictionary<int, string> stableIds)
+        {
+            Devices = devices;
+            Buffers = buffers;
+            SaveOnly = saveOnly;
+            DefaultRatesHz = defaultRatesHz;
+            StableIds = stableIds;
+        }
+
+        public IReadOnlyList<RgbDevice> Devices { get; }
+        public IReadOnlyDictionary<int, RgbColor[]> Buffers { get; }
+        public IReadOnlySet<int> SaveOnly { get; }
+        public IReadOnlyDictionary<string, int> DefaultRatesHz { get; }
+        public IReadOnlyDictionary<int, string> StableIds { get; }
+    }
+
+    // Bumped when a reconnect resets the snapshot; a refresh that fetched under an older value installs nothing.
+    private int _connectionGen;
+    // The newest list a refresh fetched, installed or not, so the shutdown skip covers it before it is published.
+    private volatile IReadOnlyList<RgbDevice> _fetchedList = Array.Empty<RgbDevice>();
+
+    // A frame set a refresh published but whose list it could not commit (a reconnect landed in
+    // between). Announced with the next committed list, even if that one's frames are identical.
+    // Only touched inside the refresh semaphore.
+    private bool _deviceSetAnnouncePending;
+
+    private volatile PhysicalState _phys = PhysicalState.Empty;
 
     // Dedup + heartbeat, mirroring Slv3LightingFrameWriter's _lastSent /
     // _lastPushTicks. A frame identical to the last one pushed is skipped, but
-    // every device is re-pushed at least every HeartbeatMs regardless, so a
+    // every device except a save-only one (see PhysicalState.SaveOnly) is re-pushed at
+    // least every HeartbeatMs regardless, so a
     // device that silently lost state - direct-mode timeout, USB
     // re-enumeration, another OpenRGB client writing over us - still self-heals
     // the way the unconditional 30fps push did, just a second later instead of
@@ -222,10 +297,12 @@ public sealed class RgbBridge : IDisposable
     private readonly ConcurrentDictionary<int, RgbColor[]> _lastPushed = new();
     private readonly ConcurrentDictionary<int, long> _lastPushTicks = new();
     private const long HeartbeatMs = 1000;
+    internal const int EVisionDefaultCapHz = RgbDevice.EVisionDefaultCapHz;
+    internal const int DygmaDefaultCapHz = RgbDevice.DygmaDefaultCapHz;
+    internal IReadOnlyDictionary<string, int> DefaultRatesHz => _phys.DefaultRatesHz;
+    internal bool IsSaveOnlyPhysical(int physIdx) => _phys.SaveOnly.Contains(physIdx);
     // Physical index -> user cap in Hz for devices that have one, rebuilt every frame.
     private readonly Dictionary<int, int> _physCapsHz = new();
-    // Physical index -> stable OpenRGB device id, the key LightingMaxRates uses. Replaced wholesale on device-set change.
-    private volatile Dictionary<int, string> _physStableIds = new();
     private readonly PushRateLimiter<int> _pushLimiter = new();
     // Reused across frames - set of physical indices that had at least one zone
     // written in the current OnFrame. Cleared at the start of every frame.
@@ -248,6 +325,21 @@ public sealed class RgbBridge : IDisposable
     /// <summary>Raised when the engine's frame set changes (a device or zone appears, goes away, or gains its LEDs), under the refresh lock, and after a contributor change even when the frame set did not change, outside the lock; handlers must not block.</summary>
     public event Action? DeviceSetChanged;
 
+    /// <summary>Raised when the daemon's controllers may have been recreated without the device set changing: a new daemon connection, or a finished detection pass. Handlers must not block.</summary>
+    public event Action? DaemonStateReset;
+
+    private void RaiseDaemonStateReset()
+    {
+        try
+        {
+            DaemonStateReset?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[rgb-bridge] daemon state reset handler failed: {ex.Message}");
+        }
+    }
+
     /// <summary>Raised once per refresh pass after a resize it sent shows its new count in the re-read, so views recount even though the device set did not change.</summary>
     public event Action? ZoneResizeApplied;
 
@@ -261,16 +353,19 @@ public sealed class RgbBridge : IDisposable
     private readonly FeatureGates _gates;
     private readonly Nexus.Service.Devices.DeviceControlGate? _controlGate;
     private readonly Nexus.Service.Peripherals.Hid.IHidEnumerator? _hid;
+    private readonly Nexus.Service.Lighting.Scene.LightingSceneStore? _sceneStore;
 
     public RgbBridge(OpenRgbProcessManager proc, IRgbController controller, LightingEngine engine, IConfigStore store, IUsbEnumerator usb,
         IEnumerable<ILightingFrameContributor>? frameContributors = null,
         Nexus.Service.Lighting.Mappings.ContributorFrameLayouts? contributorLayouts = null,
         FeatureGates? gates = null,
         Nexus.Service.Devices.DeviceControlGate? controlGate = null,
-        Nexus.Service.Peripherals.Hid.IHidEnumerator? hid = null)
+        Nexus.Service.Peripherals.Hid.IHidEnumerator? hid = null,
+        Nexus.Service.Lighting.Scene.LightingSceneStore? sceneStore = null)
     {
         _proc = proc;
         _hid = hid;
+        _sceneStore = sceneStore;
         _controller = controller;
         _engine = engine;
         _store = store;
@@ -300,6 +395,8 @@ public sealed class RgbBridge : IDisposable
         _controller.DetectionStateChanged += OnDetectionStateChanged;
         _controller.DetectionProgress += OnDetectionProgress;
         _controller.WriteRejected += OnWriteRejected;
+        LhmWalkWatch.Shared.Stalled += OnLhmWalkStalled;
+        _store.OnChanged += OnStoreChangedRestoreOff;
         // Last: the handler runs on the caller's thread and reads this instance.
         if (controlGate is { } gate)
         {
@@ -317,13 +414,23 @@ public sealed class RgbBridge : IDisposable
         if (string.Equals(handlerId, Nexus.Service.Devices.Handlers.SmbusDramHandler.HandlerId, StringComparison.OrdinalIgnoreCase))
         {
             ServiceLog.Info($"[rgb-bridge] SMBus DRAM detectors {(enabled ? "re-enabled" : "disabled")}: Nexus Control for the memory device turned {(enabled ? "on" : "off")}");
-            Redetect("smbus-dram-gate", detectorsChanged: true);
+            Redetect("smbus-dram-gate", detectorsChanged: true, release: !enabled);
             return;
         }
         if (NativeDetectorClaims.AffectsDetectors(handlerId) && _proc.NativeDetectorSetChanged())
         {
             ServiceLog.Info($"[rgb-bridge] native driver '{handlerId}' turned {(enabled ? "on" : "off")}: its OpenRGB detector follows");
             Redetect("native-driver-gate", detectorsChanged: true);
+        }
+    }
+
+    /// <summary>The AMD graphics card lighting switch moved the force-disabled detector set; re-detect when it did.</summary>
+    public void OnAmdGpuLightingChanged()
+    {
+        if (_proc.NativeDetectorSetChanged())
+        {
+            ServiceLog.Info("[rgb-bridge] AMD graphics card lighting setting changed: GPU detectors follow");
+            Redetect("amd-gpu-lighting", detectorsChanged: true);
         }
     }
 
@@ -367,6 +474,9 @@ public sealed class RgbBridge : IDisposable
     }
 
     public bool IsConnected => _controller.IsConnected;
+
+    /// <summary>Ids of this bridge's own OpenRGB frames as of the last refresh.</summary>
+    internal IReadOnlySet<string> BridgeFrameIds => _bridgeFrameIds;
 
     /// <summary>
     /// Bring the bridge online. Idempotent. Non-blocking - the actual subprocess
@@ -424,9 +534,18 @@ public sealed class RgbBridge : IDisposable
         _engine.OnFrame += newFrameHandler;
         _controller.DeviceListChanged += newDeviceListHandler;
 
+        // First-party frames do not wait on the daemon, which may never come up. Detached from
+        // pendingStart: shutdown awaits that task, and it must never queue behind the refresh semaphore.
+        _ = Task.Run(async () =>
+        {
+            try
+            { await RefreshDevicesAsync().ConfigureAwait(false); }
+            catch (Exception ex) { ServiceLog.Warn($"[rgb-bridge] initial contributor publish failed: {ex.Message}"); }
+        });
+
         var pendingStart = Task.Run(async () =>
         {
-            await Nexus.Service.Lifecycle.StartupDelayGate.WaitAsync().ConfigureAwait(false);
+            await Nexus.Service.Lifecycle.StartupDelayGate.Default.WaitAsync().ConfigureAwait(false);
 
             // OpenRGB reaches DIMM RGB controllers over the SMBus through
             // PawnIO, and its detection runs exactly once - a bus probe that
@@ -461,6 +580,7 @@ public sealed class RgbBridge : IDisposable
             Volatile.Write(ref _detectionStartedSeen, 0);
             MarkDetectionActivity();
 
+            _proc.ResetLoaderFailures();
             _proc.Start();
 
             _ = Task.Run(EnsureConnectedAsync);
@@ -474,11 +594,84 @@ public sealed class RgbBridge : IDisposable
     }
 
     /// <summary>
-    /// Take the bridge offline: disconnect from the SDK server and hard-kill the
-    /// subprocess. Nothing is written to hardware here - a caller that needs the
-    /// devices dark awaits <see cref="BlackoutAsync"/> first.
+    /// Longest the daemon gets, from the start of a stop, to finish its pending device writes, hand its devices
+    /// back to hardware mode and exit before it is killed. The daemon runs that controller cleanup inside the
+    /// drain budget it is sent, and its own in-flight cap is longer, so this stays below that cap. A caller with a
+    /// hard cap of its own gets less: <see cref="DaemonStopBudget"/> derives that from what a missed deadline still costs.
     /// </summary>
-    public void Deactivate()
+    internal static readonly TimeSpan DaemonExitDeadline = TimeSpan.FromMilliseconds(2000);
+    // What the daemon leaves itself below the deadline, so its own exit lands before the kill.
+    internal static readonly TimeSpan DaemonExitMargin = TimeSpan.FromMilliseconds(250);
+    // Longest a stop spends restoring a dropped session before it gives up and kills the daemon.
+    internal static readonly TimeSpan ExitReconnectBound = TimeSpan.FromMilliseconds(300);
+    // The least budget worth sending; the daemon's own floor is the same.
+    internal static readonly TimeSpan DaemonDrainFloor = TimeSpan.FromMilliseconds(50);
+    // Covers the stop task's other steps: waiting for a deferred spawn, the process kill and the socket close.
+    private static readonly TimeSpan StopTaskSlack = TimeSpan.FromSeconds(4);
+
+    /// <summary>
+    /// Stops the daemon so the device writes it already holds still reach the hardware: freeze frame
+    /// output and ask it to drain the frames it holds, finish its controller writes and exit; it is killed
+    /// only if it has not exited by <see cref="DaemonExitDeadline"/>. <paramref name="release"/> also has it hand
+    /// every device back to hardware mode, and is set only where devices leave Nexus control while the PC keeps running, and on uninstall. Waiting for the frames' ACKs first would
+    /// spend the budget on a controller whose write blocks the daemon's packet handler. Never throws.
+    /// </summary>
+    internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonAsync(bool graceful = true, TimeSpan? deadline = null, bool release = false)
+    {
+        // A caller with a hard cap of its own passes what is left of it, so the sequence fits whatever the daemon does.
+        var limit = deadline is { } d && d < DaemonExitDeadline ? d : DaemonExitDeadline;
+        var started = Stopwatch.StartNew();
+        return _proc.StopGracefulAsync(!graceful ? null : async ct =>
+        {
+            // A dropped connection to a live daemon is not a reason to kill it: the request needs a session, and a
+            // restart that follows a refused rescan or settings write often arrives after the session closed.
+            // Bounded well under the deadline: a wedged daemon that also dropped the session must still be killed promptly.
+            if (!_controller.IsConnected)
+            {
+                using var reconnect = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                reconnect.CancelAfter(ExitReconnectBound);
+                try
+                { await _controller.ReconnectForExitAsync(reconnect.Token).ConfigureAwait(false); }
+                catch { }
+            }
+            return await _controller.RequestGracefulExitAsync(() =>
+            {
+                // Evaluated right before the packet is written, so the send lock and a busy client thread
+                // have already taken their share of the deadline.
+                var budget = limit - started.Elapsed - DaemonExitMargin;
+                return budget > DaemonDrainFloor ? budget : DaemonDrainFloor;
+            }, ct, release).ConfigureAwait(false);
+        }, limit, release);
+    }
+
+    /// <summary>
+    /// Fast-teardown daemon stop for Windows service stop, tray quit in service mode, and OS shutdown.
+    /// Uses what remains of the teardown cap; falls back to an immediate kill only when too little
+    /// budget remains for a graceful exit plus its kill tail. Full release runs only when an uninstall
+    /// marker is present; normal exits send a drain exit so the daemon hands back Corsair V2 mice
+    /// without releasing other controllers.
+    /// </summary>
+    internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonForShutdownAsync(
+        bool osShutdown,
+        TimeSpan elapsed,
+        Func<bool>? consumeReleaseMarker = null,
+        TimeSpan? reserve = null)
+    {
+        _proc.LatchShutdown();
+        var cap = osShutdown
+            ? Lifecycle.HostShutdown.OsShutdownTeardownBudget
+            : Lifecycle.HostShutdown.FastTeardownBudget;
+        var deadline = DaemonStopBudget.Deadline(cap, elapsed, DaemonExitDeadline, reserve);
+        var release = deadline is not null && (consumeReleaseMarker ?? DaemonReleaseMarker.TryConsume)();
+        return StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: release);
+    }
+
+    /// <summary>
+    /// Take the bridge offline: disconnect from the SDK server and stop the
+    /// subprocess (<see cref="StopDaemonAsync"/>). Nothing new is written to hardware here - a caller
+    /// that needs the devices dark awaits <see cref="BlackoutAsync"/> first.
+    /// </summary>
+    public void Deactivate(bool release = false)
     {
         Action<ReadOnlyMemory<byte>>? frameHandler;
         Action? deviceListHandler;
@@ -499,6 +692,9 @@ public sealed class RgbBridge : IDisposable
             cts = _refreshCts;
             _refreshCts = null;
             _devices = Array.Empty<RgbDevice>();
+            // The next activation must not republish this session's OpenRGB frames before a daemon exists.
+            _bridgeFrameIds = new HashSet<string>(StringComparer.Ordinal);
+            DisarmSettleStall();
             // Views counted the emptied list on the restart broadcast; the first refresh after Activate must re-announce even an unchanged set.
             _frameIdSignature = "";
             _directModeApplied = new();
@@ -539,8 +735,10 @@ public sealed class RgbBridge : IDisposable
                 { await pendingStart.ConfigureAwait(false); }
                 catch { }
             }
-            // Kill before disconnect: the kill is what frees a request parked on a silent daemon.
-            _proc.Stop();
+            // OpenRGB drives DIMM RGB over the SMBus shared with SPD hubs and PMICs; the last
+            // queued frame must land before the daemon goes, or a kill can cut a transaction.
+            // Stop before disconnect: the exit (or the kill behind its deadline) is what frees a request parked on a silent daemon.
+            await StopDaemonAsync(release: release).ConfigureAwait(false);
             try
             { await _controller.DisconnectAsync().ConfigureAwait(false); }
             catch { }
@@ -557,7 +755,9 @@ public sealed class RgbBridge : IDisposable
     /// Block until the shutdown task from the last <see cref="Deactivate"/> has
     /// finished (socket closed, process killed). No-op if nothing is in flight.
     /// </summary>
-    public void AwaitShutdown()
+    public void AwaitShutdown() => AwaitShutdown(Timeout.InfiniteTimeSpan);
+
+    internal void AwaitShutdown(TimeSpan timeout)
     {
         Task? task;
         lock (_lock)
@@ -565,13 +765,15 @@ public sealed class RgbBridge : IDisposable
         if (task is not null)
         {
             try
-            { task.GetAwaiter().GetResult(); }
+            { task.Wait(timeout); }
             catch { }
         }
     }
 
-    /// <summary>Physicals holding a frame buffer, which a blackout is limited to; populated after <see cref="Devices"/> is committed, not with it.</summary>
-    internal int PhysicalBufferCount => _physBuffers.Count;
+    /// <summary>Physicals holding a frame buffer, which a blackout is limited to; populated before <see cref="Devices"/> is committed.</summary>
+    internal int PhysicalBufferCount => _phys.Buffers.Count;
+
+    internal IReadOnlyCollection<int> PhysicalBufferAddresses => _phys.Buffers.Keys.ToArray();
 
     /// <summary>
     /// Pushes an all-black frame to every device this bridge drives and AWAITS
@@ -591,10 +793,110 @@ public sealed class RgbBridge : IDisposable
     /// of the partial one a rescan leaves, and reports what it wrote. A wait that
     /// runs out, or a null deadline, still pushes to the devices known by then.
     /// </summary>
-    internal Task<BlackoutReport> BlackoutSettledAsync(DateTime? settleUntilUtc, CancellationToken ct = default)
-        => BlackoutCoreAsync(settleUntilUtc, ct);
+    internal Task<BlackoutReport> BlackoutSettledAsync(DateTime? settleUntilUtc, CancellationToken ct = default, bool persistOff = false)
+        => BlackoutCoreAsync(settleUntilUtc, ct, persistOff);
+
+    private volatile bool _shutdownBlankStarted;
+    private readonly HashSet<string> _shutdownSkipLogged = new();
+    private (IReadOnlyList<RgbDevice> Sized, IReadOnlyList<RgbDevice> Published, IReadOnlyList<RgbDevice> Fetched, IReadOnlySet<int> Addresses) _shutdownSkipCache =
+        (Array.Empty<RgbDevice>(), Array.Empty<RgbDevice>(), Array.Empty<RgbDevice>(), new HashSet<int>());
+
+    /// <summary>
+    /// Called when the OS-shutdown blank begins. From here to process exit no push, mode set or
+    /// resize reaches the controllers <see cref="SkipsBlackoutOnOsShutdown"/> matches: a write
+    /// racing the power-off leaves some boards failing POST. Matching is by device identity and
+    /// re-evaluated against the current list, so a re-detect that reorders addresses is followed.
+    /// </summary>
+    internal void BeginShutdownBlank()
+    {
+        _shutdownBlankStarted = true;
+        _ = ShutdownSkipAddresses(_phys);
+    }
+
+    /// <summary>Lifts <see cref="BeginShutdownBlank"/> when a Linux shutdown is cancelled after it began.</summary>
+    internal void EndShutdownBlank() => _shutdownBlankStarted = false;
+
+    /// <summary>
+    /// Addresses any of three lists marks as skipped: the one <paramref name="phys"/> was sized from, the published
+    /// one, and the newest one a refresh fetched. A push is judged by all of them, so a refresh or a reconnect in
+    /// flight can never leave an address unprotected that either list names.
+    /// </summary>
+    private IReadOnlySet<int> ShutdownSkipAddresses(PhysicalState phys)
+    {
+        if (!_shutdownBlankStarted)
+        {
+            return EmptyAddresses;
+        }
+        var sized = phys.Devices;
+        var published = Devices;
+        var fetched = _fetchedList;
+        lock (_shutdownSkipLogged)
+        {
+            var cache = _shutdownSkipCache;
+            if (ReferenceEquals(cache.Sized, sized) && ReferenceEquals(cache.Published, published) && ReferenceEquals(cache.Fetched, fetched))
+            {
+                return cache.Addresses;
+            }
+            var next = new HashSet<int>();
+            var added = new List<string>();
+            foreach (var list in new[] { sized, published, fetched })
+            {
+                foreach (var d in list)
+                {
+                    if (SkipsBlackoutOnOsShutdown(d))
+                    {
+                        next.Add(d.Address);
+                        if (_shutdownSkipLogged.Add(d.Location))
+                        {
+                            added.Add(d.Name);
+                        }
+                    }
+                }
+            }
+            _shutdownSkipCache = (sized, published, fetched, next);
+            if (added.Count > 0)
+            {
+                ServiceLog.Info($"[rgb-bridge] shutdown blank skips {string.Join(", ", added)}");
+            }
+            return next;
+        }
+    }
+
+    private static readonly IReadOnlySet<int> EmptyAddresses = new HashSet<int>();
+
+    private bool SkipsWriteDuringShutdown(RgbDevice d) => _shutdownBlankStarted && SkipsBlackoutOnOsShutdown(d);
+
+    private bool SkipsWriteDuringShutdown(IReadOnlyList<RgbDevice> devices, int address)
+    {
+        if (!_shutdownBlankStarted)
+        {
+            return false;
+        }
+        foreach (var d in devices)
+        {
+            if (d.Address == address && SkipsBlackoutOnOsShutdown(d))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Controllers whose last-moment write races the power-off: the Fusion 2 USB motherboard controller and the Fusion 2 Blackwell GPU controller.</summary>
+    internal static bool SkipsBlackoutOnOsShutdown(RgbDevice d)
+    {
+        if (!string.Equals(d.Vendor, "Gigabyte", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return d.Location.Contains("VID_048D&PID_5711", StringComparison.OrdinalIgnoreCase)
+            || (d.Location.StartsWith("I2C:", StringComparison.Ordinal)
+                && d.Location.EndsWith(", address 0x75", StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>True while a detection pass or the refresh that commits its device list is outstanding; a rescan with no COMPLETE past the stall limit no longer counts.</summary>
+    internal bool DeviceListIsSettling => DeviceListSettling();
+
     private bool DeviceListSettling()
     {
         var requested = Interlocked.Read(ref _redetectRequestedTicks);
@@ -605,7 +907,7 @@ public sealed class RgbBridge : IDisposable
             || _refreshSemaphore.CurrentCount == 0;
     }
 
-    private async Task<BlackoutReport> BlackoutCoreAsync(DateTime? settleUntilUtc, CancellationToken ct)
+    private async Task<BlackoutReport> BlackoutCoreAsync(DateTime? settleUntilUtc, CancellationToken ct, bool persistOff = false)
     {
         if (!IsActive)
         {
@@ -639,16 +941,18 @@ public sealed class RgbBridge : IDisposable
         }
         if (!_controller.IsConnected)
         {
-            return new BlackoutReport(0, _physBuffers.Count, BlackoutSkip.Disconnected);
+            return new BlackoutReport(0, _phys.Buffers.Count, BlackoutSkip.Disconnected);
         }
         var pushed = 0;
-        var known = _physBuffers.Count;
+        var phys = _phys;
+        var shutdownSkips = ShutdownSkipAddresses(phys);
+        var known = phys.Buffers.Count - phys.Buffers.Keys.Count(shutdownSkips.Contains);
         // Local scratch, not the _physFullyUncontrolled field OnFrame owns:
         // this runs on the power-event thread while the engine may still tick.
         var fullyUncontrolled = new Dictionary<int, bool>();
         ComputeFullyUncontrolledPhysicals(
             _engine.Devices, _bridgeFrameIds, _store.Load().Devices.UncontrolledLightingDevices, fullyUncontrolled);
-        foreach (var kv in _physBuffers)
+        foreach (var kv in phys.Buffers)
         {
             // PushFrameAsync swallows its own failures (cancellation included)
             // and drops the socket, so this is the only place the budget is
@@ -663,6 +967,10 @@ public sealed class RgbBridge : IDisposable
             {
                 continue;
             }
+            if (shutdownSkips.Contains(kv.Key))
+            {
+                continue;
+            }
             var buffer = kv.Value;
             Array.Clear(buffer, 0, buffer.Length);
             await _controller.PushFrameAsync(kv.Key, buffer, ct).ConfigureAwait(false);
@@ -673,7 +981,232 @@ public sealed class RgbBridge : IDisposable
         // baselines so the first frame after resume always reaches hardware.
         _lastPushed.Clear();
         _lastPushTicks.Clear();
-        return new BlackoutReport(pushed, known, unsettled ? BlackoutSkip.Unsettled : BlackoutSkip.None);
+        var (persisted, persistTargets) = persistOff
+            ? await PersistOffOnShutdownAsync(fullyUncontrolled, shutdownSkips, phys.Devices, ct).ConfigureAwait(false)
+            : (0, 0);
+        return new BlackoutReport(pushed, known, unsettled ? BlackoutSkip.Unsettled : BlackoutSkip.None, persisted, persistTargets);
+    }
+
+    /// <summary>
+    /// OS shutdown only: commits "Off" to the Logitech G560 itself. Its live black is volatile and does
+    /// not hold once the host stops feeding it, so the speaker's LEDs stay lit through power-off. Each
+    /// save awaits the daemon's ACK, which comes after the controller thread ran it. The next start
+    /// takes the speaker back through the normal direct-mode claim. Bounded by <paramref name="ct"/>.
+    /// </summary>
+    private async Task<(int Persisted, int Targets)> PersistOffOnShutdownAsync(
+        Dictionary<int, bool> fullyUncontrolled, IReadOnlySet<int> shutdownSkips, IReadOnlyList<RgbDevice> targetsFrom, CancellationToken ct)
+    {
+        // A restore still running must finish first, or it could land after this Off and undo it.
+        try { await _restoreGate.WaitAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return (0, 0); }
+        try
+        {
+            return await PersistOffHoldingGateAsync(fullyUncontrolled, shutdownSkips, targetsFrom, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _restoreGate.Release();
+        }
+    }
+
+    private async Task<(int Persisted, int Targets)> PersistOffHoldingGateAsync(
+        Dictionary<int, bool> fullyUncontrolled, IReadOnlySet<int> shutdownSkips, IReadOnlyList<RgbDevice> targetsFrom, CancellationToken ct)
+    {
+        var persisted = 0;
+        var targets = 0;
+        foreach (var device in targetsFrom)
+        {
+            if (!device.IsLogitechG560
+                || shutdownSkips.Contains(device.Address)
+                || (fullyUncontrolled.TryGetValue(device.Address, out var skip) && skip)
+                || device.FindOffMode() is not { } off)
+            {
+                continue;
+            }
+            targets++;
+            try
+            {
+                if (_controller.IsConnected && await _controller.SaveModeAsync(device.Address, off, ct).ConfigureAwait(false))
+                {
+                    persisted++;
+                    var id = device.StableId;
+                    _store.Update(st =>
+                    {
+                        if (!st.Devices.OffSavedLightingDevices.Contains(id))
+                        {
+                            st.Devices.OffSavedLightingDevices = [.. st.Devices.OffSavedLightingDevices, id];
+                        }
+                    });
+                    _store.FlushNow();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+        return (persisted, targets);
+    }
+
+    private readonly SemaphoreSlim _restoreGate = new(1, 1);
+
+    private string? _restoreSeen;
+    private int _restorePending;
+
+    /// <summary>The latest queued background restore, for tests to await.</summary>
+    internal Task PendingRestore { get; private set; } = Task.CompletedTask;
+
+    /// <summary>The deferred OpenRGB spawn the last <see cref="Activate"/> scheduled; it resets the loader-failure count.</summary>
+    internal Task PendingStart
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _pendingStart ?? Task.CompletedTask;
+            }
+        }
+    }
+
+    private void OnStoreChangedRestoreOff()
+    {
+        if (!IsActive)
+        {
+            return;
+        }
+        var settings = _store.Load();
+        if (settings.Devices.OffSavedLightingDevices.Count == 0)
+        {
+            return;
+        }
+        var key = $"{settings.Lighting.SleepBlackout}|{string.Join('\n', settings.Devices.UncontrolledLightingDevices)}";
+        if (Interlocked.Exchange(ref _restoreSeen, key) == key)
+        {
+            return;
+        }
+        QueueRestore();
+    }
+
+    /// <summary>At most one run waits behind the one in flight; a change that lands mid-run schedules the next.</summary>
+    private void QueueRestore()
+    {
+        if (Interlocked.Exchange(ref _restorePending, 1) == 1)
+        {
+            return;
+        }
+        PendingRestore = Task.Run(async () =>
+        {
+            try
+            {
+                Volatile.Write(ref _restorePending, 0);
+                using var cts = new CancellationTokenSource(RestoreOffBudget);
+                await RestoreSavedOffAsync(lightingOff: false, cts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                ServiceLog.Warn($"[rgb-bridge] restoring saved off failed: {ex.Message}");
+            }
+        });
+    }
+
+    private static readonly TimeSpan RestoreOffBudget = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan LightingOffRestoreBudget = TimeSpan.FromSeconds(2);
+
+    /// <summary>Lighting feature turned off: the daemon is about to stop, so undo any saved Off first. Skips at once when nothing is flagged or the daemon is not connected; a failure keeps the flag.</summary>
+    internal void RestoreSavedOffForLightingOff()
+    {
+        if (_store.Load().Devices.OffSavedLightingDevices.Count == 0)
+        {
+            return;
+        }
+        if (!_controller.IsConnected)
+        {
+            ServiceLog.Warn("[rgb-bridge] saved off on the G560 not undone for lighting-off: OpenRGB is not connected");
+            return;
+        }
+        try
+        {
+            using var cts = new CancellationTokenSource(LightingOffRestoreBudget);
+            RestoreSavedOffAsync(lightingOff: true, cts.Token).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[rgb-bridge] restoring saved off on lighting-off failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Undoes a shutdown-saved Off on each flagged G560 that Nexus no longer drives for a blackout: sleep
+    /// blackout off, the device uncontrolled, or <paramref name="lightingOff"/>. See
+    /// <see cref="RgbDevice.FindRestoreMode"/> for the mode; the reported active_mode is not used because the
+    /// daemon never sets it for this controller. The flag clears only on the daemon's ACK.
+    /// </summary>
+    internal async Task<int> RestoreSavedOffAsync(bool lightingOff, CancellationToken ct)
+    {
+        await _restoreGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var settings = _store.Load();
+            var saved = settings.Devices.OffSavedLightingDevices;
+            if (saved.Count == 0 || !_controller.IsConnected)
+            {
+                return 0;
+            }
+            var blackoutOff = !settings.Lighting.SleepBlackout;
+            var restored = 0;
+            foreach (var device in Devices)
+            {
+                var id = device.StableId;
+                if (!device.IsLogitechG560
+                    || !saved.Contains(id)
+                    || !(lightingOff || blackoutOff || OpenRgbZoneSupport.IsFullyUncontrolled(device, settings)))
+                {
+                    continue;
+                }
+                if (device.FindRestoreMode() is not { } mode)
+                {
+                    ServiceLog.Warn($"[rgb-bridge] saved off on {id} not undone: the controller lists no colors-none mode");
+                    continue;
+                }
+                // The effect saved must read black to fall back to the factory cycle, and the daemon saves what is in its LED buffer.
+                var blackLength = _phys.Buffers.TryGetValue(device.Address, out var live) ? live.Length : device.LedCount;
+                await _controller.PushFrameAsync(device.Address, new RgbColor[blackLength], ct).ConfigureAwait(false);
+                if (!await _controller.SaveModeAsync(device.Address, mode, ct).ConfigureAwait(false))
+                {
+                    ServiceLog.Warn($"[rgb-bridge] saved off on {id} not undone: the save was not acknowledged");
+                    continue;
+                }
+                _store.Update(st => st.Devices.OffSavedLightingDevices = st.Devices.OffSavedLightingDevices.FindAll(x => x != id));
+                _store.FlushNow();
+                // The save made the restored effect the daemon's active mode; a device Nexus still drives must go back to direct
+                // or every frame replays that effect.
+                lock (_lock)
+                {
+                    _directModeApplied.Remove(device.Address);
+                }
+                if (!lightingOff && !OpenRgbZoneSupport.IsFullyUncontrolled(device, settings))
+                {
+                    try
+                    {
+                        await _controller.SetDirectModeAsync(device, ct).ConfigureAwait(false);
+                        lock (_lock)
+                        {
+                            _directModeApplied.Add(device.Address);
+                        }
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        ServiceLog.Warn($"[rgb-bridge] direct mode after restoring {id} failed: {ex.Message}");
+                    }
+                }
+                restored++;
+            }
+            return restored;
+        }
+        finally
+        {
+            _restoreGate.Release();
+        }
     }
 
     /// <summary>
@@ -682,8 +1215,15 @@ public sealed class RgbBridge : IDisposable
     /// </summary>
     public void OnSystemResume()
     {
+        int known;
         lock (_lock)
-        { ResetWatchdogLocked(); }
+        {
+            ResetWatchdogLocked();
+            // A second resume before the daemon relisted must not forget the devices the first one knew.
+            known = Math.Max(_devices.Count, Volatile.Read(ref _expectedDevices));
+        }
+        Volatile.Write(ref _devicesAtResume, known);
+        Interlocked.Exchange(ref _resumeTicks, NowTicks());
         BounceSubprocess("system-resume");
     }
 
@@ -788,8 +1328,12 @@ public sealed class RgbBridge : IDisposable
     /// connection, the daemon refuses, or the previous pass never completed
     /// (a wedged pass makes every later rescan a no-op).
     /// </summary>
-    private void Redetect(string reason, bool detectorsChanged)
+    private void Redetect(string reason, bool detectorsChanged, bool release = false)
     {
+        if (release)
+        {
+            Volatile.Write(ref _pendingRelease, 1);
+        }
         if (RefuseRestartDuringShutdown(reason))
         {
             return;
@@ -810,7 +1354,7 @@ public sealed class RgbBridge : IDisposable
         var requested = Interlocked.Read(ref _redetectRequestedTicks);
         if (!_controller.IsConnected || (requested != 0 && DateTime.UtcNow.Ticks - requested > DetectionStallLimit.Ticks))
         {
-            BounceSubprocess(reason);
+            BounceSubprocess(reason, release);
             return;
         }
         if (DetectionInProgress())
@@ -847,20 +1391,25 @@ public sealed class RgbBridge : IDisposable
                     if (detectors is null || !await _controller.SetSettingsAsync("Detectors", detectors).ConfigureAwait(false))
                     {
                         ServiceLog.Warn($"[rgb-bridge] re-detect ({reason}): daemon did not take the detector settings, restarting it");
-                        BounceSubprocess(reason);
+                        BounceSubprocess(reason, release);
                         return;
                     }
                 }
-                if (!await _controller.RescanAsync().ConfigureAwait(false))
+                if (await _controller.RescanAsync().ConfigureAwait(false))
+                {
+                    // The daemon closes every controller on a rescan, which hands them back.
+                    Volatile.Write(ref _pendingRelease, 0);
+                }
+                else
                 {
                     ServiceLog.Warn($"[rgb-bridge] re-detect ({reason}): rescan refused, restarting the daemon");
-                    BounceSubprocess(reason);
+                    BounceSubprocess(reason, release);
                 }
             }
             catch (Exception ex)
             {
                 ServiceLog.Warn($"[rgb-bridge] re-detect ({reason}) failed: {ex.Message}; restarting the daemon");
-                BounceSubprocess(reason);
+                BounceSubprocess(reason, release);
             }
         });
     }
@@ -912,7 +1461,7 @@ public sealed class RgbBridge : IDisposable
 
     private void MarkDetectionActivity()
     {
-        Interlocked.Exchange(ref _detectionActivityTicks, DateTime.UtcNow.Ticks);
+        Interlocked.Exchange(ref _detectionActivityTicks, NowTicks());
         OpenRgbDetectorMap.BeginHold();
     }
 
@@ -922,7 +1471,7 @@ public sealed class RgbBridge : IDisposable
         var holdGeneration = OpenRgbDetectorMap.HoldGeneration;
         var last = Interlocked.Read(ref _detectionActivityTicks);
         var holds = last != 0
-            && DetectionHolds(TimeSpan.FromTicks(DateTime.UtcNow.Ticks - last), Volatile.Read(ref _detectionStartedSeen) != 0, _controller.IsConnected);
+            && DetectionHolds(TimeSpan.FromTicks(NowTicks() - last), Volatile.Read(ref _detectionStartedSeen) != 0, _controller.IsConnected);
         if (!holds && OpenRgbDetectorMap.HoldActive)
         {
             OpenRgbDetectorMap.EndHold(holdGeneration);
@@ -956,9 +1505,16 @@ public sealed class RgbBridge : IDisposable
             return;
         }
         Volatile.Write(ref _detectionStartedSeen, 0);
+        RaiseDaemonStateReset();
         OpenRgbDetectorMap.EndHold();
         Interlocked.Exchange(ref _detectionActivityTicks, 0);
         Interlocked.Exchange(ref _redetectRequestedTicks, 0);
+        // A finished pass is the truth for this daemon, even an empty one.
+        if (Volatile.Read(ref _expectedDevices) > 0)
+        {
+            ServiceLog.Info($"[resume] detection pass finished; {Volatile.Read(ref _expectedDevices)} devices were known before the restart");
+        }
+        DisarmSettleStall();
         string? deferred;
         bool deferredDetectors;
         lock (_lock)
@@ -1002,8 +1558,12 @@ public sealed class RgbBridge : IDisposable
         }
     }
 
-    private void BounceSubprocess(string reason)
+    private void BounceSubprocess(string reason, bool release = false)
     {
+        if (release)
+        {
+            Volatile.Write(ref _pendingRelease, 1);
+        }
         if (RefuseRestartDuringShutdown(reason))
         {
             return;
@@ -1039,6 +1599,23 @@ public sealed class RgbBridge : IDisposable
             }
             _loggedResizeOutcomes.Clear();
         }
+        if (SettleStallEnabled && reason is "system-resume" or "watchdog" or "settle-stall")
+        {
+            // Only restarts that must bring the same devices back arm the stall check; a manual-device or
+            // detector change can legitimately list fewer, down to none.
+            lock (_lock)
+            {
+                if (_devices.Count > Volatile.Read(ref _expectedDevices))
+                {
+                    Volatile.Write(ref _expectedDevices, _devices.Count);
+                }
+            }
+            if (reason != "settle-stall")
+            {
+                Volatile.Write(ref _settleStallBounces, 0);
+            }
+        }
+        Interlocked.Increment(ref _bounceCount);
         ServiceLog.Info($"[rgb-bridge] bouncing subprocess ({reason})");
         Volatile.Write(ref _detectionStartedSeen, 0);
         MarkDetectionActivity();
@@ -1046,12 +1623,22 @@ public sealed class RgbBridge : IDisposable
         Interlocked.Exchange(ref _daemonFailures, 0);
         _ = Task.Run(async () =>
         {
-            _proc.Stop();
+            // A daemon that is wedged, or whose devices just re-enumerated after sleep, has no writes worth waiting for.
+            await StopForBounceAsync(reason).ConfigureAwait(false);
+            // Failures counted against the old daemon (a reconnect during its exit, a refused write) say nothing about the new one.
+            Interlocked.Exchange(ref _daemonFailures, 0);
             try
             { await _controller.DisconnectAsync().ConfigureAwait(false); }
             catch { }
             await Task.Delay(500).ConfigureAwait(false);
+            _proc.ResetLoaderFailures();
             _proc.Start();
+            // The one deadline that notices a daemon which never lists its devices; the commit or a finished pass disarms it.
+            if (Volatile.Read(ref _expectedDevices) > 0)
+            {
+                Volatile.Write(ref _settleWaitsForConnect, 0);
+                ArmSettleCheck(SettleStallTimeout, fresh: true);
+            }
             // The relaunch rewrote the overrides and detects from scratch.
             lock (_lock)
             {
@@ -1062,6 +1649,27 @@ public sealed class RgbBridge : IDisposable
             await EnsureConnectedAsync().ConfigureAwait(false);
         });
     }
+
+    /// <summary>
+    /// The daemon stop of a bounce. A forced stop (wedged daemon, resume) cannot ask for anything and leaves a pending
+    /// release for the next stop that can; a graceful one carries it, and it is spent only once the daemon exited by itself
+    /// without reporting a controller left unreleased.
+    /// </summary>
+    internal async Task StopForBounceAsync(string reason)
+    {
+        var graceful = reason is not ("watchdog" or "settle-stall" or "lhm-stall" or "system-resume");
+        var carry = graceful && Volatile.Read(ref _pendingRelease) != 0;
+        var outcome = await StopDaemonAsync(graceful, release: carry).ConfigureAwait(false);
+        if (carry && outcome == OpenRgbProcessManager.GracefulStopOutcome.Exited)
+        {
+            Volatile.Write(ref _pendingRelease, 0);
+        }
+    }
+
+    /// <summary>Test seam: ask for a release the way a device leaving Nexus control does.</summary>
+    internal void RequestReleaseForTest() => Volatile.Write(ref _pendingRelease, 1);
+
+    internal bool PendingReleaseForTest => Volatile.Read(ref _pendingRelease) != 0;
 
     /// <summary>One connect/refresh failure; past the threshold and outside the floor and per-window cap, bounces the daemon.</summary>
     private void RecordDaemonFailure(string what, string detail)
@@ -1094,23 +1702,474 @@ public sealed class RgbBridge : IDisposable
         }
         Interlocked.Exchange(ref _daemonFailures, 0);
 
+        if (!TryClaimWatchdogBounce(now, out var gaveUp))
+        {
+            if (gaveUp)
+            {
+                ScheduleSelfRestart("daemon watchdog budget exhausted");
+            }
+            return;
+        }
+        BounceSubprocess("watchdog");
+    }
+
+    /// <summary>Spends one of the shared watchdog restarts: false inside the floor, or once the window's cap is used (then the watchdog gives up until the next rescan).</summary>
+    private bool TryClaimWatchdogBounce(long now, out bool gaveUp)
+    {
+        gaveUp = false;
         lock (_lock)
         {
+            if (_watchdogWindowStartTicks == 0 || now - _watchdogWindowStartTicks > WatchdogWindow.Ticks)
+            {
+                _watchdogWindowStartTicks = now;
+                _watchdogBouncesInWindow = 0;
+                _watchdogGaveUp = false;
+            }
             if (_lastWatchdogBounceTicks != 0 && now - _lastWatchdogBounceTicks < WatchdogFloor.Ticks)
             {
-                return;
+                return false;
             }
             if (_watchdogBouncesInWindow >= WatchdogMaxBounces)
             {
                 _watchdogGaveUp = true;
+                gaveUp = true;
                 ServiceLog.Warn($"[rgb-bridge] watchdog: {WatchdogMaxBounces} restarts in {WatchdogWindow.TotalMinutes:F0} min and the daemon keeps wedging; giving up until the next rescan");
-                return;
+                return false;
             }
             _watchdogBouncesInWindow++;
             _lastWatchdogBounceTicks = now;
+            return true;
         }
-        BounceSubprocess("watchdog");
     }
+
+    /// <summary>Walk age for the [resume] lines: the running walk if any, else time since the last one.</summary>
+    internal static string LhmWalkSummary(LhmWalkWatch? source = null)
+    {
+        var watch = source ?? LhmWalkWatch.Shared;
+        if (watch.CurrentWalkAge is { } running)
+        {
+            var item = watch.CurrentItem is { } at ? $", inside {at.Item} for {at.Age.TotalSeconds:F0}s" : "";
+            return $"lhm walk running {running.TotalSeconds:F0}s{item}, stale={watch.IsStale}";
+        }
+        return watch.SinceLastWalk is { } since ? $"lhm last walk {since.TotalSeconds:F0}s ago, stale={watch.IsStale}" : "lhm no walk yet";
+    }
+
+    /// <summary>
+    /// Every condition must hold: a hook is wired, a resume happened within the window, devices were known
+    /// before it, the SMBus mutex is held, and this resume has not already restarted the service.
+    /// </summary>
+    internal bool MaybeSelfRestart(string source)
+    {
+        if (!SelfRestartPreconditions(out var restart, out var resume, out var devices) || !MutexHeldForWindow(resume))
+        {
+            return false;
+        }
+        if (Interlocked.Exchange(ref _selfRestartResumeTicks, resume) == resume)
+        {
+            return false;
+        }
+        return restart($"{source}, {devices} devices known before the suspend, smbus mutex=held, {LhmWalkSummary(WalkWatch)}");
+    }
+
+    private bool SelfRestartPreconditions(out Func<string, bool> restart, out long resume, out int devices)
+    {
+        restart = SelfRestart!;
+        resume = Interlocked.Read(ref _resumeTicks);
+        devices = Volatile.Read(ref _devicesAtResume);
+        return SelfRestart is not null && resume != 0 && NowTicks() - resume <= SelfRestartWindow.Ticks && devices > 0;
+    }
+
+    /// <summary>
+    /// First settle failure with the mutex held: a daemon restart has never released a held mutex, so restart the service now.
+    /// True means a self-restart is being decided and the daemon restart is skipped; a wait that finds the mutex free hands the
+    /// resume back to the daemon-restart path.
+    /// </summary>
+    private bool EarlySelfRestart()
+    {
+        if (!SelfRestartPreconditions(out _, out var resume, out _)
+            || Interlocked.Read(ref _selfRestartRefusedResume) == resume)
+        {
+            return false;
+        }
+        if (Interlocked.CompareExchange(ref _selfRestartDeciding, 1, 0) != 0)
+        {
+            return true;
+        }
+        _ = Task.Run(() =>
+        {
+            var restarted = false;
+            try
+            {
+                restarted = MaybeSelfRestart("settle-stall, mutex held on the first settle check");
+            }
+            catch (Exception ex)
+            {
+                // A failed decision is a refusal: the daemon restart must still happen.
+                ServiceLog.Warn($"[resume] service self-restart decision failed: {ex.GetType().Name}: {ex.Message}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _selfRestartDeciding, 0);
+            }
+            if (!restarted)
+            {
+                Interlocked.Exchange(ref _selfRestartRefusedResume, resume);
+                // Hand the resume back to the daemon restart right away.
+                ArmSettleCheck(TimeSpan.Zero);
+            }
+        });
+        return true;
+    }
+
+    internal LhmWalkWatch WalkWatch { get; set; } = LhmWalkWatch.Shared;
+
+    internal string? MutexWaitSummary { get; private set; }
+
+    /// <summary>How long the mutex must stay unavailable before a service restart is justified; a brief hold by a monitoring tool ends the wait early.</summary>
+    internal TimeSpan SelfRestartMutexWindow { get; set; } = TimeSpan.FromMilliseconds(4500);
+
+    /// <summary>Waits the window out on the mutex itself: the wait ends the moment the mutex frees, and a timeout means it was held throughout.</summary>
+    private bool MutexHeldForWindow(long resume)
+    {
+        var walkAtStart = LhmWalkSummary(WalkWatch);
+        // One wait: a released mutex goes to its first waiter, so a holder with gaps would let the daemon's detection in. A timeout means a continuous hold.
+        var state = SmbusMutexWait(SelfRestartMutexWindow);
+        var walkAtEnd = LhmWalkSummary(WalkWatch);
+        var held = state == "held";
+        MutexWaitSummary = $"smbus mutex wait {SelfRestartMutexWindow.TotalSeconds:F1}s: {state} (restart={held}); walk at start: {walkAtStart}; at end: {walkAtEnd}";
+        if (Interlocked.Exchange(ref _heldDiagResume, resume) != resume)
+        {
+            ServiceLog.Info($"[resume] {MutexWaitSummary}; holder process is not obtainable in-process");
+        }
+        if (held && Interlocked.Exchange(ref _quiesceProbeResume, resume) != resume)
+        {
+            ProbeHolderByQuiesce();
+        }
+        return held;
+    }
+
+    /// <summary>Pauses our own DIMM reads, waits for the walk to leave its memory item, and samples once: free means our reads held it, held means another process does.</summary>
+    private void ProbeHolderByQuiesce()
+    {
+        WalkWatch.QuiesceSpdFor(SelfRestartQuiesceWait + QuiesceExpiryMargin);
+        var started = Stopwatch.GetTimestamp();
+        var left = WalkWatch.WaitUntilOutsideSmbusItem(SelfRestartQuiesceWait);
+        var waited = Stopwatch.GetElapsedTime(started);
+        var state = SmbusMutexProbe();
+        HolderProbeResult = left
+            ? $"{state}; {(state == "held" ? "still held with our DIMM reads paused, so not our DIMM reads" : "free once our DIMM reads paused, or the hold ended on its own")}"
+            : $"{state}; inconclusive, the walk was still inside {WalkWatch.CurrentItem?.Item ?? "a memory item"} after {waited.TotalSeconds:F1}s";
+        ServiceLog.Info($"[resume] smbus mutex after pausing our DIMM reads: {HolderProbeResult}");
+    }
+
+    internal string? HolderProbeResult { get; private set; }
+
+    /// <summary>How much longer than the wait our DIMM reads stay paused, so a restart that refuses cannot leave them paused for long.</summary>
+    private static readonly TimeSpan QuiesceExpiryMargin = TimeSpan.FromSeconds(7);
+
+    internal TimeSpan SelfRestartQuiesceWait { get; set; } = TimeSpan.FromSeconds(3);
+
+    private void ScheduleSelfRestart(string source) => _ = Task.Run(() => MaybeSelfRestart(source));
+
+    internal Func<string> SmbusMutexProbe { get; set; } = ProbeSmbusMutex;
+
+    /// <summary>Blocks up to the timeout on the SMBus mutex: "held" on timeout, otherwise the state it was acquired in.</summary>
+    internal Func<TimeSpan, string> SmbusMutexWait { get; set; } = SmbusMutexReader.Wait;
+
+    /// <summary>A wedged LHM walk may hold the SMBus mutex the daemon's DIMM detection waits on; a daemon-held mutex is released by restarting it.</summary>
+    internal void OnLhmWalkStalled(TimeSpan age)
+    {
+        if (!IsActive)
+        {
+            return;
+        }
+        // A walk stuck on hardware outside a memory item or the SPD gate cannot hold the mutex, so the daemon is innocent.
+        if (WalkWatch.CurrentItem is { } stuckAt && !LhmWalkWatch.IsSmbusItem(stuckAt.Item))
+        {
+            ServiceLog.Info($"[resume] LHM walk stalled {age.TotalSeconds:F0}s inside {stuckAt.Item}, not an SMBus item; daemon left running");
+            return;
+        }
+        var mutex = SmbusMutexProbe();
+        if (mutex != "held")
+        {
+            ServiceLog.Info($"[resume] LHM walk stalled {age.TotalSeconds:F0}s, smbus mutex={mutex}; daemon left running");
+            return;
+        }
+        if (!TryClaimWatchdogBounce(NowTicks(), out var gaveUp))
+        {
+            ServiceLog.Warn($"[resume] LHM walk stalled {age.TotalSeconds:F0}s with the smbus mutex held; no daemon restart budget left");
+            if (gaveUp)
+            {
+                ScheduleSelfRestart("LHM stall, daemon restart budget exhausted");
+            }
+            return;
+        }
+        ServiceLog.Warn($"[resume] LHM walk stalled {age.TotalSeconds:F0}s with the smbus mutex held; restarting the daemon in case it is the holder");
+        BounceSubprocess("lhm-stall");
+    }
+
+    private void DisarmSettleStall()
+    {
+        Volatile.Write(ref _expectedDevices, 0);
+        Volatile.Write(ref _settleStallBounces, 0);
+        Volatile.Write(ref _settleWaitsForConnect, 0);
+        lock (_settleTimerLock)
+        {
+            _settleTimer?.Disarm();
+        }
+    }
+
+    private readonly object _settleTimerLock = new();
+    private IOneShot? _settleTimer;
+    // 1 while a settle check found no daemon session and waits for the connect; Interlocked.
+    private int _settleWaitsForConnect;
+    // Looks that found the stall due and could not act; reset by a fresh arm and capped so a daemon that never answers is not re-checked forever. Guarded by _settleTimerLock.
+    private int _settleRechecks;
+    private const int SettleMaxRechecks = 12;
+    internal Task? LastSettleDeadlineCheck { get; private set; }
+    private int _settleLooks;
+    internal int SettleLookCount => Volatile.Read(ref _settleLooks);
+    internal bool RefreshInFlight => _refreshSemaphore.CurrentCount == 0;
+
+    /// <summary>Creates the deadline timers; replaceable so tests fire them by hand.</summary>
+    internal Func<Action, IOneShot> OneShotFactory { get; set; } = fire => new TimerOneShot(fire);
+
+    // Bumped by every arm that did not come from a look finishing, so a look that raced one never replaces it; guarded by _settleTimerLock.
+    private int _settleGeneration;
+    private bool _settleTimerClosed;
+    // 0 idle, 1 a look runs, 2 a look runs and another arrived meanwhile; Interlocked.
+    private int _lookState;
+
+    private void ArmSettleCheck(TimeSpan due, bool fresh = false)
+    {
+        lock (_settleTimerLock)
+        {
+            if (_settleTimerClosed || Volatile.Read(ref _expectedDevices) == 0)
+            {
+                return;
+            }
+            _settleGeneration++;
+            if (fresh)
+            {
+                _settleRechecks = 0;
+            }
+            (_settleTimer ??= OneShotFactory(OnSettleDeadline)).Arm(due);
+        }
+    }
+
+    /// <summary>Arms the next look a finished look asked for, unless a newer arm landed while it ran. A look that was only deferred is not counted against the cap.</summary>
+    private void RearmSettleCheck(int generation, TimeSpan due, bool counted)
+    {
+        lock (_settleTimerLock)
+        {
+            if (_settleTimerClosed || generation != _settleGeneration || Volatile.Read(ref _expectedDevices) == 0)
+            {
+                return;
+            }
+            if (counted && ++_settleRechecks > SettleMaxRechecks)
+            {
+                ServiceLog.Warn($"[resume] settle check stopped after {SettleMaxRechecks} looks that found the stall due and could not act; the next daemon restart arms it again");
+                return;
+            }
+            (_settleTimer ??= OneShotFactory(OnSettleDeadline)).Arm(due);
+        }
+    }
+
+    /// <summary>One look at a time; a deadline that fires during a look is coalesced into exactly one more look after it.</summary>
+    private void OnSettleDeadline()
+    {
+        for (;;)
+        {
+            var state = Volatile.Read(ref _lookState);
+            if (state == 0)
+            {
+                if (Interlocked.CompareExchange(ref _lookState, 1, 0) == 0)
+                {
+                    LastSettleDeadlineCheck = Task.Run(RunSettleLooksAsync);
+                    return;
+                }
+            }
+            else if (state == 2 || Interlocked.CompareExchange(ref _lookState, 2, 1) == 1)
+            {
+                return;
+            }
+        }
+    }
+
+    private async Task RunSettleLooksAsync()
+    {
+        do
+        {
+            try
+            {
+                int generation;
+                lock (_settleTimerLock)
+                {
+                    generation = _settleGeneration;
+                }
+                var (next, counted) = await LookAtSettleAsync().ConfigureAwait(false);
+                if (next is { } due)
+                {
+                    RearmSettleCheck(generation, due, counted);
+                }
+            }
+            catch (Exception ex)
+            {
+                ServiceLog.Warn($"[resume] settle check failed: {ex.Message}");
+            }
+        }
+        while (Interlocked.CompareExchange(ref _lookState, 0, 1) != 1 && Interlocked.Exchange(ref _lookState, 1) == 2);
+    }
+
+    /// <summary>
+    /// The settle deadline: one look at a daemon restarted with devices known. Returns when to look again, or null when the
+    /// stall was handled or no longer applies; the commit, a finished pass and the give-up all disarm it.
+    /// </summary>
+    internal async Task<TimeSpan?> EvaluateSettleStallAsync() => (await LookAtSettleAsync().ConfigureAwait(false)).Next;
+
+    /// <summary>The look itself. Counted is false for a look that only found the stall not yet due, which says nothing about a stuck daemon.</summary>
+    private async Task<(TimeSpan? Next, bool Counted)> LookAtSettleAsync()
+    {
+        Interlocked.Increment(ref _settleLooks);
+        if (!IsActive || Volatile.Read(ref _expectedDevices) == 0)
+        {
+            return (null, false);
+        }
+        if (!SettleStallDue(out _, out var sinceSpawn, out _))
+        {
+            return (Volatile.Read(ref _expectedDevices) == 0 ? null : SettleRecheckDelay(sinceSpawn), false);
+        }
+        // A dropped session is the reconnect path; the connect arms the next look.
+        if (!_controller.IsConnected)
+        {
+            return (WaitForConnect(), true);
+        }
+        // A full fetch in flight must not be queued behind.
+        if (_refreshSemaphore.CurrentCount == 0)
+        {
+            return (DetectionQuietWindow, true);
+        }
+        IReadOnlyList<int> addresses;
+        try
+        {
+            addresses = await _controller.GetControllerAddressesAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            RecordDaemonFailure("refresh", ex.Message);
+            return (DetectionQuietWindow, true);
+        }
+        if (!_controller.IsConnected)
+        {
+            return (WaitForConnect(), true);
+        }
+        if (addresses.Count > 0)
+        {
+            // Devices are listed; the refresh that commits them disarms the check.
+            return (null, true);
+        }
+        if (RecoverSettleStall())
+        {
+            return (null, true);
+        }
+        return (Volatile.Read(ref _expectedDevices) == 0 ? null : WatchdogFloor, true);
+    }
+
+    /// <summary>Records that a look found no session. A connect that landed meanwhile is looked at now instead of missed.</summary>
+    private TimeSpan? WaitForConnect()
+    {
+        Volatile.Write(ref _settleWaitsForConnect, 1);
+        return _controller.IsConnected && Interlocked.Exchange(ref _settleWaitsForConnect, 0) == 1 ? TimeSpan.Zero : null;
+    }
+
+    /// <summary>Added to a computed look time so the look lands just after the condition it waits for.</summary>
+    private static readonly TimeSpan SettleDeadlineSlack = TimeSpan.FromMilliseconds(10);
+
+    /// <summary>When the settle check can next be due: the spawn timeout, or the end of the detection quiet window.</summary>
+    private TimeSpan SettleRecheckDelay(TimeSpan sinceSpawn)
+    {
+        var slack = SettleDeadlineSlack;
+        if (sinceSpawn < SettleStallTimeout)
+        {
+            return SettleStallTimeout - sinceSpawn + slack;
+        }
+        var last = Interlocked.Read(ref _detectionActivityTicks);
+        if (Volatile.Read(ref _settleStallBounces) == 0 && last != 0)
+        {
+            var remaining = DetectionQuietWindow - TimeSpan.FromTicks(NowTicks() - last);
+            if (remaining > TimeSpan.Zero)
+            {
+                return remaining + slack;
+            }
+        }
+        return DetectionQuietWindow;
+    }
+
+    /// <summary>
+    /// A daemon restarted with devices known (resume or watchdog bounce) that is connected and still lists
+    /// nothing was seen to wedge before its detection finished; the bridge otherwise reads the
+    /// empty list as unchanged and waits forever. Restarts it within the watchdog budget.
+    /// </summary>
+    private bool RecoverSettleStall()
+    {
+        if (!SettleStallDue(out var expected, out var sinceSpawn, out var gate))
+        {
+            return false;
+        }
+        if (EarlySelfRestart())
+        {
+            return true;
+        }
+        if (!TryClaimWatchdogBounce(NowTicks(), out var gaveUp))
+        {
+            if (gaveUp)
+            {
+                ScheduleSelfRestart("settle-stall budget exhausted");
+                // Out of restarts: the devices may genuinely be gone, so stop expecting them.
+                DisarmSettleStall();
+            }
+            return false;
+        }
+        var attempt = Interlocked.Increment(ref _settleStallBounces);
+        ServiceLog.Warn($"[resume] daemon never settled after restart (attempt {attempt}, gate={gate}, daemon up {sinceSpawn.TotalSeconds:F0}s, "
+            + $"0 controllers listed, {expected} known before the restart, detection started seen={Volatile.Read(ref _detectionStartedSeen) != 0}, "
+            + $"smbus mutex={SmbusMutexProbe()}, {LhmWalkSummary(WalkWatch)}); restarting it");
+        BounceSubprocess("settle-stall");
+        return true;
+    }
+
+    /// <summary>
+    /// Due once devices were known before a restart and the daemon is past the settle timeout. The
+    /// first restart of an arming only needs the quiet window, so a daemon silent after STARTED is
+    /// not held for the stall limit; later ones respect the normal detection hold, so a machine whose
+    /// detection is slow but alive is not killed over and over.
+    /// </summary>
+    private bool SettleStallDue(out int expected, out TimeSpan sinceSpawn, out string gate)
+    {
+        gate = "";
+        expected = Volatile.Read(ref _expectedDevices);
+        sinceSpawn = TimeSpan.Zero;
+        if (expected == 0)
+        {
+            return false;
+        }
+        sinceSpawn = (DaemonUptimeProbe ?? (() => _proc.SinceLastSpawn))();
+        if (sinceSpawn < SettleStallTimeout)
+        {
+            return false;
+        }
+        if (Volatile.Read(ref _settleStallBounces) > 0)
+        {
+            gate = "detection-hold";
+            return !DetectionInProgress();
+        }
+        gate = "quiet-window";
+        var last = Interlocked.Read(ref _detectionActivityTicks);
+        return last == 0 || TimeSpan.FromTicks(NowTicks() - last) >= DetectionQuietWindow;
+    }
+
+    /// <summary>One non-blocking look at the SMBus mutex: held (unavailable to this thread), free, abandoned, absent, or n/a.</summary>
+    internal static string ProbeSmbusMutex() => SmbusMutexReader.Wait(TimeSpan.Zero);
 
     /// <summary>True while the daemon is detecting. Exposed via /lighting/status for the rescan spinner.</summary>
     public bool IsRescanning => DetectionInProgress();
@@ -1143,7 +2202,7 @@ public sealed class RgbBridge : IDisposable
             {
                 await Task.Delay(RefreshDebounce).ConfigureAwait(false);
                 Interlocked.Exchange(ref _refreshPending, 0);
-                if (IsActive && _controller.IsConnected)
+                if (IsActive)
                 {
                     await RefreshDevicesAsync().ConfigureAwait(false);
                 }
@@ -1189,11 +2248,14 @@ public sealed class RgbBridge : IDisposable
             // pushed until a refresh commits this daemon's own list. A restarted
             // daemon reuses ids from 0, so the committed id list is reset too or
             // the poll would read the new list as unchanged.
-            _physBuffers.Clear();
             lock (_lock)
             {
+                _connectionGen++;
+                _phys = PhysicalState.Empty;
+                _fetchedList = Array.Empty<RgbDevice>();
                 _committedAddresses = Array.Empty<int>();
             }
+            RaiseDaemonStateReset();
             bool connected;
             try
             { connected = await _controller.TryConnectAsync().ConfigureAwait(false); }
@@ -1222,6 +2284,11 @@ public sealed class RgbBridge : IDisposable
                 return;
             }
             _connectFailureLogged = false;
+            // A settle check that found no session waits for this event instead of retrying.
+            if (Interlocked.Exchange(ref _settleWaitsForConnect, 0) == 1)
+            {
+                ArmSettleCheck(TimeSpan.Zero);
+            }
 
             // Subprocess restarted (crash recovery or explicit bounce): every
             // controller in the new OpenRGB instance is in its cold-start mode.
@@ -1241,12 +2308,20 @@ public sealed class RgbBridge : IDisposable
 
     /// <summary>
     /// Re-query the device list from the controller and apply direct mode to
-    /// any new devices. Called on a timer and on initial connect.
+    /// any new devices. Called on a timer and on initial connect. While the
+    /// controller is not connected it only republishes first-party contributor
+    /// frames (see <see cref="PublishContributorFramesOnlyAsync"/>).
     /// </summary>
     private async Task RefreshDevicesAsync()
     {
-        if (!IsActive || !_controller.IsConnected)
+        if (!IsActive)
         {
+            return;
+        }
+
+        if (!_controller.IsConnected)
+        {
+            await PublishContributorFramesOnlyAsync().ConfigureAwait(false);
             return;
         }
 
@@ -1257,6 +2332,8 @@ public sealed class RgbBridge : IDisposable
             {
                 return;
             }
+
+            var connectionGen = Volatile.Read(ref _connectionGen);
 
             // A rescan empties the daemon's list and refills it, so a shown list
             // holds still while detection runs; the COMPLETE handler refreshes.
@@ -1279,6 +2356,7 @@ public sealed class RgbBridge : IDisposable
             {
                 devices = await _controller.GetDevicesAsync().ConfigureAwait(false);
                 PinFallbackIds(devices);
+                NoteFetchedList(devices, connectionGen);
             }
             catch (Exception ex)
             {
@@ -1287,6 +2365,23 @@ public sealed class RgbBridge : IDisposable
                 return;
             }
             Interlocked.Exchange(ref _daemonFailures, 0);
+
+            // Run the older split-motherboard migration before the MS-7E56 JAF
+            // remap, and run both before ApplyZoneResizesAsync reads
+            // ZoneLedCounts or uncontrolled checks and frame building run.
+            var preResizeSettings = _store.Load();
+            if (SplitMotherboardDeviceMigration.NeedsApply(preResizeSettings, devices))
+            {
+                _store.Update(s => SplitMotherboardDeviceMigration.Apply(s, devices));
+                preResizeSettings = _store.Load();
+            }
+            if (Msi761JafRemovedMigration.NeedsApply(preResizeSettings, devices))
+            {
+                _store.Update(s => Msi761JafRemovedMigration.Apply(s, devices));
+            }
+            // Scene remap runs outside _store.Update so LightingSceneStore.Save's Changed
+            // event never nests LightingSceneService's lock inside the config store lock.
+            Msi761JafRemovedMigration.ApplyScene(_sceneStore, devices, _store.Load().Devices.Msi761JafRemovedRemapped);
 
             // Apply any queued or persisted motherboard zone resizes BEFORE the
             // device list becomes the engine's source of truth. Re-fetch the
@@ -1300,6 +2395,7 @@ public sealed class RgbBridge : IDisposable
                 {
                     devices = await _controller.GetDevicesAsync().ConfigureAwait(false);
                     PinFallbackIds(devices);
+                    NoteFetchedList(devices, connectionGen);
                     refetched = true;
                 }
                 catch (Exception ex)
@@ -1334,7 +2430,7 @@ public sealed class RgbBridge : IDisposable
                     continue;
                 }
 
-                if (OpenRgbZoneSupport.IsFullyUncontrolled(dev, settingsSnapshot))
+                if (OpenRgbZoneSupport.IsFullyUncontrolled(dev, settingsSnapshot) || SkipsWriteDuringShutdown(dev))
                 {
                     continue;
                 }
@@ -1355,36 +2451,6 @@ public sealed class RgbBridge : IDisposable
 
             IReadOnlyList<RgbDevice> finalList = devices;
             var inDetection = DetectionInProgress();
-            lock (_lock)
-            {
-                _devices = finalList;
-                var addresses = new int[finalList.Count];
-                for (var i = 0; i < addresses.Length; i++)
-                {
-                    addresses[i] = finalList[i].Address;
-                }
-                _committedAddresses = addresses;
-                // Ids are never reused within a daemon run, so ones gone from the list are dead.
-                _directModeApplied.IntersectWith(addresses);
-            }
-            Interlocked.Exchange(ref _listCommitted, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
-            // After the commit, so the refetch this triggers reads the new count.
-            if (resizeTook)
-            {
-                ZoneResizeApplied?.Invoke();
-            }
-
-            // Move any legacy per-device state on a split motherboard onto its
-            // ARGB header ids before this refresh resolves partitions and
-            // builds frames below. OpenRgbLightingDeviceProvider.GetStructures
-            // runs the same migration, but only when some other caller asks
-            // for structures first - too late once BuildOrReuseFrame has
-            // already cached a frame for the unmigrated shape.
-            if (SplitMotherboardDeviceMigration.NeedsApply(settingsSnapshot, finalList))
-            {
-                _store.Update(s => SplitMotherboardDeviceMigration.Apply(s, finalList));
-                settingsSnapshot = _store.Load();
-            }
 
             // Settled commits reconcile detector exclusions: a device the user
             // fully un-controlled gets snapshotted + denylisted (and re-detected
@@ -1416,156 +2482,299 @@ public sealed class RgbBridge : IDisposable
             int stripSlot = 0;
             for (int i = 0; i < devices.Count; i++)
             {
-                var d = devices[i];
-                if (IsOwnedByFirstParty(d)) continue;
-                // Excluded devices render from their persisted snapshot; a live
-                // entry fetched before the exclusion's re-detect must not occupy
-                // an engine frame or a canvas slot.
-                if (settingsSnapshot.Devices.OpenRgbDetectorExclusions.ContainsKey(d.StableId)) continue;
-                var baseId = d.StableId;
-
-                // A split motherboard is one device per ARGB header, so each
-                // port resolves its OWN partition: a chain wired to one header
-                // emits a frame per product while the others keep their single
-                // frame. Resolving the board instead would find no partition
-                // (chains are stored under the port id) and every chained card
-                // would go frameless - visible as cards that never light.
-                if (OpenRgbZoneSupport.IsSplitMotherboard(d))
+                var framesBefore = framesList.Count;
+                var ordinalBefore = logicalOrdinal;
+                var cardBefore = cardSlot;
+                var stripBefore = stripSlot;
+                try
                 {
-                    foreach (var port in OpenRgbZoneSupport.BuildStructures(d, settingsSnapshot))
+                    var d = devices[i];
+                    if (IsOwnedByFirstParty(d)) continue;
+                    // Excluded devices render from their persisted snapshot; a live
+                    // entry fetched before the exclusion's re-detect must not occupy
+                    // an engine frame or a canvas slot.
+                    if (settingsSnapshot.Devices.OpenRgbDetectorExclusions.ContainsKey(d.StableId)) continue;
+                    var baseId = d.StableId;
+
+                    // A split motherboard is one device per ARGB header, so each
+                    // port resolves its OWN partition: a chain wired to one header
+                    // emits a frame per product while the others keep their single
+                    // frame. Resolving the board instead would find no partition
+                    // (chains are stored under the port id) and every chained card
+                    // would go frameless - visible as cards that never light.
+                    if (OpenRgbZoneSupport.IsSplitMotherboard(d))
                     {
-                        // A chain's slices are in the port's EFFECTIVE count,
-                        // which only equals the hardware count once the header
-                        // accepted the RESIZEZONE. On one that ignores it (the
-                        // 12V case) the later links would otherwise resolve
-                        // past this header and write the next one's LEDs, so
-                        // the port's own region is a hard wall.
-                        var portEnd = port.FrameBaseOffset + port.Segments[0].FrameLedCount;
-                        foreach (var portZone in Nexus.Service.Lighting.Zones.ZoneResolution.Resolve(port, settingsSnapshot))
+                        foreach (var port in OpenRgbZoneSupport.BuildStructures(d, settingsSnapshot))
                         {
-                            var frameOffset = Nexus.Service.Lighting.Zones.ZoneResolution.FrameOffset(port, portZone);
-                            BuildOrReuseFrame(portZone.Id, d, physicalIndex: d.Address,
-                                zoneIndex: portZone.IsDefault
-                                    ? portZone.LegacyZoneIndex
-                                    : Nexus.Service.Lighting.Zones.ZoneResolution.WholeResizableSegment(port, portZone, settingsSnapshot),
-                                zoneOffset: Math.Min(frameOffset, portEnd),
-                                zoneLedCount: Math.Max(0, Math.Min(portZone.FrameLedCount, portEnd - frameOffset)),
-                                existingFrames, layouts, stripSlot, logicalOrdinal, framesList,
-                                isStrip: true, settingsSnapshot, port, portZone);
-                            stripSlot++;
-                            logicalOrdinal++;
+                            // A chain's slices are in the port's EFFECTIVE count,
+                            // which only equals the hardware count once the header
+                            // accepted the RESIZEZONE. On one that ignores it (the
+                            // 12V case) the later links would otherwise resolve
+                            // past this header and write the next one's LEDs, so
+                            // the port's own region is a hard wall.
+                            var portEnd = port.FrameBaseOffset + port.Segments[0].FrameLedCount;
+                            foreach (var portZone in Nexus.Service.Lighting.Zones.ZoneResolution.Resolve(port, settingsSnapshot))
+                            {
+                                var frameOffset = Nexus.Service.Lighting.Zones.ZoneResolution.FrameOffset(port, portZone);
+                                BuildOrReuseFrame(portZone.Id, d, physicalIndex: d.Address,
+                                    zoneIndex: portZone.IsDefault
+                                        ? portZone.LegacyZoneIndex
+                                        : Nexus.Service.Lighting.Zones.ZoneResolution.WholeResizableSegment(port, portZone, settingsSnapshot),
+                                    zoneOffset: Math.Min(frameOffset, portEnd),
+                                    zoneLedCount: Math.Max(0, Math.Min(portZone.FrameLedCount, portEnd - frameOffset)),
+                                    existingFrames, layouts, stripSlot, logicalOrdinal, framesList,
+                                    isStrip: true, settingsSnapshot, port, portZone);
+                                stripSlot++;
+                                logicalOrdinal++;
+                            }
                         }
+                        continue;
                     }
-                    continue;
-                }
 
-                var structure = OpenRgbZoneSupport.BuildStructure(d, settingsSnapshot);
-                var zones = Nexus.Service.Lighting.Zones.ZoneResolution.Resolve(structure, settingsSnapshot);
-                var isDefault = zones.Count > 0 && zones[0].IsDefault;
+                    var structure = OpenRgbZoneSupport.BuildStructure(d, settingsSnapshot);
+                    var zones = Nexus.Service.Lighting.Zones.ZoneResolution.Resolve(structure, settingsSnapshot);
+                    var isDefault = zones.Count > 0 && zones[0].IsDefault;
 
-                if (isDefault)
-                {
-                    BuildOrReuseFrame(baseId, d, physicalIndex: d.Address, zoneIndex: -1, zoneOffset: 0, zoneLedCount: d.LedCount,
-                        existingFrames, layouts, cardSlot, logicalOrdinal, framesList, isStrip: false, settingsSnapshot,
-                        structure, zones[0]);
-                    cardSlot++;
-                    logicalOrdinal++;
-                    continue;
-                }
-
-                foreach (var zone in zones)
-                {
-                    var frameOffset = Nexus.Service.Lighting.Zones.ZoneResolution.FrameOffset(structure, zone);
-                    var wholeSegment = Nexus.Service.Lighting.Zones.ZoneResolution.WholeResizableSegment(structure, zone, settingsSnapshot);
-                    BuildOrReuseFrame(zone.Id, d, physicalIndex: d.Address, zoneIndex: wholeSegment, zoneOffset: frameOffset,
-                        zoneLedCount: zone.FrameLedCount, existingFrames, layouts,
-                        cardSlot, logicalOrdinal, framesList,
-                        isStrip: false, settingsSnapshot, structure, zone);
-                    cardSlot++;
-                    logicalOrdinal++;
-                }
-            }
-
-            var bridgeFrameIds = new HashSet<string>(framesList.Count, StringComparer.Ordinal);
-            foreach (var f in framesList)
-            {
-                bridgeFrameIds.Add(f.Id);
-            }
-            _bridgeFrameIds = bridgeFrameIds;
-
-            // Pre-resolve the zone layout of contributor devices that expose
-            // structures (keeb) so each contributed frame's user overrides
-            // resolve through its zone's segment slices.
-            List<(Nexus.Service.Lighting.Zones.DeviceStructure structure, IReadOnlyList<Nexus.Service.Lighting.Zones.ResolvedZone> zones)>? contributorZones = null;
-            foreach (var contributor in _frameContributors)
-            {
-                if (contributor is not Nexus.Service.Lighting.Zones.IDeviceStructureSource source)
-                    continue;
-                foreach (var s in source.GetStructures())
-                {
-                    (contributorZones ??= new()).Add((s, Nexus.Service.Lighting.Zones.ZoneResolution.Resolve(s, settingsSnapshot)));
-                }
-            }
-
-            // Append device frames contributed by non-OpenRGB lighting
-            // subsystems (NP50 and other hubs). They start at the next ordinal
-            // so SerializeAndBroadcast's per-device Index space stays packed
-            // and SampleDevicesFromCanvas processes them in one pass.
-            // Each contributed frame then gets the resolver stack applied
-            // (provider defaults -> applied mapping -> user deltas) so custom
-            // layouts survive topology rebuilds; structure-authored segment
-            // defaults seed zone-backed frames, and frame-authored UVs are
-            // snapshotted as the pristine baseline for the rest.
-            foreach (var contributor in _frameContributors)
-            {
-                var extra = contributor.BuildFrames(framesList.Count);
-                for (var i = 0; i < extra.Count; i++)
-                {
-                    if (FindContributorZone(contributorZones, extra[i].Id) is { } hit)
+                    if (isDefault)
                     {
-                        var (seedU, seedV) = Nexus.Service.Lighting.Zones.ZoneResolution.DefaultUv(hit.Structure, hit.Zone);
-                        _contributorLayouts.Refresh(extra[i], settingsSnapshot,
-                            Nexus.Service.Lighting.Zones.ZoneResolution.ContextOf(hit.Structure, hit.Zone), seedU, seedV);
+                        BuildOrReuseFrame(baseId, d, physicalIndex: d.Address, zoneIndex: -1, zoneOffset: 0, zoneLedCount: d.LedCount,
+                            existingFrames, layouts, cardSlot, logicalOrdinal, framesList, isStrip: false, settingsSnapshot,
+                            structure, zones[0]);
+                        cardSlot++;
+                        logicalOrdinal++;
+                        continue;
                     }
-                    else
+
+                    foreach (var zone in zones)
                     {
-                        _contributorLayouts.Refresh(extra[i], settingsSnapshot);
+                        var frameOffset = Nexus.Service.Lighting.Zones.ZoneResolution.FrameOffset(structure, zone);
+                        var wholeSegment = Nexus.Service.Lighting.Zones.ZoneResolution.WholeResizableSegment(structure, zone, settingsSnapshot);
+                        BuildOrReuseFrame(zone.Id, d, physicalIndex: d.Address, zoneIndex: wholeSegment, zoneOffset: frameOffset,
+                            zoneLedCount: zone.FrameLedCount, existingFrames, layouts,
+                            cardSlot, logicalOrdinal, framesList,
+                            isStrip: false, settingsSnapshot, structure, zone);
+                        cardSlot++;
+                        logicalOrdinal++;
                     }
-                    framesList.Add(extra[i]);
                 }
-            }
-
-            var frames = framesList.ToArray();
-            if (settingsSnapshot.MaximizedCanvasDefaults)
-            {
-                // Under the store lock: preset load and batch layouts Clear() and refill DeviceLayouts in place.
-                _store.Read(s => CanvasGridLayout.MaximizeUnplaced(frames, s.Lighting.DeviceLayouts));
-            }
-            var liveIds = new List<string>(frames.Length);
-            foreach (var f in frames) liveIds.Add(f.Id);
-            _contributorLayouts.Prune(liveIds);
-            _engine.UpdateDevices(frames);
-
-            // The LED bit counts: a 0-LED device shows as an unavailable card until its LEDs arrive.
-            var setKeys = new string[frames.Length];
-            for (var i = 0; i < frames.Length; i++)
-            {
-                // The frame index rides in the key: clients map ids to frame bytes
-                // through it, so a reorder with the same ids must notify too.
-                setKeys[i] = (frames[i].LedCount > 0 ? frames[i].Id : frames[i].Id + "#0") + "@" + frames[i].Index;
-            }
-            Array.Sort(setKeys, StringComparer.Ordinal);
-            var signature = string.Join('\n', setKeys);
-            if (signature != _frameIdSignature)
-            {
-                _frameIdSignature = signature;
-                DeviceSetChanged?.Invoke();
+                catch (Exception ex)
+                {
+                    // One device with a malformed shape (a keyboard reporting a garbage zone size) must not
+                    // abort the pass: every other OpenRGB and first-party frame would stay unseeded.
+                    framesList.RemoveRange(framesBefore, framesList.Count - framesBefore);
+                    logicalOrdinal = ordinalBefore;
+                    cardSlot = cardBefore;
+                    stripSlot = stripBefore;
+                    ServiceLog.Warn($"[rgb-bridge] skipped device '{devices[i].Name}' ({devices[i].StableId}): {ex.GetType().Name}: {ex.Message}");
+                }
             }
 
             // Rebuild per-physical LED buffers sized to the OpenRGB device's full
             // length. OnFrame writes each zone's slice into the corresponding offset
-            // and then pushes once per physical device.
-            SyncPhysicalBuffers(devices);
+            // and then pushes once per physical device. First, so the shutdown skip
+            // set that rides with the buffers is the new list's before any frame
+            // can push to a new address.
+            // A list fetched from a daemon the bridge has since reconnected to installs nothing.
+            lock (_lock)
+            {
+                if (connectionGen != _connectionGen)
+                {
+                    return;
+                }
+                SyncPhysicalBuffers(devices);
+            }
+            var setChanged = PublishFrames(framesList, settingsSnapshot);
+
+            // Last: every reader of the published list finds frames and buffers built from it.
+            var committed = TryCommitList(finalList, connectionGen);
+            if (committed)
+            {
+                Interlocked.Exchange(ref _listCommitted, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+                if (_store.Load().Devices.OffSavedLightingDevices.Count > 0)
+                {
+                    QueueRestore();
+                }
+                // After the commit, so the refetch this triggers reads the new count.
+                if (resizeTook)
+                {
+                    ZoneResizeApplied?.Invoke();
+                }
+            }
+            if (!committed)
+            {
+                _deviceSetAnnouncePending |= setChanged;
+            }
+            else if (setChanged || _deviceSetAnnouncePending)
+            {
+                _deviceSetAnnouncePending = false;
+                DeviceSetChanged?.Invoke();
+            }
+        }
+        finally
+        {
+            _refreshSemaphore.Release();
+        }
+    }
+
+    /// <summary>Records a fetched list for the shutdown skip unless the bridge reconnected since the fetch began.</summary>
+    private void NoteFetchedList(IReadOnlyList<RgbDevice> devices, int connectionGen)
+    {
+        lock (_lock)
+        {
+            if (connectionGen == _connectionGen)
+            {
+                _fetchedList = devices;
+            }
+        }
+    }
+
+    /// <summary>Publishes <paramref name="finalList"/> unless the bridge reconnected since the refresh fetched it.</summary>
+    private bool TryCommitList(IReadOnlyList<RgbDevice> finalList, int connectionGen)
+    {
+        lock (_lock)
+        {
+            if (connectionGen != _connectionGen)
+            {
+                return false;
+            }
+            _devices = finalList;
+            var addresses = new int[finalList.Count];
+            for (var i = 0; i < addresses.Length; i++)
+            {
+                addresses[i] = finalList[i].Address;
+            }
+            _committedAddresses = addresses;
+            if (addresses.Length > 0)
+            {
+                if (Volatile.Read(ref _expectedDevices) > 0)
+                {
+                    ServiceLog.Info($"[resume] daemon settled with {addresses.Length} devices ({Volatile.Read(ref _expectedDevices)} before the restart, "
+                        + $"settle-stall restarts used {Volatile.Read(ref _settleStallBounces)}): recovered");
+                }
+                DisarmSettleStall();
+            }
+            // Ids are never reused within a daemon run, so ones gone from the list are dead.
+            _directModeApplied.IntersectWith(addresses);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Appends first-party contributor frames to the bridge's own OpenRGB frames and hands the
+    /// whole set to the engine. Shared by the connected refresh and the daemon-down path. Returns true when
+    /// the frame set changed; the caller announces it once the device list it belongs to is committed.
+    /// </summary>
+    private bool PublishFrames(List<DeviceFrame> framesList, NexusSettings settingsSnapshot)
+    {
+        var bridgeFrameIds = new HashSet<string>(framesList.Count, StringComparer.Ordinal);
+        foreach (var f in framesList)
+        {
+            bridgeFrameIds.Add(f.Id);
+        }
+        _bridgeFrameIds = bridgeFrameIds;
+
+        // Pre-resolve the zone layout of contributor devices that expose
+        // structures (keeb) so each contributed frame's user overrides
+        // resolve through its zone's segment slices.
+        List<(Nexus.Service.Lighting.Zones.DeviceStructure structure, IReadOnlyList<Nexus.Service.Lighting.Zones.ResolvedZone> zones)>? contributorZones = null;
+        foreach (var contributor in _frameContributors)
+        {
+            if (contributor is not Nexus.Service.Lighting.Zones.IDeviceStructureSource source)
+                continue;
+            foreach (var s in source.GetStructures())
+            {
+                (contributorZones ??= new()).Add((s, Nexus.Service.Lighting.Zones.ZoneResolution.Resolve(s, settingsSnapshot)));
+            }
+        }
+
+        // Append device frames contributed by non-OpenRGB lighting
+        // subsystems (NP50 and other hubs). They start at the next ordinal
+        // so SerializeAndBroadcast's per-device Index space stays packed
+        // and SampleDevicesFromCanvas processes them in one pass.
+        // Each contributed frame then gets the resolver stack applied
+        // (provider defaults -> applied mapping -> user deltas) so custom
+        // layouts survive topology rebuilds; structure-authored segment
+        // defaults seed zone-backed frames, and frame-authored UVs are
+        // snapshotted as the pristine baseline for the rest.
+        foreach (var contributor in _frameContributors)
+        {
+            var extra = contributor.BuildFrames(framesList.Count);
+            for (var i = 0; i < extra.Count; i++)
+            {
+                if (FindContributorZone(contributorZones, extra[i].Id) is { } hit)
+                {
+                    var (seedU, seedV) = Nexus.Service.Lighting.Zones.ZoneResolution.DefaultUv(hit.Structure, hit.Zone);
+                    _contributorLayouts.Refresh(extra[i], settingsSnapshot,
+                        Nexus.Service.Lighting.Zones.ZoneResolution.ContextOf(hit.Structure, hit.Zone), seedU, seedV);
+                }
+                else
+                {
+                    _contributorLayouts.Refresh(extra[i], settingsSnapshot);
+                }
+                framesList.Add(extra[i]);
+            }
+        }
+
+        var frames = framesList.ToArray();
+        if (settingsSnapshot.MaximizedCanvasDefaults)
+        {
+            // Under the store lock: preset load and batch layouts Clear() and refill DeviceLayouts in place.
+            _store.Read(s => CanvasGridLayout.MaximizeUnplaced(frames, s.Lighting.DeviceLayouts));
+        }
+        var liveIds = new List<string>(frames.Length);
+        foreach (var f in frames) liveIds.Add(f.Id);
+        _contributorLayouts.Prune(liveIds);
+        _engine.UpdateDevices(frames);
+
+        // The LED bit counts: a 0-LED device shows as an unavailable card until its LEDs arrive.
+        var setKeys = new string[frames.Length];
+        for (var i = 0; i < frames.Length; i++)
+        {
+            // The frame index rides in the key: clients map ids to frame bytes
+            // through it, so a reorder with the same ids must notify too.
+            setKeys[i] = (frames[i].LedCount > 0 ? frames[i].Id : frames[i].Id + "#0") + "@" + frames[i].Index;
+        }
+        Array.Sort(setKeys, StringComparer.Ordinal);
+        var signature = string.Join('\n', setKeys);
+        if (signature != _frameIdSignature)
+        {
+            _frameIdSignature = signature;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// The daemon is not connected (never started, blocked, or between restarts): first-party
+    /// contributors still need their frames in the engine or their writers see an empty list.
+    /// Frames from an earlier connected pass stay, so a daemon blip does not drop them.
+    /// </summary>
+    private async Task PublishContributorFramesOnlyAsync()
+    {
+        await _refreshSemaphore.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            // Connected meanwhile: the connect path runs the full refresh.
+            if (!IsActive || _controller.IsConnected)
+            {
+                return;
+            }
+
+            var settingsSnapshot = _store.Load();
+            var kept = _bridgeFrameIds;
+            var framesList = new List<DeviceFrame>();
+            foreach (var f in _engine.Devices)
+            {
+                if (kept.Contains(f.Id))
+                {
+                    framesList.Add(f);
+                }
+            }
+            if (PublishFrames(framesList, settingsSnapshot))
+            {
+                _deviceSetAnnouncePending = false;
+                DeviceSetChanged?.Invoke();
+            }
         }
         finally
         {
@@ -1667,7 +2876,7 @@ public sealed class RgbBridge : IDisposable
         foreach (var slice in slices)
         {
             var zoneStart = 0;
-            for (var z = 0; z < slice.Segment && z < d.Zones.Count; z++) zoneStart += d.Zones[z].LedCount;
+            for (var z = 0; z < slice.Segment && z < d.Zones.Count; z++) zoneStart += d.Zones[z].BufferLedCount;
             for (var i = 0; i < slice.Count && pos + i < names.Length; i++)
             {
                 var led = zoneStart + slice.Start + i;
@@ -1729,8 +2938,9 @@ public sealed class RgbBridge : IDisposable
     /// When the bridge is active but the controller is transiently
     /// disconnected, the request falls back to <see cref="ScheduleRefresh"/>
     /// so the rebuild is queued rather than dropped; if the controller is
-    /// still down when the debounce elapses, the reconnect path
-    /// (<see cref="EnsureConnectedAsync"/>) rebuilds frames from current
+    /// still down when the debounce elapses, that refresh republishes the
+    /// first-party contributor frames only, and the reconnect path
+    /// (<see cref="EnsureConnectedAsync"/>) rebuilds all frames from current
     /// settings as soon as the connection returns.
     /// </summary>
     public void RequestTopologyRefresh()
@@ -1832,8 +3042,9 @@ public sealed class RgbBridge : IDisposable
         {
             // Reloaded per reconcile: the daemon rewrites the map whenever its
             // device list changes, including after this pass started.
-            var detectorMap = OpenRgbDetectorMap.Load(OpenRgbProcessManager.ResolveConfigDir());
-            delta = OpenRgbDetectorExclusions.Compute(settledList, settingsSnapshot, detectorMap);
+            var configDir = OpenRgbProcessManager.ResolveConfigDir();
+            var detectorMap = OpenRgbDetectorMap.Load(configDir);
+            delta = OpenRgbDetectorExclusions.Compute(settledList, settingsSnapshot, detectorMap, OpenRgbDetectorExclusions.LoadRegisteredDetectors(configDir));
         }
         catch (Exception ex)
         {
@@ -1855,10 +3066,12 @@ public sealed class RgbBridge : IDisposable
                 foreach (var d in settledList)
                 {
                     if (d.LedCount > 0
-                        && settingsSnapshot.Devices.OpenRgbDetectorExclusions.ContainsKey(d.StableId)
+                        && settingsSnapshot.Devices.OpenRgbDetectorExclusions.TryGetValue(d.StableId, out var exclusion)
                         && _warnedIneffectiveExclusions.Add(d.StableId))
                     {
-                        ServiceLog.Warn($"[rgb-bridge] '{d.Name}' is still detected despite its detector exclusion; detector-map.json has no entry naming its detector");
+                        ServiceLog.Warn(exclusion.PerDevice
+                            ? $"[rgb-bridge] '{d.Name}' is still detected despite its release; the daemon does not release by location"
+                            : $"[rgb-bridge] '{d.Name}' is still detected despite its detector exclusion; detector-map.json has no entry naming its detector");
                     }
                 }
             }
@@ -1868,21 +3081,36 @@ public sealed class RgbBridge : IDisposable
         _store.Update(s => OpenRgbDetectorExclusions.Apply(s, delta));
         ServiceLog.Info($"[rgb-bridge] detector exclusions changed (+{delta.Add.Count}/-{delta.Remove.Count}), applying");
         Interlocked.Exchange(ref _lastBounceTicks, DateTime.UtcNow.Ticks);
-        Redetect("detector-exclusions", detectorsChanged: true);
+        Redetect("detector-exclusions", detectorsChanged: true, release: delta.Add.Count > 0);
+    }
+
+    /// <summary>Drops the dedup baseline so the next frame always pushes, e.g. when a device re-enters control.</summary>
+    internal void ForgetBaseline(int physIdx)
+    {
+        _lastPushed.TryRemove(physIdx, out _);
+        _lastPushTicks.TryRemove(physIdx, out _);
     }
 
     /// <summary>True when this device's bytes differ from the last push, or the
-    /// heartbeat is due. Records what it approves as the new baseline.
+    /// heartbeat is due (never for <paramref name="saveOnly"/>: its writes hit
+    /// device memory, so only changed bytes push). Records what it approves as the new baseline.
     /// Compares as bytes: RgbColor has no IEquatable, so Span.SequenceEqual over
     /// the structs themselves would fall back to reflective ValueType.Equals and
     /// cost more than the push it saves.</summary>
-    internal bool ShouldPush(int physIdx, RgbColor[] buf, int capHz = 0, long? nowMs = null)
+    // Set by the last ShouldPush call: the frame was held back by the rate cap, not by dedupe.
+    private bool _pushDroppedByCap;
+
+    // Test seam: replaces the wall clock that dedupe, heartbeat and the rate cap read.
+    internal Func<long>? ClockMs { get; set; }
+
+    internal bool ShouldPush(int physIdx, RgbColor[] buf, int capHz = 0, long? nowMs = null, bool saveOnly = false)
     {
-        var now = nowMs ?? Environment.TickCount64;
+        var now = nowMs ?? ClockMs?.Invoke() ?? Environment.TickCount64;
+        _pushDroppedByCap = false;
         if (_lastPushed.TryGetValue(physIdx, out var last)
             && last.Length == buf.Length
             && _lastPushTicks.TryGetValue(physIdx, out var when)
-            && now - when < HeartbeatMs
+            && (saveOnly || now - when < HeartbeatMs)
             && System.Runtime.InteropServices.MemoryMarshal.AsBytes(buf.AsSpan())
                 .SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(last.AsSpan())))
         {
@@ -1894,6 +3122,7 @@ public sealed class RgbBridge : IDisposable
         // the then-current buffer again and sends it once the gap has elapsed.
         if (capHz > 0 && !_pushLimiter.TryPass(physIdx, capHz, now))
         {
+            _pushDroppedByCap = true;
             return false;
         }
 
@@ -1914,10 +3143,11 @@ public sealed class RgbBridge : IDisposable
         IReadOnlySet<string> bridgeFrameIds,
         IReadOnlyDictionary<int, string> physStableIds,
         IReadOnlyDictionary<string, int> maxRates,
-        Dictionary<int, int> caps)
+        Dictionary<int, int> caps,
+        IReadOnlyDictionary<string, int>? defaultRates = null)
     {
         caps.Clear();
-        if (maxRates.Count == 0)
+        if (maxRates.Count == 0 && (defaultRates is null || defaultRates.Count == 0))
         {
             return;
         }
@@ -1925,7 +3155,8 @@ public sealed class RgbBridge : IDisposable
         {
             if (IsBridgeFrame(f, bridgeFrameIds)
                 && physStableIds.TryGetValue(f.PhysicalIndex, out var key)
-                && maxRates.TryGetValue(key, out var hz) && hz > 0)
+                && (maxRates.TryGetValue(key, out var hz) || (defaultRates?.TryGetValue(key, out hz) ?? false))
+                && hz > 0)
             {
                 caps[f.PhysicalIndex] = hz;
             }
@@ -1939,15 +3170,26 @@ public sealed class RgbBridge : IDisposable
         _lastPushTicks.Clear();
         _pushLimiter.Reset();
         var stableIds = new Dictionary<int, string>();
+        var saveOnly = new HashSet<int>();
+        var defaultRates = new Dictionary<string, int>();
         foreach (var d in devices)
         {
             if (d.LedCount > 0)
             {
                 stableIds[d.Address] = d.StableId;
+                if (d.IsSaveOnly)
+                {
+                    saveOnly.Add(d.Address);
+                }
+                if (d.DefaultMaxRateHz is int defaultHz)
+                {
+                    defaultRates[d.StableId] = defaultHz;
+                }
             }
         }
-        _physStableIds = stableIds;
-        SizePhysicalBuffers(_physBuffers, devices);
+        var buffers = new ConcurrentDictionary<int, RgbColor[]>(_phys.Buffers);
+        SizePhysicalBuffers(buffers, devices);
+        _phys = new PhysicalState(devices, buffers, saveOnly, defaultRates, stableIds);
     }
 
     /// <summary>
@@ -2039,6 +3281,10 @@ public sealed class RgbBridge : IDisposable
 
         while (_pendingZoneResizes.TryDequeue(out var req))
         {
+            if (SkipsWriteDuringShutdown(devices, req.physIdx))
+            {
+                continue;
+            }
             var queued = DescribeZone(devices, req.physIdx, req.zoneIdx);
             try
             {
@@ -2056,7 +3302,7 @@ public sealed class RgbBridge : IDisposable
         // Apply user-configured counts.
         foreach (var d in devices)
         {
-            if (!OpenRgbZoneSupport.IsSplitMotherboard(d))
+            if (!OpenRgbZoneSupport.IsSplitMotherboard(d) || SkipsWriteDuringShutdown(d))
                 continue;
             for (int z = 0; z < d.Zones.Count; z++)
             {
@@ -2118,6 +3364,10 @@ public sealed class RgbBridge : IDisposable
             });
             foreach (var t in toDefault)
             {
+                if (SkipsWriteDuringShutdown(devices, t.physIdx))
+                {
+                    continue;
+                }
                 try
                 {
                     await _controller.ResizeZoneAsync(t.physIdx, t.zoneIdx, DefaultArgbZoneLedCount).ConfigureAwait(false);
@@ -2214,12 +3464,13 @@ public sealed class RgbBridge : IDisposable
         return ($"zone {zoneIdx}", -1);
     }
 
+    /// <summary>LEDs the zones hold in the device's color buffer, so it matches the device's LED count on a healthy controller.</summary>
     internal static int SumZoneLeds(RgbDevice d)
     {
         var total = 0;
         foreach (var z in d.Zones)
         {
-            total += z.LedCount;
+            total += z.BufferLedCount;
         }
         return total;
     }
@@ -2297,6 +3548,9 @@ public sealed class RgbBridge : IDisposable
             Console.Error.WriteLine($"[rgb-bridge] refresh loop crashed: {ex.Message}");
         }
     }
+
+    /// <summary>Devices known before a restart that no completed or committed list has replaced yet.</summary>
+    internal int ExpectedDevices => Volatile.Read(ref _expectedDevices);
 
     /// <summary>
     /// Liveness and change check on the refresh cadence. The controller-count
@@ -2516,7 +3770,7 @@ public sealed class RgbBridge : IDisposable
         });
     }
 
-    private void OnFrame(ReadOnlyMemory<byte> frameMem)
+    internal void OnFrame(ReadOnlyMemory<byte> frameMem)
     {
         if (!IsActive)
         {
@@ -2558,6 +3812,9 @@ public sealed class RgbBridge : IDisposable
             return;
         }
 
+        // Read once: the buffers written below and the skip set applied at the push come from the same device list.
+        var phys = _phys;
+
         // Safe because SetPower/SetDisabled replace the list reference rather than
         // mutating in place - whatever we read here won't change under us.
         var settings = _store.Load();
@@ -2566,12 +3823,14 @@ public sealed class RgbBridge : IDisposable
         var uncontrolled = settings.Devices.UncontrolledLightingDevices;
         var uncontrolledCount = uncontrolled.Count;
         var devicePrefs = settings.Devices.LightingDevicePrefs;
-        var globalBrightness = MasterBrightness.Effective(settings.Lighting);
+        var globalBrightness = MasterBrightness.Resolve(settings);
         var nowTicks = DateTime.UtcNow.Ticks;
 
         _touchedPhysicals.Clear();
+        _liveStaged.Clear();
+        _liveCapped.Clear();
         ComputeFullyUncontrolledPhysicals(deviceFrames, _bridgeFrameIds, uncontrolled, _physFullyUncontrolled);
-        ComputePhysicalCaps(deviceFrames, _bridgeFrameIds, _physStableIds, settings.Devices.LightingMaxRates, _physCapsHz);
+        ComputePhysicalCaps(deviceFrames, _bridgeFrameIds, phys.StableIds, settings.Devices.LightingMaxRates, _physCapsHz, phys.DefaultRatesHz);
 
         var deviceCount = frame[pos++];
         for (int d = 0; d < deviceCount && pos + 3 <= frame.Length; d++)
@@ -2593,7 +3852,7 @@ public sealed class RgbBridge : IDisposable
             }
             if (dev is null || dev.LedCount <= 0
                 || !IsBridgeFrame(dev, _bridgeFrameIds)
-                || !_physBuffers.TryGetValue(dev.PhysicalIndex, out var buffer) || buffer is null)
+                || !phys.Buffers.TryGetValue(dev.PhysicalIndex, out var buffer) || buffer is null)
             {
                 pos += rgbSize;
                 continue;
@@ -2609,6 +3868,8 @@ public sealed class RgbBridge : IDisposable
 
             if (uncontrolledCount > 0 && _physFullyUncontrolled.TryGetValue(dev.PhysicalIndex, out var physUncontrolled) && physUncontrolled)
             {
+                ForgetBaseline(dev.PhysicalIndex);
+                _engine.Live.ReportNone(dev.Id);
                 pos += rgbSize;
                 continue;
             }
@@ -2647,7 +3908,7 @@ public sealed class RgbBridge : IDisposable
                 }
             }
             catch (InvalidOperationException) { devBrightness = 100; }
-            var brightnessMul = Math.Min(Math.Clamp(devBrightness, 0, 100) / 100.0, globalBrightness);
+            var brightnessMul = globalBrightness.Combine(Math.Clamp(devBrightness, 0, 100) / 100.0);
 
             if (isOff)
             {
@@ -2703,19 +3964,52 @@ public sealed class RgbBridge : IDisposable
                     buffer[zoneOffset + led] = new RgbColor(frame[off2], frame[off2 + 1], frame[off2 + 2]).Scale(brightnessMul);
                 }
             }
+            if (_engine.Live.Enabled)
+            {
+                _engine.Live.Stage(dev.Id, frame.Slice(pos, writeLen * 3), writeLen, isOff ? 0.0 : brightnessMul, adjust,
+                    hasIdentify && !isOff, idOverride.startTicks, nowTicks, Math.Max(1, IdentifyFlashPeriodMs / 2));
+                _liveStaged.Add((dev.PhysicalIndex, dev.Id));
+            }
             _touchedPhysicals.Add(dev.PhysicalIndex);
             pos += rgbSize;
         }
 
+        var shutdownSkips = ShutdownSkipAddresses(phys);
         foreach (var physIdx in _touchedPhysicals)
         {
-            if (_physBuffers.TryGetValue(physIdx, out var buf)
-                && ShouldPush(physIdx, buf, _physCapsHz.GetValueOrDefault(physIdx)))
+            if (shutdownSkips.Contains(physIdx))
+            {
+                continue;
+            }
+            _pushDroppedByCap = false;
+            if (phys.Buffers.TryGetValue(physIdx, out var buf)
+                && ShouldPush(physIdx, buf, _physCapsHz.GetValueOrDefault(physIdx), saveOnly: phys.SaveOnly.Contains(physIdx)))
             {
                 _ = _controller.PushFrameAsync(physIdx, buf);
             }
+            else if (_pushDroppedByCap)
+            {
+                _liveCapped.Add(physIdx);
+            }
+        }
+
+        // A deduped frame equals the last push, so it publishes; only a rate-capped one keeps the previous output on show.
+        foreach (var (physIdx, id) in _liveStaged)
+        {
+            if (_liveCapped.Contains(physIdx))
+            {
+                _engine.Live.Touch(id);
+            }
+            else
+            {
+                _engine.Live.Commit(id);
+            }
         }
     }
+
+    // Per-frame scratch for the dashboard copy; OnFrame is serialized by the engine.
+    private readonly List<(int Phys, string Id)> _liveStaged = new();
+    private readonly HashSet<int> _liveCapped = new();
 
     /// <summary>
     /// True when a wire-frame-matched DeviceFrame is one of this bridge's own
@@ -2767,9 +4061,17 @@ public sealed class RgbBridge : IDisposable
         {
             gate.Changed -= OnControlGateChanged;
         }
+        _store.OnChanged -= OnStoreChangedRestoreOff;
         _controller.DetectionStateChanged -= OnDetectionStateChanged;
         _controller.DetectionProgress -= OnDetectionProgress;
         _controller.WriteRejected -= OnWriteRejected;
+        LhmWalkWatch.Shared.Stalled -= OnLhmWalkStalled;
+        lock (_settleTimerLock)
+        {
+            _settleTimerClosed = true;
+            _settleTimer?.Dispose();
+            _settleTimer = null;
+        }
         lock (_lock)
         {
             if (_disposed)
@@ -2779,7 +4081,9 @@ public sealed class RgbBridge : IDisposable
 
             _disposed = true;
         }
-        Deactivate();
+        Deactivate(release: DaemonReleaseMarker.TryConsume());
+        // The process exits right after disposal; without the join the drain and the kill race it.
+        AwaitShutdown(DaemonExitDeadline + StopTaskSlack);
     }
 }
 
@@ -2793,9 +4097,11 @@ internal enum BlackoutSkip
 }
 
 /// <summary>What a blackout push did: physicals written, physicals known, and why it stopped short if it did.</summary>
-internal readonly record struct BlackoutReport(int Pushed, int Known, BlackoutSkip Skipped)
+internal readonly record struct BlackoutReport(int Pushed, int Known, BlackoutSkip Skipped, int Persisted = 0, int PersistTargets = 0)
 {
-    public override string ToString() => Skipped switch
+    public override string ToString() => PersistTargets == 0 ? Base() : $"{Base()}, saved off {Persisted}/{PersistTargets}";
+
+    private string Base() => Skipped switch
     {
         BlackoutSkip.None => $"pushed {Pushed}/{Known}",
         BlackoutSkip.Inactive => "skipped:inactive",

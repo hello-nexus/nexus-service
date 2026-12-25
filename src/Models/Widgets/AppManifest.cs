@@ -126,6 +126,13 @@ public sealed class AppManifest
     public bool SingleInstance { get; set; }
 
     /// <summary>
+    /// App opts into free resizing on panels, like the built-in Web View widget,
+    /// instead of snapping to its declared <c>sizes</c>. Default false.
+    /// </summary>
+    [JsonPropertyName("freeform")]
+    public bool Freeform { get; set; }
+
+    /// <summary>
     /// Optional device-driver block: declares a native sidecar executable the host
     /// fetches from the app store and runs. Honored only for a <b>bundled</b> app
     /// (the registry drops it from user installs); the widget facet always
@@ -276,6 +283,14 @@ public sealed class AppManifestCapabilities
     /// <summary>Opt-in to the web client's useAudio sampler; the service only carries it into the listing.</summary>
     [JsonPropertyName("audio")]
     public bool Audio { get; set; }
+
+    /// <summary>
+    /// Opt-in Remote Assist entry-point capability (PLAN.md Section 7.1-7.2).
+    /// Requires a verified Marketplace StoreSignature, explicit user approval
+    /// (including approve-on-update when newly added), and a brand in nexus-api.
+    /// </summary>
+    [JsonPropertyName("support.assist")]
+    public bool SupportAssist { get; set; }
 
     /// <summary>
     /// Opt-in Tier 2 capability. When <c>true</c>, the bundle must ship

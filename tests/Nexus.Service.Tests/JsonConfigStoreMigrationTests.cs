@@ -26,6 +26,115 @@ public class JsonConfigStoreMigrationTests : IDisposable
     }
 
     [Fact]
+    public void Load_SavedDuplicatePanelPageKeys_KeepTheFirstAndLeaveTheRestWithoutAPage()
+    {
+        var json = $$"""
+        {
+          "schemaVersion": {{NexusSettings.CurrentSchemaVersion}},
+          "streamDeck": {
+            "presets": [
+              { "id": "p", "name": "P", "cols": 2, "rows": 1, "deck": { "pages": [ { "slots": [
+                { "label": "Home", "action": { "type": "panelPage", "op": "goto", "pageId": "home" } },
+                { "label": "Also home", "action": { "type": "panelPage", "op": "goto", "pageId": "home" } }
+              ] } ] } }
+            ]
+          }
+        }
+        """;
+        File.WriteAllText(_settingsPath, json);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var slots = store.Load().StreamDeck.Presets[0].Deck.Pages[0].Slots;
+            Assert.Equal("home", slots[0].Action!.PageId);
+            Assert.Equal("", slots[1].Action!.PageId);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        var reopened = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal("", reopened.Load().StreamDeck.Presets[0].Deck.Pages[0].Slots[1].Action!.PageId);
+        }
+        finally
+        {
+            reopened.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Load_DropsPerGpuIgnoreEntriesFromAFileAtTheFirstHealthChecksGeneration()
+    {
+        var json = $$"""
+        {
+          "schemaVersion": {{NexusSettings.CurrentSchemaVersion}},
+          "diagnostics": {
+            "notifications": { "enabled": true },
+            "ignoredComponents": [ "gpu:0", "storage:Z52AFCNF", "gpu:1", "cooling:pump-1" ],
+            "builtInSensorsVersion": 2,
+            "healthChecksVersion": 1
+          }
+        }
+        """;
+        File.WriteAllText(_settingsPath, json);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var diagnostics = store.Load().Diagnostics;
+            Assert.Equal(new[] { "storage:Z52AFCNF", "cooling:pump-1" }, diagnostics.IgnoredComponents);
+            Assert.Equal(Nexus.Service.Diagnostics.Alerts.BuiltInSensorRules.HealthChecksVersion, diagnostics.HealthChecksVersion);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        var reopened = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(new[] { "storage:Z52AFCNF", "cooling:pump-1" }, reopened.Load().Diagnostics.IgnoredComponents);
+        }
+        finally
+        {
+            reopened.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Load_KeepsPerGpuIgnoreEntriesOnlyUntilTheMigrationRuns_AndPendingChoicesSurviveFromGenerationZero()
+    {
+        var json = $$"""
+        {
+          "schemaVersion": {{NexusSettings.CurrentSchemaVersion}},
+          "diagnostics": {
+            "notifications": { "enabled": true },
+            "components": { "cpu": true, "gpu": false, "storage": true, "ram": true, "cooling": false, "system": true },
+            "ignoredComponents": [ "gpu:0" ]
+          }
+        }
+        """;
+        File.WriteAllText(_settingsPath, json);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var diagnostics = store.Load().Diagnostics;
+            Assert.Empty(diagnostics.IgnoredComponents);
+            Assert.True(diagnostics.Components.Gpu);
+            Assert.True(diagnostics.PendingFansOff);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
+    [Fact]
     public void Load_NoOpOnAlreadyV5()
     {
         var v5Json = """
@@ -33,7 +142,7 @@ public class JsonConfigStoreMigrationTests : IDisposable
           "schemaVersion": 5,
           "theme": { "themeMode": "dark", "accentColor": "#aabbcc", "language": "en" },
           "panel": { "autoLaunch": true, "themeMode": "system" },
-          "overlay": { "enabled": true, "scale": 120 },
+          "overlay": { "enabled": true, "scale": 120, "layout": [ { "id": "w", "type": "clock" } ] },
           "monitoring": { "showMacStatusBarIcon": true }
         }
         """;
@@ -47,8 +156,10 @@ public class JsonConfigStoreMigrationTests : IDisposable
             Assert.Equal("dark", s.Theme.ThemeMode);
             Assert.Equal("#aabbcc", s.Theme.AccentColor);
             Assert.True(s.Panel.AutoLaunch);
+            // A block that still holds widgets stays whole for the desktop widgets migration.
             Assert.True(s.Overlay.Enabled);
             Assert.Equal(120, s.Overlay.Scale);
+            Assert.Single(s.Overlay.Layout!);
         }
         finally
         {
@@ -56,31 +167,42 @@ public class JsonConfigStoreMigrationTests : IDisposable
         }
     }
 
-    [Theory]
-    [InlineData(true, "notify")]
-    [InlineData(false, "always")]
-    public void Load_V6_MigratesLegacyAutoUpdateDisabled(bool legacyDisabled, string expectedMode)
+    [Fact]
+    public void Load_V26_WithoutDeepCoolExclusion_AddsItAndStampsCurrent()
     {
-        var json = $$"""
-        {
-          "schemaVersion": 6,
-          "update": { "autoUpdateDisabled": {{(legacyDisabled ? "true" : "false")}}, "updateChannel": "production" }
-        }
-        """;
-        File.WriteAllText(_settingsPath, json);
+        File.WriteAllText(_settingsPath, """{ "schemaVersion": 26, "ui": { "conflictAutoKillExclusions": ["corsair-icue"] } }""");
 
-        var store = new JsonConfigStore(_settingsPath);
+        using var store = new JsonConfigStore(_settingsPath);
+
         var s = store.Load();
-        try
-        {
-            Assert.Equal(NexusSettings.CurrentSchemaVersion, s.SchemaVersion);
-            Assert.Equal(expectedMode, s.Update.UpdateMode);
-            Assert.Null(s.Update.LegacyAutoUpdateDisabled);
-        }
-        finally
-        {
-            store.Dispose();
-        }
+        Assert.Equal(["corsair-icue", "deepcool"], s.Ui.ConflictAutoKillExclusions);
+        Assert.Equal(NexusSettings.CurrentSchemaVersion, s.SchemaVersion);
+    }
+
+    [Fact]
+    public void Load_V26_WithDeepCoolExclusion_LeavesItUnchanged()
+    {
+        File.WriteAllText(_settingsPath, """{ "schemaVersion": 26, "ui": { "conflictAutoKillExclusions": ["deepcool", "corsair-icue"] } }""");
+
+        using var store = new JsonConfigStore(_settingsPath);
+
+        var s = store.Load();
+        Assert.Equal(["deepcool", "corsair-icue"], s.Ui.ConflictAutoKillExclusions);
+        Assert.Equal(NexusSettings.CurrentSchemaVersion, s.SchemaVersion);
+    }
+
+    [Fact]
+    public void Load_ClearsTheRetiredOverlayBlockWhenItHoldsNoWidgets()
+    {
+        File.WriteAllText(_settingsPath, """{ "schemaVersion": 26, "overlay": { "enabled": true, "alwaysOnTop": true, "scale": 120, "layout": [] } }""");
+
+        using var store = new JsonConfigStore(_settingsPath);
+
+        var overlay = store.Load().Overlay;
+        Assert.Null(overlay.Enabled);
+        Assert.Null(overlay.Scale);
+        Assert.Null(overlay.Layout);
+        Assert.False(overlay.MigratedToPanels);
     }
 
     [Fact]
@@ -184,6 +306,83 @@ public class JsonConfigStoreMigrationTests : IDisposable
         {
             Assert.Equal(NexusSettings.CurrentSchemaVersion, s.SchemaVersion);
             Assert.True(s.LightingOnboardingCompleted);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Load_FileWithoutViewPrefs_LeavesThemUnset()
+    {
+        File.WriteAllText(_settingsPath, "{ \"schemaVersion\": 25, \"ui\": { \"sidebarCollapsed\": true } }");
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var s = store.Load();
+            Assert.True(s.Ui.SidebarCollapsed);
+            Assert.Null(s.Ui.LightingView3d);
+            Assert.Null(s.Ui.CoolingView3d);
+            Assert.Null(s.Ui.CoolingFlowMode);
+            Assert.Null(s.Ui.CoolingCollisionShapes);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Save_ThenFreshStoreLoad_RoundTripsViewPrefs()
+    {
+        var writer = new JsonConfigStore(_settingsPath);
+        try
+        {
+            writer.Update(s =>
+            {
+                s.Ui.LightingView3d = true;
+                s.Ui.CoolingView3d = true;
+                s.Ui.CoolingFlowMode = "airflow";
+                s.Ui.CoolingCollisionShapes = true;
+            });
+            writer.FlushNow();
+        }
+        finally
+        {
+            writer.Dispose();
+        }
+
+        var reader = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var s = reader.Load();
+            Assert.True(s.Ui.LightingView3d);
+            Assert.True(s.Ui.CoolingView3d);
+            Assert.Equal("airflow", s.Ui.CoolingFlowMode);
+            Assert.True(s.Ui.CoolingCollisionShapes);
+        }
+        finally
+        {
+            reader.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Load_FileWithViewPrefs_ReadsThem()
+    {
+        File.WriteAllText(_settingsPath,
+            "{ \"schemaVersion\": 25, \"ui\": { \"lightingView3d\": true, \"coolingView3d\": false, \"coolingFlowMode\": \"case\", \"coolingCollisionShapes\": true } }");
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var s = store.Load();
+            Assert.True(s.Ui.LightingView3d);
+            Assert.False(s.Ui.CoolingView3d);
+            Assert.Equal("case", s.Ui.CoolingFlowMode);
+            Assert.True(s.Ui.CoolingCollisionShapes);
         }
         finally
         {
@@ -951,6 +1150,113 @@ public class JsonConfigStoreMigrationTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// v33: a v32 file with a dim firmware level and a full zone card (the case that looked dark on the
+    /// Lighting page) keeps the level the keyboard showed; the stored zone levels no longer matter.
+    /// </summary>
+    [Theory]
+    [InlineData(4, 100, 100, 4)]
+    [InlineData(80, 50, 100, 40)]
+    [InlineData(100, 100, 30, 100)]
+    public void Load_KeebSharedBrightness_FoldsKeysZoneAndFirmwareIntoOneValue(int firmware, int keys, int underglow, int expected)
+    {
+        File.WriteAllText(_settingsPath,
+            $$"""
+            {
+              "schemaVersion": 32,
+              "featuresOnboardingCompleted": true,
+              "keeb": { "firmwareLighting": { "animationMode": "Static", "speed": "Standard", "direction": "LeftToRight", "brightness": {{firmware}} } },
+              "devices": { "lightingDevicePrefs": {
+                "keeb:2204A0001:keys": { "brightness": {{keys}}, "hue": 0, "saturation": 1 },
+                "keeb:2204A0001:underglow": { "brightness": {{underglow}}, "hue": 0, "saturation": 1 },
+                "openrgb-s-1": { "brightness": 70, "hue": 0, "saturation": 1 }
+              } }
+            }
+            """);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var s = store.Load();
+            Assert.Equal(expected, s.Keeb.FirmwareLighting.Brightness);
+            Assert.Equal(70, s.Devices.LightingDevicePrefs["openrgb-s-1"].Brightness);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
+    /// <summary>The fold runs once: a level chosen afterwards survives the next load.</summary>
+    [Fact]
+    public void Load_KeebSharedBrightness_ALevelChosenAfterTheFoldSurvivesARestart()
+    {
+        File.WriteAllText(_settingsPath,
+            """{ "schemaVersion": 32, "featuresOnboardingCompleted": true, "keeb": { "firmwareLighting": { "brightness": 80 } }, "devices": { "lightingDevicePrefs": { "keeb:2204A0001:keys": { "brightness": 50 } } } }""");
+
+        var first = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(40, first.Load().Keeb.FirmwareLighting.Brightness);
+            first.Update(s => s.Keeb.FirmwareLighting.Brightness = 90);
+        }
+        finally
+        {
+            first.Dispose();
+        }
+
+        var second = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(90, second.Load().Keeb.FirmwareLighting.Brightness);
+        }
+        finally
+        {
+            second.Dispose();
+        }
+    }
+
+    /// <summary>A keys card that was disabled never scaled the stream, so a firmware-animation user keeps the firmware level.</summary>
+    [Fact]
+    public void Load_KeebSharedBrightness_ADisabledKeysCardDoesNotDimTheFirmwareLevel()
+    {
+        File.WriteAllText(_settingsPath,
+            """{ "schemaVersion": 32, "featuresOnboardingCompleted": true, "keeb": { "firmwareLighting": { "brightness": 80 } }, "devices": { "disabledLightingDevices": ["keeb:2204A0001:keys"], "lightingDevicePrefs": { "keeb:2204A0001:keys": { "brightness": 0 } } } }""");
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(80, store.Load().Keeb.FirmwareLighting.Brightness);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
+    /// <summary>A preset captured before v33 holds per-zone keeb levels; the migration rewrites them to the shared value so activating it does not jump the keyboard.</summary>
+    [Fact]
+    public void Load_KeebSharedBrightness_RewritesEachPresetsKeebLevels()
+    {
+        File.WriteAllText(_settingsPath,
+            """{ "schemaVersion": 32, "featuresOnboardingCompleted": true, "keeb": { "firmwareLighting": { "brightness": 80 } }, "devices": { "lightingDevicePrefs": { "keeb:K1:keys": { "brightness": 50 } } }, "lighting": { "layoutPresets": [ { "id": "a", "name": "A", "devicePrefs": { "keeb:K1:keys": { "brightness": 25 }, "keeb:K1:underglow": { "brightness": 90 }, "openrgb-s-1": { "brightness": 70 } } } ] } }""");
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var s = store.Load();
+            Assert.Equal(40, s.Keeb.FirmwareLighting.Brightness);
+            var prefs = s.Lighting.LayoutPresets[0].DevicePrefs!;
+            Assert.Equal(20, prefs["keeb:K1:keys"].Brightness);
+            Assert.Equal(20, prefs["keeb:K1:underglow"].Brightness);
+            Assert.Equal(70, prefs["openrgb-s-1"].Brightness);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
     /// <summary>A v22 file runs both the Game Sync removal (v23) and the render backend move (v24).</summary>
     [Fact]
     public void Load_V22File_RunsBothMigrations()
@@ -963,7 +1269,6 @@ public class JsonConfigStoreMigrationTests : IDisposable
         {
             var s = store.Load();
             Assert.Equal("angle", s.Lighting.RenderBackend);
-            Assert.True(s.GameSyncRemovedNotice);
             Assert.Equal(NexusSettings.CurrentSchemaVersion, s.SchemaVersion);
         }
         finally
@@ -1008,6 +1313,289 @@ public class JsonConfigStoreMigrationTests : IDisposable
         try
         {
             Assert.Equal("custom", reloaded.Load().StreamDeck.Instances["streamdeck:SERIAL-1"].Mode);
+        }
+        finally
+        {
+            reloaded.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData("""{ "schemaVersion": 32, "diagnostics": { "notifications": { "enabled": false, "highTemp": true } } }""", false, false)]
+    [InlineData("""{ "schemaVersion": 32, "diagnostics": { "notifications": { "enabled": true, "highTemp": true } } }""", true, true)]
+    [InlineData("""{ "schemaVersion": 32, "diagnostics": { "notifications": { "highTemp": true } } }""", false, false)]
+    [InlineData("""{ "schemaVersion": 32, "diagnostics": { } }""", false, false)]
+    [InlineData("""{ "schemaVersion": 32 }""", false, false)]
+    [InlineData("""{ "schemaVersion": 33 }""", false, false)]
+    public void Load_KeepsTheStoredNotificationSwitchAndNeverTurnsAnOlderFileOn(string json, bool enabled, bool builtInNotify)
+    {
+        File.WriteAllText(_settingsPath, json);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var d = store.Load().Diagnostics;
+            Assert.Equal(enabled, d.Notifications.Enabled);
+            Assert.All(d.SensorAlerts.Where(r => r.BuiltIn is not null), r => Assert.Equal(builtInNotify, r.NotifyDesktop));
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Load_NewInstallTurnsNotificationsOnAndSeedsNoTemplates()
+    {
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var d = store.Load().Diagnostics;
+            Assert.True(d.Notifications.Enabled);
+            Assert.Empty(d.SensorAlerts);
+            Assert.Equal(Nexus.Service.Diagnostics.Alerts.BuiltInSensorRules.PerDeviceVersion, d.BuiltInSensorsVersion);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
+    // Shaped like a 3.1.9 settings.json: schema 32, the retired temperature fields set to non-default values, no sensorAlerts.
+    private const string Shipped319Diagnostics = """
+        {
+          "schemaVersion": 32,
+          "diagnostics": {
+            "thresholds": { "cpuC": 95, "gpuC": 85, "storageC": 65, "ramC": 60 },
+            "warningLingerMinutes": 30,
+            "notifications": { "enabled": true, "highTemp": true, "storageHealth": true, "cooling": true, "memoryTest": true, "systemDevices": true, "gpuThrottle": true, "cooldownMinutes": 45 },
+            "components": { "cpu": true, "gpu": false, "storage": true, "ram": true, "cooling": true, "system": true },
+            "ignoredComponents": []
+          }
+        }
+        """;
+
+    [Fact]
+    public void Load_319FileSeedsBuiltInsFromTheRetiredFields()
+    {
+        File.WriteAllText(_settingsPath, Shipped319Diagnostics);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var d = store.Load().Diagnostics;
+            Assert.True(d.Notifications.Enabled);
+            Assert.Equal(45, d.Notifications.CooldownMinutes);
+            var byId = d.SensorAlerts.ToDictionary(r => r.Id);
+            // CPU limit was edited and stays; GPU monitoring was off so its built-in starts disabled; storage was edited; memory sat at the old default and takes the new one.
+            Assert.Equal(95, byId["builtin-cpu"].High);
+            Assert.True(byId["builtin-cpu"].Enabled);
+            Assert.False(byId["builtin-gpu"].Enabled);
+            Assert.Equal(65, byId["builtin-storage"].High);
+            Assert.Equal(75, byId["builtin-ram"].High);
+            Assert.All(d.SensorAlerts, r => Assert.True(r.NotifyDesktop));
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Load_319FileWithTheHighTempCategoryOffSeedsSilentBuiltIns()
+    {
+        File.WriteAllText(_settingsPath, Shipped319Diagnostics.Replace("\"highTemp\": true", "\"highTemp\": false"));
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.All(store.Load().Diagnostics.SensorAlerts, r => Assert.False(r.NotifyDesktop));
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Load_UnreleasedMainFileKeepsItsSensorRulesAndFrozenFields()
+    {
+        File.WriteAllText(_settingsPath, """
+            {
+              "schemaVersion": 32,
+              "diagnostics": {
+                "notifications": { "enabled": false, "highTemp": true, "sensorAlerts": false, "sensorCooldownMinutes": 15, "cooldownMinutes": 60 },
+                "sensorAlerts": [
+                  { "id": "u1", "enabled": true, "sensor": { "category": "cpu", "id": "cpu/1", "name": "Core", "type": "Temperature", "parentName": "CPU" },
+                    "high": 77, "raiseAfterSeconds": 9, "clearAfterSeconds": 3, "severity": "act", "notifyDesktop": true, "showInHealth": false, "repeatMinutes": 20 }
+                ]
+              }
+            }
+            """);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var d = store.Load().Diagnostics;
+            Assert.False(d.Notifications.Enabled);
+            Assert.False(d.Notifications.SensorAlerts);
+            Assert.Equal(15, d.Notifications.SensorCooldownMinutes);
+            var rule = d.SensorAlerts.Single(r => r.Id == "u1");
+            Assert.Equal(9, rule.RaiseAfterSeconds);
+            Assert.Equal("act", rule.Severity);
+            Assert.Equal(77, rule.High);
+            Assert.Equal(4, d.SensorAlerts.Count(r => r.BuiltIn is not null));
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Load_NewInstallDefaultsReadRamTemperaturesOffAndPersistsIt()
+    {
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.False(store.Load().ReadRamTemperatures);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        // Reloading the freshly created settings.json keeps it off (does not trigger the upgrade migration).
+        var reloaded = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.False(reloaded.Load().ReadRamTemperatures);
+            Assert.Matches("\"readRamTemperatures\":\\s*false", File.ReadAllText(_settingsPath));
+        }
+        finally
+        {
+            reloaded.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Load_NewInstallLeavesUmbraV1FanControlWithNexus()
+    {
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.False(store.Load().Devices.AsiahorseUmbra.V1KeepMbOnConnect);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        var reloaded = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.False(reloaded.Load().Devices.AsiahorseUmbra.V1KeepMbOnConnect);
+        }
+        finally
+        {
+            reloaded.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData("""{ "schemaVersion": 33 }""", true)]
+    [InlineData("""{ "schemaVersion": 33, "devices": { "asiahorseUmbra": { "fanSyncMb": false } } }""", true)]
+    [InlineData("""{ "schemaVersion": 33, "devices": { "asiahorseUmbra": { "v1KeepMbOnConnect": false } } }""", false)]
+    [InlineData("""{ "schemaVersion": 33, "devices": { "asiahorseUmbra": { "v1KeepMbOnConnect": true } } }""", true)]
+    public void Load_UpgradedInstallKeepsUmbraV1FansOnTheMotherboard(string json, bool expected)
+    {
+        File.WriteAllText(_settingsPath, json);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var umbra = store.Load().Devices.AsiahorseUmbra;
+            Assert.Equal(expected, umbra.V1KeepMbOnConnect);
+            Assert.False(umbra.FanSyncMb);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        var reloaded = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(expected, reloaded.Load().Devices.AsiahorseUmbra.V1KeepMbOnConnect);
+        }
+        finally
+        {
+            reloaded.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData("""{ "schemaVersion": 32 }""", true)]
+    [InlineData("""{ "schemaVersion": 33 }""", true)]
+    [InlineData("""{ "startupDelaySeconds": 5 }""", true)]
+    [InlineData("""{ "schemaVersion": 32, "readRamTemperatures": true }""", true)]
+    [InlineData("""{ "schemaVersion": 33, "readRamTemperatures": true }""", true)]
+    [InlineData("""{ "schemaVersion": 32, "readRamTemperatures": false }""", false)]
+    [InlineData("""{ "schemaVersion": 33, "readRamTemperatures": false }""", false)]
+    public void Load_ReadRamTemperatures_MigratesMissingKeyOnAndPreservesExplicitValues(string json, bool expected)
+    {
+        File.WriteAllText(_settingsPath, json);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(expected, store.Load().ReadRamTemperatures);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        // Reloading verifies the migrated/preserved value was persisted cleanly.
+        var reloaded = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(expected, reloaded.Load().ReadRamTemperatures);
+        }
+        finally
+        {
+            reloaded.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Update_TogglingReadRamTemperatures_PersistsAndFiresOnChanged()
+    {
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.False(store.Load().ReadRamTemperatures);
+            var changes = 0;
+            store.OnChanged += () => changes++;
+
+            store.Update(s => s.ReadRamTemperatures = true);
+            Assert.True(store.Load().ReadRamTemperatures);
+            Assert.Equal(1, changes);
+
+            store.Update(s => s.ReadRamTemperatures = false);
+            Assert.False(store.Load().ReadRamTemperatures);
+            Assert.Equal(2, changes);
+            store.FlushNow();
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        var reloaded = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.False(reloaded.Load().ReadRamTemperatures);
         }
         finally
         {

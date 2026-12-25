@@ -93,6 +93,25 @@ public sealed class MultiplexHub
         return false;
     }
 
+    /// <summary>True when any client (or test subscription) is subscribed to a topic starting with <paramref name="prefix"/>.</summary>
+    public bool AnyTopicHasSubscribers(string prefix)
+    {
+        foreach (var (_, client) in _clients)
+        {
+            if (client.IsSubscribedToPrefix(prefix))
+                return true;
+        }
+        lock (_testSubsLock)
+        {
+            foreach (var (topic, n) in _testSubs)
+            {
+                if (n > 0 && topic.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        return false;
+    }
+
     public bool TopicHasSubscribers(string topic)
     {
         foreach (var (_, client) in _clients)
@@ -138,21 +157,17 @@ public sealed class MultiplexHub
     private static readonly HashSet<string> DesktopOnlyTopics = new(StringComparer.Ordinal)
     {
         PanelTopics.PairCodeRequest,
+        PanelTopics.Hotkeys,
+        PanelTopics.ClipboardHistory,
     };
 
     public Task HandleClientAsync(WebSocket socket, string? phoneSessionId, CancellationToken cancellationToken = default)
         => HandleClientAsync(socket, phoneSessionId, ClientTransport.Lan, cancellationToken);
 
-    /// <summary>
-    /// Accept a multiplexed WebSocket. When <paramref name="phoneSessionId"/>
-    /// is non-null, this client is treated as a Pair Remote session and can
-    /// be force-closed by <see cref="KickPhoneSessionsAsync"/> /
-    /// <see cref="KickAllPhoneAsync"/>. Local desktop / panel-kiosk callers
-    /// pass null and stay unkickable. <paramref name="transport"/> records the
-    /// wire the client reached us on (LAN /ws vs the relay bridge) so the
-    /// sessions list can report it; defaults to LAN.
-    /// </summary>
-    public async Task HandleClientAsync(WebSocket socket, string? phoneSessionId, ClientTransport transport, CancellationToken cancellationToken = default)
+    public Task HandleClientAsync(WebSocket socket, string? phoneSessionId, ClientTransport transport, CancellationToken cancellationToken = default)
+        => HandleClientCoreAsync(socket, phoneSessionId, transport, cancellationToken);
+
+    private async Task HandleClientCoreAsync(WebSocket socket, string? phoneSessionId, ClientTransport transport, CancellationToken cancellationToken)
     {
         var id = Guid.NewGuid();
         var client = new SubscribedClient(socket, phoneSessionId, transport);
@@ -517,6 +532,19 @@ public sealed class MultiplexHub
         {
             lock (_topicLock)
                 return _topics.Contains(topic);
+        }
+
+        public bool IsSubscribedToPrefix(string prefix)
+        {
+            lock (_topicLock)
+            {
+                foreach (var t in _topics)
+                {
+                    if (t.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                return false;
+            }
         }
 
         public void Subscribe(string topic)

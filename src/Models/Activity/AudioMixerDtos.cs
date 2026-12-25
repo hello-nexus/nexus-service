@@ -28,6 +28,10 @@ public sealed class AudioSessionDto
     /// such field) still shows every strip rather than hiding it from the
     /// default-output-filtered mixer.</summary>
     public bool OnDefault { get; set; } = true;
+    /// <summary>0-1 volume on the default render endpoint only, or null when
+    /// the strip has no default-endpoint session or came from an older helper
+    /// build.</summary>
+    public double? DefaultVolume { get; set; }
 }
 
 /// <summary>Well-known strip ids that are not process names.</summary>
@@ -51,6 +55,9 @@ public sealed class AudioMixerState : ApiResponse
 
 public sealed class AudioMixerPresetDto
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     /// <summary>System output level 0-1. Null leaves the master alone.</summary>
@@ -68,6 +75,9 @@ public sealed class AudioMixerPresetDto
 
 public sealed class AudioMixerPresetEntryDto
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Process-name key, same space as <see cref="AudioSessionDto.Id"/>.</summary>
     public string Id { get; set; } = "";
     /// <summary>Label captured when the preset was saved, so a preset lists
@@ -80,6 +90,9 @@ public sealed class AudioMixerPresetEntryDto
 /// <summary>A remembered level, re-applied the next time that app opens a session.</summary>
 public sealed class AudioMixerLevelDto
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Label captured when the level was set, so a remembered app that
     /// is not running still reads as itself.</summary>
     public string Name { get; set; } = "";

@@ -29,6 +29,12 @@ public sealed class TouchMapDigitizerInfo
     /// Empty when the walk fails or the digitizer has no such sibling.
     /// </summary>
     public List<string> CompanionHardwareIds { get; set; } = new();
+    /// <summary>
+    /// Instance id of the USB device node behind this digitizer (shared by all
+    /// its HID collections and interfaces). Empty when the walk fails; the
+    /// decision then derives a key from the HID path instead.
+    /// </summary>
+    public string UsbDeviceInstanceId { get; set; } = "";
 }
 
 /// <summary>
@@ -49,6 +55,9 @@ public sealed class TouchMapDisplayInfo
     /// </summary>
     public string Manufacturer { get; set; } = "";
     public string Model { get; set; } = "";
+    /// <summary>Current pixel size of the display; null when unknown. Gates catalog entries whose EDID id is shared with other products.</summary>
+    public int? Width { get; set; }
+    public int? Height { get; set; }
 }
 
 /// <summary>Digitizer/display association snapshot for the touch-mapping guard.</summary>
@@ -56,6 +65,20 @@ public sealed class TouchMapSnapshot
 {
     public List<TouchMapDigitizerInfo> Digitizers { get; set; } = new();
     public List<TouchMapDisplayInfo> Displays { get; set; } = new();
+    /// <summary>
+    /// True only when GetPointerDevices itself succeeded. Defaults to false
+    /// so an older helper, a failed query or a missing field can never read
+    /// as "Windows has no pointer device".
+    /// </summary>
+    public bool PointerQueryOk { get; set; }
+    /// <summary>
+    /// True only when the interactive user's touch input is readably on
+    /// (HKCU Wisp\Touch TouchGate missing or non-zero). Defaults to false so
+    /// an unreadable value or older helper fails closed.
+    /// </summary>
+    public bool TouchInputEnabled { get; set; }
+    /// <summary>Touch pointer devices whose interface path could not be read; any makes the digitizer list incomplete.</summary>
+    public int UnnamedTouchPointers { get; set; }
 }
 
 /// <summary>Response for POST /displays/touch-mapping/repair.</summary>

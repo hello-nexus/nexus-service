@@ -139,6 +139,25 @@ public class BulkPanelDriverTests
     // ── Ryujin: bulk pixels, HID commit ──
 
     [Fact]
+    public void Ryujin_binds_the_360_only_and_never_the_extreme()
+    {
+        Assert.Equal(new[] { 0x1AA2 }, new RyujinPanelDriver().ProductIds);
+        Assert.DoesNotContain(RyujinProtocol.ProductIdExtreme, new RyujinPanelDriver().ProductIds);
+    }
+
+    [Theory]
+    [InlineData(0x1AA2)]
+    public void Ryujin_hub_reports_the_attached_product_id(int pid)
+    {
+        using var hub = new BulkPanelHub(new RyujinPanelDriver());
+        Assert.Equal(0, hub.ProductId);
+
+        Assert.True(hub.Attach(new FakeBulkPipe(), new FakeHid { Pid = pid }));
+
+        Assert.Equal(pid, hub.ProductId);
+    }
+
+    [Fact]
     public void Ryujin_needs_its_hid_channel_to_connect_at_all()
     {
         var driver = new RyujinPanelDriver();
@@ -224,12 +243,64 @@ public class BulkPanelDriverTests
     // ── ZMatrices: mode command on its own pipe, then framed JPEGs ──
 
     [Fact]
+    public void ZMatrices_max_e87_streams_its_native_geometry_on_the_shared_protocol()
+    {
+        var driver = new ZMatricesPanelDriver(ZMatricesModel.MaxE87);
+        var pipe = new FakeBulkPipe();
+
+        Assert.Equal((1280, 440), driver.Connect(pipe, null));
+        Assert.Equal("zmatrices-max-e87", driver.HandlerId);
+        Assert.Equal(new[] { 0x0032 }, driver.ProductIds);
+        Assert.Equal(0x38C1, driver.VendorId);
+        Assert.True(driver.HasTouch);
+        Assert.Equal(ZMatricesProtocol.InputPipe, driver.ReadPipeId);
+        Assert.Equal(ZMatricesProtocol.CommandPipe, Assert.Single(pipe.PipeWrites).Item1);
+        Assert.True(driver.SendFrame(pipe, null, Frame(1280, 440)));
+    }
+
+    [Fact]
+    public void ZMatrices_arc_matches_its_own_vid_and_streams_the_glacier_geometry()
+    {
+        var driver = new ZMatricesPanelDriver(ZMatricesModel.Arc);
+        var pipe = new FakeBulkPipe();
+
+        Assert.Equal((1120, 540), driver.Connect(pipe, null));
+        Assert.Equal("arc", driver.HandlerId);
+        Assert.Equal(0x3402, driver.VendorId);
+        Assert.Equal(new[] { 0x0C08 }, driver.ProductIds);
+        Assert.Equal("cooler", driver.Category);
+        Assert.False(driver.HasTouch);
+        Assert.Equal(30, driver.Fps);
+        Assert.Equal(ZMatricesProtocol.CommandPipe, Assert.Single(pipe.PipeWrites).Item1);
+        Assert.True(driver.SendFrame(pipe, null, Frame(1120, 540)));
+    }
+
+    [Fact]
+    public void ZMatrices_arc_defaults_to_nexus_control_on()
+    {
+        var driver = new ZMatricesPanelDriver(ZMatricesModel.Arc);
+
+        Assert.True(DeviceControlPolicy.DefaultOn(driver.HandlerId));
+        Assert.False(DeviceControlPolicy.IsExperimental(driver.HandlerId));
+    }
+
+    [Theory]
+    [InlineData(false, 44)]
+    [InlineData(true, 60)]
+    public void ZMatrices_streams_at_its_own_glass_rate(bool maxE87, int fps)
+    {
+        var driver = new ZMatricesPanelDriver(maxE87 ? ZMatricesModel.MaxE87 : ZMatricesModel.GlacierMatrix);
+
+        Assert.Equal(fps, driver.Fps);
+    }
+
+    [Fact]
     public void ZMatrices_connect_sends_picture_mode_on_the_command_pipe()
     {
         var driver = new ZMatricesPanelDriver();
         var pipe = new FakeBulkPipe();
 
-        Assert.Equal((ZMatricesPanelDriver.Width, ZMatricesPanelDriver.Height), driver.Connect(pipe, null));
+        Assert.Equal((ZMatricesModel.GlacierMatrix.Width, ZMatricesModel.GlacierMatrix.Height), driver.Connect(pipe, null));
 
         var (pipeId, command) = Assert.Single(pipe.PipeWrites);
         Assert.Equal(ZMatricesProtocol.CommandPipe, pipeId);
@@ -244,7 +315,7 @@ public class BulkPanelDriverTests
         var pipe = new FakeBulkPipe();
         driver.Connect(pipe, null);
 
-        Assert.True(driver.SendFrame(pipe, null, Frame(ZMatricesPanelDriver.Width, ZMatricesPanelDriver.Height)));
+        Assert.True(driver.SendFrame(pipe, null, Frame(ZMatricesModel.GlacierMatrix.Width, ZMatricesModel.GlacierMatrix.Height)));
 
         var (start, trans, finish) = (pipe.Writes[^3], pipe.Writes[^2], pipe.Writes[^1]);
         Assert.Equal("Start"u8.ToArray(), start[0..5]);
@@ -261,7 +332,7 @@ public class BulkPanelDriverTests
         var driver = new ZMatricesPanelDriver();
         var pipe = new FakeBulkPipe();
         driver.Connect(pipe, null);
-        driver.SendFrame(pipe, null, Frame(ZMatricesPanelDriver.Width, ZMatricesPanelDriver.Height));
+        driver.SendFrame(pipe, null, Frame(ZMatricesModel.GlacierMatrix.Width, ZMatricesModel.GlacierMatrix.Height));
         var sent = pipe.Writes.TakeLast(3).ToList();
         pipe.Writes.Clear();
 
@@ -279,13 +350,16 @@ public class BulkPanelDriverTests
 
         for (int i = 0; i < 12; i++)
         {
-            driver.SendFrame(pipe, null, Frame(ZMatricesPanelDriver.Width, ZMatricesPanelDriver.Height, (byte)(i * 20)));
+            driver.SendFrame(pipe, null, Frame(ZMatricesModel.GlacierMatrix.Width, ZMatricesModel.GlacierMatrix.Height, (byte)(i * 20)));
         }
 
         var pictures = pipe.Writes.Chunk(3).ToList();
-        Assert.Equal(14, pictures.Count);
+        Assert.Equal(15, pictures.Count);
         Assert.Equal(pictures[1], pictures[0]);
-        Assert.Equal(pictures[8], pictures[7]);
+        // The copy for the next discarded slot follows the real picture, not the picture after it.
+        Assert.Equal(pictures[7], pictures[6]);
+        Assert.NotEqual(pictures[8][0], pictures[7][0]);
+        Assert.Equal(pictures[15 - 1], pictures[15 - 2]);
         Assert.NotEqual(pictures[2][0], pictures[1][0]);
     }
 
@@ -295,14 +369,14 @@ public class BulkPanelDriverTests
         var driver = new ZMatricesPanelDriver();
         var pipe = new FakeBulkPipe();
         driver.Connect(pipe, null);
-        driver.SendFrame(pipe, null, Frame(ZMatricesPanelDriver.Width, ZMatricesPanelDriver.Height));
+        driver.SendFrame(pipe, null, Frame(ZMatricesModel.GlacierMatrix.Width, ZMatricesModel.GlacierMatrix.Height));
         pipe.FailWrites = true;
-        Assert.False(driver.SendFrame(pipe, null, Frame(ZMatricesPanelDriver.Width, ZMatricesPanelDriver.Height)));
+        Assert.False(driver.SendFrame(pipe, null, Frame(ZMatricesModel.GlacierMatrix.Width, ZMatricesModel.GlacierMatrix.Height)));
         pipe.FailWrites = false;
         pipe.Writes.Clear();
         pipe.PipeWrites.Clear();
 
-        Assert.True(driver.SendFrame(pipe, null, Frame(ZMatricesPanelDriver.Width, ZMatricesPanelDriver.Height)));
+        Assert.True(driver.SendFrame(pipe, null, Frame(ZMatricesModel.GlacierMatrix.Width, ZMatricesModel.GlacierMatrix.Height)));
 
         var (pipeId, command) = Assert.Single(pipe.PipeWrites);
         Assert.Equal(ZMatricesProtocol.CommandPipe, pipeId);
@@ -342,19 +416,18 @@ public class BulkPanelDriverTests
     // ── policy ──
 
     [Fact]
-    public void Every_bulk_driver_defaults_to_nexus_control_off_and_only_lianli_reads_as_experimental()
+    public void Every_bulk_driver_defaults_to_nexus_control_off_and_none_reads_as_experimental()
     {
         IBulkPanelDriver[] drivers =
         {
-            new ThermalrightPanelDriver(), new RyujinPanelDriver(), new UniversalScreen88Driver(),
-            new ZMatricesPanelDriver(), new HydroShift2LcdDriver(), new HydroShift2CurveLcdDriver(),
+            new ThermalrightPanelDriver(), new TrofeoVisionPanelDriver(), new RyujinPanelDriver(), new UniversalScreen88Driver(),
+            new ZMatricesPanelDriver(), new ZMatricesPanelDriver(ZMatricesModel.MaxE87), new HydroShift2LcdDriver(), new HydroShift2CurveLcdDriver(),
         };
 
         Assert.All(drivers, d =>
         {
-            var isLianLi = d is UniversalScreen88Driver or HydroShift2LcdDriver or HydroShift2CurveLcdDriver;
             Assert.False(DeviceControlPolicy.DefaultOn(d.HandlerId));
-            Assert.Equal(isLianLi, DeviceControlPolicy.IsExperimental(d.HandlerId));
+            Assert.False(DeviceControlPolicy.IsExperimental(d.HandlerId));
             Assert.NotEmpty(d.ProductIds);
             Assert.NotEqual(0, d.WritePipeId);
         });
@@ -411,7 +484,8 @@ public class BulkPanelDriverTests
         public bool FailWrites { get; set; }
 
         public int VendorId => 0x0B05;
-        public int ProductId => RyujinProtocol.ProductIdWithLcd;
+        public int Pid { get; set; } = RyujinProtocol.ProductIdWithLcd;
+        public int ProductId => Pid;
         public string Path => "/dev/fake-ryujin";
         public string? Serial => "FAKE";
         public int UsagePage => 0xFF01;

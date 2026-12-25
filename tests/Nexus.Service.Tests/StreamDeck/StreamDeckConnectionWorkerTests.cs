@@ -192,6 +192,32 @@ public class StreamDeckConnectionWorkerTests
         Assert.True(simulated.SetKeyImageCallCount > before);
     }
 
+    /// <summary>Hotkey keys draw key names in the UI language, so a language change repaints every deck and other setting changes do not.</summary>
+    [Fact]
+    public void UiLanguageChange_RepaintsEveryConnectedDeck()
+    {
+        var f = NewFixtures(devicePresent: false);
+        var simulated = new SimulatedStreamDeckSurface(Mini, "sim-0001");
+        f.Store.Update(s => s.StreamDeck.Decks["sim-0001"] = new PhysicalDeckSettings
+        {
+            LegacyDeck = new DeckConfig
+            {
+                Pages = { new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "hotkey", Keys = "ctrl+m" } } } } },
+            },
+        });
+        f.Store.Update(s => ActivateLegacyDeck(s, "sim-0001"));
+        using var worker = NewWorker(f, simulated);
+        worker.Tick();
+        f.Store.Update(s => s.Theme.Language = "en");
+        var before = simulated.SetKeyImageCallCount;
+
+        f.Store.Update(s => s.Theme.Language = "en");
+        Assert.Equal(before, simulated.SetKeyImageCallCount);
+
+        f.Store.Update(s => s.Theme.Language = "de");
+        Assert.True(simulated.SetKeyImageCallCount > before);
+    }
+
     /// <summary>A key showing the fallback face for a video icon must repaint when that video's poster frame lands.</summary>
     [Fact]
     public async Task PosterReady_RepaintsTheDeckThatShowedTheFallbackFace()
@@ -409,8 +435,8 @@ public class StreamDeckConnectionWorkerTests
     public void Tick_GateDisabled_DoesNotDisposeTheSimulatedSurface()
     {
         // The simulated surface is a shared DI singleton the dev routes also
-        // hold a reference to; disabling Nexus Control must stop tracking it,
-        // not dispose the shared instance out from under those routes.
+        // hold a reference to; disabling Nexus Control releases real decks
+        // only and must not dispose the shared instance.
         var f = NewFixtures(devicePresent: false);
         var simulated = new SimulatedStreamDeckSurface(Mini, "sim-0001");
         using var worker = NewWorker(f, simulated);
@@ -420,6 +446,106 @@ public class StreamDeckConnectionWorkerTests
         worker.Tick();
 
         Assert.True(simulated.IsConnected);
+    }
+
+    [Fact]
+    public void Tick_GateOff_ReleasesRealDecksButKeepsTheSimulatedOne_AndGateOnDoesNotDuplicate()
+    {
+        var f = NewFixtures(devicePresent: true);
+        AddMiniDevice(f.Hid, "path-1", "SERIAL-1");
+        var simulated = new SimulatedStreamDeckSurface(Mini, "sim-0001");
+        using var worker = NewWorker(f, simulated);
+        worker.Tick();
+        var real = worker.FindBySerial("SERIAL-1")!;
+        Assert.Equal(2, worker.Surfaces.Count);
+
+        f.Gate.SetEnabled("streamdeck", false);
+        worker.Tick();
+        worker.Tick();
+
+        Assert.Null(worker.FindBySerial("SERIAL-1"));
+        Assert.False(real.IsConnected);
+        Assert.True(simulated.IsConnected);
+        Assert.Same(simulated, worker.FindBySerial("sim-0001"));
+        Assert.Single(worker.Surfaces);
+
+        f.Gate.SetEnabled("streamdeck", true);
+        worker.Tick();
+
+        Assert.Equal(2, worker.Surfaces.Count);
+        Assert.Single(worker.Surfaces, kv => kv.Value.Serial == "sim-0001");
+    }
+
+    [Fact]
+    public void SetSimulatedModel_WhileGateIsOff_SurvivesTicksAndClearStillRemovesIt()
+    {
+        var f = NewFixtures(devicePresent: false);
+        f.Gate.SetEnabled("streamdeck", false);
+        using var worker = NewWorker(f);
+
+        Assert.True(worker.SetSimulatedModel(0x0063));
+        worker.Tick();
+        worker.Tick();
+
+        Assert.Single(worker.Surfaces);
+
+        worker.ClearSimulatedModel();
+        Assert.Empty(worker.Surfaces);
+    }
+
+    [Fact]
+    public async Task Tick_GateOff_StillDeliversSimulatedInputToTheExecutor()
+    {
+        var f = NewFixtures(devicePresent: false);
+        var simulated = new SimulatedStreamDeckSurface(Mini, "sim-0001");
+        var action = new DeckAction { Type = "openUrl", Url = "https://example.com" };
+        f.Store.Update(s => s.StreamDeck.Decks["sim-0001"] = new PhysicalDeckSettings
+        {
+            LegacyDeck = new DeckConfig { Pages = { new DeckPage { Slots = { new DeckSlot { Action = action } } } } },
+        });
+        f.Store.Update(s => ActivateLegacyDeck(s, "sim-0001"));
+        using var worker = NewWorker(f, simulated);
+        worker.Tick();
+        f.Gate.SetEnabled("streamdeck", false);
+
+        simulated.Poke(0, true);
+        worker.Tick();
+        if (worker.LastDispatchTask is not null)
+        {
+            await worker.LastDispatchTask;
+        }
+
+        var call = Assert.Single(f.Executor.Calls);
+        Assert.Same(action, call.Action);
+    }
+
+    [Fact]
+    public void Tick_GateOff_StillRefreshesMonitoringKeysOnTheSimulatedDeck()
+    {
+        var f = NewFixtures(devicePresent: false);
+        f.Sensors.CpuSensors = new[]
+        {
+            new HardwareSensor { Id = "cpu/core0", Name = "Core 0", Type = "Load", Value = 42f, Formatted = "42%", Parent = new SensorParent() },
+        };
+        var action = new DeckAction { Type = "monitoring", Category = "cpu", Sensor = "cpu/core0", Style = "number" };
+        var simulated = new SimulatedStreamDeckSurface(Mini, "sim-0001");
+        f.Store.Update(s => s.StreamDeck.Decks["sim-0001"] = new PhysicalDeckSettings
+        {
+            LegacyDeck = new DeckConfig { Pages = { new DeckPage { Slots = { new DeckSlot { Action = action } } } } },
+        });
+        f.Store.Update(s => ActivateLegacyDeck(s, "sim-0001"));
+        using var worker = NewWorker(f, simulated);
+        worker.Tick();
+        var before = simulated.SetKeyImageCallCount;
+        f.Gate.SetEnabled("streamdeck", false);
+        f.Sensors.CpuSensors = new[]
+        {
+            new HardwareSensor { Id = "cpu/core0", Name = "Core 0", Type = "Load", Value = 91f, Formatted = "91%", Parent = new SensorParent() },
+        };
+
+        worker.Tick();
+
+        Assert.True(simulated.SetKeyImageCallCount > before);
     }
 
     [Fact]
@@ -2315,7 +2441,7 @@ public class StreamDeckConnectionWorkerTests
                 Pages =
                 {
                     new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "page", Op = "next" } } } },
-                    new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "monitoring", Category = "cpu", Sensor = "cpu/core0", Style = "number" } } } },
+                    new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "page", Op = "prev" } }, new DeckSlot { Action = new DeckAction { Type = "monitoring", Category = "cpu", Sensor = "cpu/core0", Style = "number" } } } },
                 },
             },
         });
@@ -2326,7 +2452,7 @@ public class StreamDeckConnectionWorkerTests
         Assert.True(worker.SetNav("sim-0001", 1, Array.Empty<int>()));
         worker.Tick();
         worker.Tick();
-        Assert.NotNull(worker.MonitoringHistoryForTests("sim-0001", 1, "0"));
+        Assert.NotNull(worker.MonitoringHistoryForTests("sim-0001", 1, "1"));
 
         // Config edit deletes page 1; the deck's tracked current page (still
         // 1 at this point) will clamp back to 0 once PushCurrentView runs.
@@ -2336,7 +2462,7 @@ public class StreamDeckConnectionWorkerTests
         });
         worker.RefreshView("sim-0001");
 
-        Assert.Null(worker.MonitoringHistoryForTests("sim-0001", 1, "0"));
+        Assert.Null(worker.MonitoringHistoryForTests("sim-0001", 1, "1"));
     }
 
     /// <summary>
@@ -2825,7 +2951,7 @@ public class StreamDeckConnectionWorkerTests
                 Pages =
                 {
                     new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "monitoring", Category = "cpu", Sensor = "cpu/core0", Style = "number" } } } },
-                    new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "monitoring", Category = "cpu", Sensor = "cpu/core0", Style = "number" } } } },
+                    new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "page", Op = "prev" } }, new DeckSlot { Action = new DeckAction { Type = "monitoring", Category = "cpu", Sensor = "cpu/core0", Style = "number" } } } },
                 },
             },
         });
@@ -2843,11 +2969,13 @@ public class StreamDeckConnectionWorkerTests
         // anymore - a real nav invalidates every monitoring hash for the
         // serial, not only the newly visible slot's.
         Assert.False(worker.HasMonitoringHashForTests("sim-0001", 0, "0"));
-        Assert.True(worker.HasMonitoringHashForTests("sim-0001", 1, "0"));
+        Assert.True(worker.HasMonitoringHashForTests("sim-0001", 1, "1"));
 
         var tiles = captured.Where(c => c.Topic == PanelTopics.StreamDeckTiles).ToList();
-        Assert.Equal(2, tiles.Count); // pass 1's placeholder frame, then pass 2's real content
-        Assert.All(tiles, t => Assert.Equal("0", TileFramePayload(t).GetProperty("slotPath").GetString()));
+        // Page 1's own prev key (slot 0) broadcasts one frame; the monitoring key (slot 1) broadcasts its placeholder, then the real frame.
+        Assert.Equal(
+            new[] { "0", "1", "1" },
+            tiles.Select(t => TileFramePayload(t).GetProperty("slotPath").GetString()).OrderBy(p => p, StringComparer.Ordinal).ToArray());
     }
 
     /// <summary>The reserved Back key (physical key 0 at folder depth &gt; 0) is never a resolvable DeckSlot and is rendered by PushBackKey, not PushMonitoringPlaceholder/PushMonitoringKey - it must never appear as a streamdeckTiles slotPath.</summary>

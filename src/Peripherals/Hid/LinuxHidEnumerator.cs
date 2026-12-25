@@ -13,7 +13,7 @@ namespace Nexus.Service.Peripherals.Hid;
 /// (usage page + usage), and opens the matching <c>/dev/hidrawN</c> for vendor
 /// protocol I/O. AOT-safe (sysfs reads + a single libc <c>[LibraryImport]</c>).
 /// </summary>
-public sealed partial class LinuxHidEnumerator : IHidEnumerator
+public sealed partial class LinuxHidEnumerator : IHidEnumerator, IHidWholeBusEnumerator
 {
     private const string HidrawClass = "/sys/class/hidraw";
     private const int O_RDWR = 2;
@@ -30,7 +30,7 @@ public sealed partial class LinuxHidEnumerator : IHidEnumerator
         return result;
     }
 
-    public IReadOnlyList<HidDeviceInfo> FindAll() => new List<HidDeviceInfo>(EnumerateAll());
+    public IReadOnlyList<HidDeviceInfo> FindAllForDiagnostics() => new List<HidDeviceInfo>(EnumerateAll());
 
     private static IEnumerable<HidDeviceInfo> EnumerateAll()
     {
@@ -96,11 +96,16 @@ public sealed partial class LinuxHidEnumerator : IHidEnumerator
             if (vid == 0) return null;
 
             var (usagePage, usage) = (0, 0);
+            var (inLen, outLen, featLen) = (0, 0, 0);
             var descPath = System.IO.Path.Combine(deviceDir, "report_descriptor");
             if (File.Exists(descPath))
             {
                 var desc = ReadSysfsBytes(descPath);
-                if (desc.Length > 0) (usagePage, usage) = ParseTopUsage(desc);
+                if (desc.Length > 0)
+                {
+                    (usagePage, usage) = ParseTopUsage(desc);
+                    (inLen, outLen, featLen) = HidReportDescriptorSizes.Compute(desc);
+                }
             }
 
             return new HidDeviceInfo
@@ -111,8 +116,9 @@ public sealed partial class LinuxHidEnumerator : IHidEnumerator
                 Serial = serial,
                 UsagePage = usagePage,
                 Usage = usage,
-                // Report byte lengths aren't needed for keeb selection (matched
-                // on usage page/usage); left 0 on Linux.
+                InputReportByteLength = inLen,
+                OutputReportByteLength = outLen,
+                FeatureReportByteLength = featLen,
             };
         }
         catch

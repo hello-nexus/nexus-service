@@ -37,6 +37,43 @@ public class SupportBundleBuilderTests : IDisposable
     }
 
     [Fact]
+    public void Writes_the_pc_setup_record_with_custom_item_names_blanked_and_omits_it_when_absent()
+    {
+        var response = new Nexus.Service.Models.Lighting.PcSetupResponse { Rev = 7 };
+        response.Setup.Case.RadiatorMount = "front";
+        response.Setup.Resolved.CaseLayout = JsonDocument.Parse("{\"cooler\":\"aio\"}").RootElement.Clone();
+        response.Setup.Items.Add(new() { Id = "a", Kind = "desk", Custom = new() { Name = "Alex's desk", WidthMm = 1200 } });
+        response.Setup.Resolved.Objects.Add(new() { Id = "a", Kind = "box", Label = "Alex's desk" });
+        response.Setup.Items.Add(new() { Id = "b", Kind = "monitor", Catalog = new() { Title = "Some Monitor" } });
+
+        var entries = Entries(SupportBundleBuilder.Build(new SupportBundleBuilder.Sources { PcSetup = response }));
+
+        var text = System.Text.Encoding.UTF8.GetString(entries["diagnostics/pc-setup.json"]);
+        var back = JsonSerializer.Deserialize(text, AppJsonContext.Default.PcSetupResponse)!;
+        Assert.Equal(7, back.Rev);
+        Assert.Equal("front", back.Setup.Case.RadiatorMount);
+        Assert.Equal("aio", back.Setup.Resolved.CaseLayout!.Value.GetProperty("cooler").GetString());
+        Assert.Equal("Some Monitor", back.Setup.Items[1].Catalog!.Title);
+        Assert.DoesNotContain("Alex", text);
+        Assert.Equal("Alex's desk", response.Setup.Items[0].Custom!.Name);
+        Assert.Equal("Alex's desk", response.Setup.Resolved.Objects[0].Label);
+
+        Assert.DoesNotContain("diagnostics/pc-setup.json", Entries(SupportBundleBuilder.Build(new SupportBundleBuilder.Sources())).Keys);
+    }
+
+    [Fact]
+    public void A_throwing_pc_setup_load_leaves_the_file_out_and_the_bundle_intact()
+    {
+        var pcSetup = Nexus.Service.Routes.DiagnosticsHealthRoutes.TryLoadPcSetup(() => throw new IOException("disk"));
+        Assert.Null(pcSetup);
+
+        var entries = Entries(SupportBundleBuilder.Build(new SupportBundleBuilder.Sources { PcSetup = pcSetup }));
+
+        Assert.Contains("support-info.json", entries.Keys);
+        Assert.DoesNotContain("diagnostics/pc-setup.json", entries.Keys);
+    }
+
+    [Fact]
     public void Bundles_every_log_the_install_logs_the_daemon_logs_and_config_and_caps_oversized_logs_to_a_tail()
     {
         var logs = Path.Combine(_root, "logs");
@@ -94,6 +131,63 @@ public class SupportBundleBuilderTests : IDisposable
     }
 
     [Fact]
+    public void Per_user_fallback_logs_ship_under_a_user_prefix_and_profiles_are_deduplicated()
+    {
+        var alice = Path.Combine(_root, "Users", "alice");
+        var aliceLogs = Path.Combine(alice, "AppData", "Local", "Nexus", "logs");
+        Directory.CreateDirectory(aliceLogs);
+        File.WriteAllText(Path.Combine(aliceLogs, "nexus-overlay.log"), "fallback\n");
+        var bob = Path.Combine(_root, "Users", "bob");
+
+        var dirs = SupportBundleBuilder.UserLogDirectoriesFor(new[] { alice, bob, alice.ToUpperInvariant() + Path.DirectorySeparatorChar });
+        Assert.Equal(new[] { "alice", "bob" }, dirs.Select(d => d.Label));
+
+        var entries = Entries(SupportBundleBuilder.Build(new SupportBundleBuilder.Sources
+        {
+            LogsDirectory = Path.Combine(_root, "logs"),
+            OpenRgbConfigDirectory = Path.Combine(_root, "openrgb"),
+            UserLogDirectories = dirs,
+        }));
+
+        Assert.Contains("logs/user-1/nexus-overlay.log", entries.Keys);
+        Assert.DoesNotContain(entries.Keys, k => k.StartsWith("logs/user-bob/"));
+    }
+
+    [Fact]
+    public void Per_user_logs_behind_a_junction_or_linked_files_are_not_bundled()
+    {
+        var secret = Path.Combine(_root, "secret");
+        Directory.CreateDirectory(secret);
+        File.WriteAllText(Path.Combine(secret, "stolen.log"), "private");
+
+        var carol = Path.Combine(_root, "Users", "carol");
+        var carolNexus = Path.Combine(carol, "AppData", "Local", "Nexus");
+        Directory.CreateDirectory(Path.GetDirectoryName(carolNexus)!);
+        Nexus.Service.Tests.Lifecycle.TestLinks.CreateDirLink(carolNexus, secret);
+
+        var dave = Path.Combine(_root, "Users", "dave");
+        var daveLogs = Path.Combine(dave, "AppData", "Local", "Nexus", "logs");
+        Directory.CreateDirectory(daveLogs);
+        File.WriteAllText(Path.Combine(daveLogs, "ok.log"), "fine");
+        if (!OperatingSystem.IsWindows())
+        {
+            // A file symlink needs a privilege on Windows; the dir junction above covers the Windows path.
+            File.CreateSymbolicLink(Path.Combine(daveLogs, "linked.log"), Path.Combine(secret, "stolen.log"));
+        }
+
+        var entries = Entries(SupportBundleBuilder.Build(new SupportBundleBuilder.Sources
+        {
+            LogsDirectory = Path.Combine(_root, "logs"),
+            OpenRgbConfigDirectory = Path.Combine(_root, "openrgb"),
+            UserLogDirectories = SupportBundleBuilder.UserLogDirectoriesFor(new[] { carol, dave }),
+        }));
+
+        Assert.Contains("logs/user-1/ok.log", entries.Keys);
+        Assert.DoesNotContain("logs/user-dave/linked.log", entries.Keys);
+        Assert.DoesNotContain(entries.Keys, k => k.StartsWith("logs/user-carol/"));
+    }
+
+    [Fact]
     public void Settings_ship_with_every_credential_blanked_and_nothing_else_touched()
     {
         var settings = new NexusSettings();
@@ -121,9 +215,9 @@ public class SupportBundleBuilderTests : IDisposable
         Assert.DoesNotContain("session-bearer", text);
         Assert.DoesNotContain("s3cr3t", text);
         var shipped = JsonSerializer.Deserialize(text, PersistenceJsonContext.Default.NexusSettings)!;
-        Assert.Equal("Moose", shipped.HostDisplayName);
+        Assert.Equal("<redacted>", shipped.HostDisplayName);
         Assert.True(shipped.Auth!.RelayEnabled);
-        Assert.Equal("acct", shipped.Auth.CloudAccounts[0].AccountId);
+        Assert.Equal("account-1", shipped.Auth.CloudAccounts[0].AccountId);
         Assert.Single(shipped.Auth.PanelPhoneSessions);
         Assert.Null(shipped.Auth.PanelPhoneSessions[0].PushTarget);
         Assert.NotNull(settings.Auth.PanelPhoneSessions[0].PushTarget);

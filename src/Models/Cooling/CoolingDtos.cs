@@ -164,7 +164,7 @@ public sealed class FanChannel
     public bool Controlled { get; set; } = true;
     /// <summary>Duty points added to whatever drives this channel, in [-100,100]. Computed from settings; 0 when the channel has none. Surfaced so an imported offset is never invisible on the card.</summary>
     public int Offset { get; set; }
-    /// <summary>True when this channel belongs to an all-in-one liquid cooler - derived from the device exposing a pump head, not from its name. Read from hardware, like <see cref="IsGpu"/>; drives the default in <see cref="Nexus.Service.Cooling.FanProfiles.IsPinnedByDefault"/>.</summary>
+    /// <summary>True when this channel belongs to an all-in-one liquid cooler - derived from the device exposing a pump head, not from its name. Read from hardware, like <see cref="IsGpu"/>.</summary>
     public bool IsAio { get; set; }
     /// <summary>True when this channel is a fan on the graphics card, decided by the hardware the provider enumerated it from (LibreHardwareMonitor GpuNvidia/GpuAmd/GpuIntel on Windows, NVML on Linux) - never by its name. Read from hardware, unlike <see cref="Role"/>; drives the default in <see cref="Nexus.Service.Cooling.FanProfiles.IsPinnedByDefault"/>.</summary>
     public bool IsGpu { get; set; }
@@ -223,7 +223,7 @@ public sealed class TemperatureSource
 {
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
-    /// <summary>"CPU" | "GPU" | "Motherboard" | "Storage" | "Hub"</summary>
+    /// <summary>"CPU" | "GPU" | "Motherboard" | "Storage" | "Hub" | "Fan sensors"</summary>
     public string Category { get; set; } = "";
     public float Value { get; set; }
 
@@ -232,35 +232,9 @@ public sealed class TemperatureSource
 
     /// <summary>Product name of the owning device, for grouping these into the monitoring "Cooler" category. Null when DeviceId is.</summary>
     public string? DeviceName { get; set; }
-}
 
-// ----- Device warnings (AmpScale / device-count / LED-count overloads) -----
-
-/// <summary>
-/// A single warning surfaced by a cooling device (NP50 AmpScale today,
-/// other hubs later). Frontend renders these as toasts + per-device badges.
-/// </summary>
-public sealed class CoolingWarning
-{
-    /// <summary>Owning device id, e.g. "np50:1A2B3C".</summary>
-    public string DeviceId { get; set; } = "";
-
-    /// <summary>Port label the warning applies to, or null for device-level warnings.</summary>
-    public string? Port { get; set; }
-
-    /// <summary>Machine-readable code, e.g. "current_overflow" | "led_count_exceeded" | "device_count_exceeded".</summary>
-    public string Code { get; set; } = "";
-
-    /// <summary>Human-readable message suitable for UI display.</summary>
-    public string Message { get; set; } = "";
-
-    /// <summary>"info" | "warning" | "error". Drives toast/badge styling.</summary>
-    public string Severity { get; set; } = "warning";
-}
-
-public sealed class GetCoolingWarningsResponse : ApiResponse
-{
-    public List<CoolingWarning> Warnings { get; set; } = new();
+    /// <summary>True for a probe built into a fan (iCUE LINK QX): listed as a fan sensor, not under the monitoring "Cooler" category.</summary>
+    public bool FanProbe { get; set; }
 }
 
 public sealed class GetCurvesResponse : ApiResponse
@@ -324,6 +298,8 @@ public sealed class SetFanPinBody
 public sealed class SetFanControlledBody
 {
     public bool Controlled { get; set; }
+    /// <summary>With Controlled true, also clears the fan's legacy monitoring mute even when control did not change. Sent by the watchlist switch.</summary>
+    public bool Unmute { get; set; }
 }
 
 /// <summary>Body for POST /cooling/fan/{id}/offset. 0 clears the offset.</summary>
@@ -399,6 +375,8 @@ public sealed class CoolingPresetsResponse : ApiResponse
 public sealed class CreateCoolingPresetBody
 {
     public string Name { get; set; } = "";
+    /// <summary>Build the preset from clean-install cooling defaults and apply it, instead of snapshotting the live state.</summary>
+    public bool Fresh { get; set; }
 }
 
 public sealed class CreateCoolingPresetResponse : ApiResponse

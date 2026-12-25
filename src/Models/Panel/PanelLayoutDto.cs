@@ -10,6 +10,9 @@ namespace Nexus.Service.Models.Panel;
 /// </summary>
 public sealed class PanelLayoutDto
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Schema version. v2 stores explicit (Col, Row) per
     /// widget instead of a flat Position index. No client migrates v1
     /// coordinates: the web ignores Position and repacks v1 widgets in
@@ -21,6 +24,9 @@ public sealed class PanelLayoutDto
     public string Surface { get; set; } = "y70";
 
     public List<PanelPageDto> Pages { get; set; } = new();
+
+    /// <summary>The one Deck shown on every page, flush with the top (row 0) or bottom edge; its full rows are reserved on every page. Null when none.</summary>
+    public PanelWidgetDto? Docked { get; set; }
 
     public string? ActivePageId { get; set; }
 
@@ -44,14 +50,33 @@ public sealed class PanelLayoutDto
     /// <summary>
     /// Id of the widget the panel opens straight into immersive view on load,
     /// skipping the dashboard. At most one per layout, and it must live on the
-    /// FIRST page - the web client clears this when the id names no widget
-    /// there. Null (the default) means the panel opens on the dashboard.
+    /// FIRST page or be the docked one - the web client clears this when the id
+    /// names no widget there. Null (the default) means the panel opens on the dashboard.
     /// </summary>
     public string? ImmersiveOnLoadWidgetId { get; set; }
+
+    /// <summary>Every widget on the layout: each page's, then the docked one.</summary>
+    public IEnumerable<PanelWidgetDto> AllWidgets()
+    {
+        foreach (var page in Pages)
+        {
+            foreach (var widget in page.Widgets)
+            {
+                yield return widget;
+            }
+        }
+        if (Docked is not null)
+        {
+            yield return Docked;
+        }
+    }
 }
 
 public sealed class PanelWidgetPlaylistDto
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool Enabled { get; set; }
 
     /// <summary>Seconds each widget holds.</summary>
@@ -71,6 +96,9 @@ public sealed class PanelWidgetPlaylistDto
 
 public sealed class PanelWidgetPlaylistCursorDto
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Type { get; set; } = "";
 
     /// <summary>Unix ms; a new value re-fires a jump to the same type.</summary>
@@ -79,20 +107,28 @@ public sealed class PanelWidgetPlaylistCursorDto
 
 public sealed class PanelPageDto
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     public string? Label { get; set; }
+    /// <summary>Optional icon shown for this page in a Page-switcher Deck.</summary>
+    public Nexus.Service.Deck.DeckIcon? Icon { get; set; }
     public List<PanelWidgetDto> Widgets { get; set; } = new();
 }
 
 public sealed class PanelWidgetDto
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
 
     /// <summary>Widget kind key ("clock", "performance", "media", ...). String so older
     /// services don't reject a newer widget type - unknown types are preserved verbatim.</summary>
     public string Type { get; set; } = "";
 
-    /// <summary>"1x1" | "2x2" | "2x4" | "4x1" | "4x2" | "4x4".</summary>
+    /// <summary>Widget size as "{cols}x{rows}" grid spans, or a named variant such as "2x2round".</summary>
     public string Size { get; set; } = "2x2";
 
     /// <summary>Top-left column on the page grid (0-indexed).
@@ -113,6 +149,9 @@ public sealed class PanelWidgetDto
     public int PositionHorizontal { get; set; }
 
     public bool IsImmersive { get; set; }
+
+    /// <summary>Per-widget lock: the surface blocks drag and resize until unlocked. Null = unlocked.</summary>
+    public bool? Locked { get; set; }
 
     /// <summary>
     /// Per-instance widget config. Values are raw JSON - widget code reads

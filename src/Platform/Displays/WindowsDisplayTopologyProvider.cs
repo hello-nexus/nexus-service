@@ -64,6 +64,7 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
                         IsInternal = isInternal,
                         IsTouch = touchMonitors.Contains(hMonitor),
                         RawHardwareId = WindowsDisplayIdentity.ReadMonitorDeviceId(info.szDevice),
+                        AdapterName = WindowsDisplayIdentity.ReadAdapterString(info.szDevice),
                     };
 
                     // Native mode pixels: the registry-backed current mode is
@@ -178,7 +179,7 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
         var previousContext = TrySetPerMonitorAwareV2();
         try
         {
-            var monitorsById = new Dictionary<IntPtr, (string Id, string Manufacturer, string Model, string MonitorInterfacePath)>();
+            var monitorsById = new Dictionary<IntPtr, (string Id, string Manufacturer, string Model, string MonitorInterfacePath, int Width, int Height)>();
             bool Cb(IntPtr hMonitor, IntPtr _, IntPtr __, IntPtr ___)
             {
                 try
@@ -186,7 +187,8 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
                     var info = new MONITORINFOEX { cbSize = (uint)Marshal.SizeOf<MONITORINFOEX>() };
                     if (!GetMonitorInfoW(hMonitor, ref info)) return true;
                     var (id, _, manufacturer, model, _) = WindowsDisplayIdentity.ResolveIdentity(info.szDevice);
-                    monitorsById[hMonitor] = (id, manufacturer, model, WindowsDisplayIdentity.ReadMonitorInterfacePath(info.szDevice));
+                    monitorsById[hMonitor] = (id, manufacturer, model, WindowsDisplayIdentity.ReadMonitorInterfacePath(info.szDevice),
+                        info.rcMonitor.Right - info.rcMonitor.Left, info.rcMonitor.Bottom - info.rcMonitor.Top);
                 }
                 catch (Exception ex)
                 {
@@ -196,8 +198,8 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
             }
             EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, Cb, IntPtr.Zero);
 
-            var snapshot = new TouchMapSnapshot();
-            foreach (var (id, manufacturer, model, monitorInterfacePath) in monitorsById.Values)
+            var snapshot = new TouchMapSnapshot { TouchInputEnabled = ReadTouchInputEnabled() };
+            foreach (var (id, manufacturer, model, monitorInterfacePath, pixelWidth, pixelHeight) in monitorsById.Values)
             {
                 // A non-interface DeviceID (older driver, no EDD_GET_DEVICE_INTERFACE_NAME
                 // support) cannot be written to Digimon; drop the display from
@@ -209,20 +211,31 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
                     MonitorInterfacePath = monitorInterfacePath,
                     Manufacturer = manufacturer,
                     Model = model,
+                    Width = pixelWidth,
+                    Height = pixelHeight,
                 });
             }
 
             uint count = 0;
-            if (GetPointerDevices(ref count, null) && count > 0)
+            // A failed query must stay distinguishable from "no touch device":
+            // only a call that succeeded may report PointerQueryOk.
+            var countOk = GetPointerDevices(ref count, null);
+            if (countOk && count == 0) snapshot.PointerQueryOk = true;
+            if (countOk && count > 0)
             {
                 var devices = new POINTER_DEVICE_INFO[count];
                 if (GetPointerDevices(ref count, devices))
                 {
+                    snapshot.PointerQueryOk = true;
                     for (var i = 0; i < count && i < devices.Length; i++)
                     {
                         if (devices[i].pointerDeviceType != POINTER_DEVICE_TYPE_TOUCH) continue;
                         var interfacePath = ReadRawInputDeviceName(devices[i].device);
-                        if (string.IsNullOrEmpty(interfacePath)) continue;
+                        if (string.IsNullOrEmpty(interfacePath))
+                        {
+                            snapshot.UnnamedTouchPointers++;
+                            continue;
+                        }
                         var associatedId = devices[i].monitor != IntPtr.Zero
                             && monitorsById.TryGetValue(devices[i].monitor, out var m)
                                 ? m.Id
@@ -234,6 +247,7 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
                             AssociatedDisplayId = associatedId,
                             IsUsbAttached = CfgMgr32.HasUsbAncestor(interfacePath),
                             CompanionHardwareIds = CfgMgr32.GetUsbHubSiblingInstanceIds(interfacePath),
+                            UsbDeviceInstanceId = CfgMgr32.GetUsbDeviceInstanceId(interfacePath),
                         });
                     }
                 }
@@ -248,6 +262,35 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
         finally
         {
             RestoreThreadDpiContext(previousContext);
+        }
+    }
+
+    /// <summary>
+    /// The Windows touch toggle lives in the interactive user's hive (this
+    /// runs in the user-session helper). A missing value is the default (on);
+    /// any read problem or non-DWORD data returns false so callers fail closed.
+    /// </summary>
+    private static bool ReadTouchInputEnabled()
+    {
+        try
+        {
+            // "Turn off Tablet PC touch input" policy, machine or user: nonzero in either wins.
+            const string policyKey = @"Software\Policies\Microsoft\TabletPC";
+            foreach (var hive in new[] { Registry.LocalMachine, Registry.CurrentUser })
+            {
+                using var policy = hive.OpenSubKey(policyKey);
+                var off = policy?.GetValue("TurnOffTouchInput");
+                if (off is null) continue;
+                if (off is not int offValue || offValue != 0) return false;
+            }
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Wisp\Touch");
+            var value = key?.GetValue("TouchGate");
+            if (value is null) return true;
+            return value is int gate && gate != 0;
+        }
+        catch
+        {
+            return false;
         }
     }
 

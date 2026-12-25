@@ -43,6 +43,18 @@ internal static class SessionRoutes
     /// <summary>The stored route, "" when none; the SPA clears it when Remember last page is turned off.</summary>
     internal static string LastRoute => Volatile.Read(ref _lastRoute).Path;
 
+    /// <summary>Dashboard URL that opens on the stored route, or the SPA restore at "/" when none is usable.</summary>
+    internal static string LastRouteUrl(int servicePort)
+    {
+        var route = Nexus.Service.Platform.OpenAppRoute.Canonical(LastRoute);
+        // Any localhost caller can POST the route, and a URL NSURL rejects leaves a fresh window blank.
+        var usable = route.StartsWith("/system/", StringComparison.Ordinal)
+            && route.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.' or ':');
+        return usable
+            ? $"http://localhost:{servicePort}{route}"
+            : Nexus.Service.Platform.ServiceLaunchIntent.LocalDashboardUrl(servicePort);
+    }
+
     public static void MapSessionEndpoints(this WebApplication app)
     {
         app.MapGet("/session/last-route", () =>
@@ -68,7 +80,7 @@ internal static class SessionRoutes
     /// <summary>The value to store for a posted route; fullscreen means nothing without a page to be fullscreen on.</summary>
     internal static LastRouteDto ToStored(LastRouteDto? body)
     {
-        var path = Sanitize(body?.Path);
+        var path = Nexus.Service.Platform.OpenAppRoute.Canonical(Sanitize(body?.Path));
         return new LastRouteDto { Path = path, Fullscreen = path.Length > 0 && body!.Fullscreen };
     }
 

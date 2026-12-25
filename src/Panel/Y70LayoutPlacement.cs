@@ -16,28 +16,57 @@ internal static class Y70LayoutPlacement
     public const int GridRows = 16;
     public const int MaxPages = 10;
 
-    public static (int Cols, int Rows) SpanForSize(string size) => size switch
+    private const int MaxSideSpan = 32;
+
+    /// <summary>Span for a stored size: the legacy enum names plus any
+    /// <c>"{cols}x{rows}"</c> pair of plain decimal digits, each side in range
+    /// of the web grammar, clamped to the grid. Anything unparseable is a 4x4,
+    /// matching the web's size normalization.</summary>
+    public static (int Cols, int Rows) SpanForSize(string? size)
     {
-        "1x1" => (1, 1),
-        "2x2" => (2, 2),
-        "4x1" => (4, 1),
-        "4x2" => (4, 2),
-        "4x4" => (4, 4),
-        _ => (2, 2),
-    };
+        if (size == "2x2round")
+        {
+            return (2, 2);
+        }
+        var parts = size?.Split('x');
+        if (parts is { Length: 2 } && TryParseSide(parts[0], out var cols) && TryParseSide(parts[1], out var rows))
+        {
+            return (cols > GridCols ? GridCols : cols, rows > GridRows ? GridRows : rows);
+        }
+        return (4, 4);
+    }
+
+    private static bool TryParseSide(string text, out int value)
+    {
+        value = 0;
+        if (text.Length is < 1 or > 2 || text[0] == '0')
+        {
+            return false;
+        }
+        foreach (var ch in text)
+        {
+            if (ch is < '0' or > '9')
+            {
+                return false;
+            }
+            value = (value * 10) + (ch - '0');
+        }
+        return value <= MaxSideSpan;
+    }
 
     private static int SnapStride(int span) => span <= 1 ? 1 : 2;
 
     /// <summary>Appends one widget to the growing page list: scans every existing
-    /// page in order for a free rect, creates a new page (capped at
-    /// <see cref="MaxPages"/>) when none fits. Returns false when the widget
-    /// could not be placed (page cap reached).</summary>
-    public static bool Append(List<PanelPageDto> pages, PanelWidgetDto widget, string size)
+    /// page in order for a free rect outside the rows <paramref name="docked"/>
+    /// reserves, creates a new page (capped at <see cref="MaxPages"/>) when none
+    /// fits. Returns false when the widget could not be placed (page cap reached,
+    /// or the dock leaves too few rows).</summary>
+    public static bool Append(List<PanelPageDto> pages, PanelWidgetDto widget, string size, PanelWidgetDto? docked = null)
     {
         var (colSpan, rowSpan) = SpanForSize(size);
         foreach (var page in pages)
         {
-            var slot = FirstFreeRect(page.Widgets, colSpan, rowSpan);
+            var slot = FirstFreeRect(page.Widgets, colSpan, rowSpan, docked);
             if (slot is { } found)
             {
                 widget.Col = found.Col;
@@ -50,8 +79,13 @@ internal static class Y70LayoutPlacement
         {
             return false;
         }
-        widget.Col = 0;
-        widget.Row = 0;
+        var freshSlot = FirstFreeRect(new List<PanelWidgetDto>(), colSpan, rowSpan, docked);
+        if (freshSlot is not { } newPos)
+        {
+            return false;
+        }
+        widget.Col = newPos.Col;
+        widget.Row = newPos.Row;
         pages.Add(new PanelPageDto { Id = System.Guid.NewGuid().ToString(), Widgets = { widget } });
         return true;
     }
@@ -70,7 +104,7 @@ internal static class Y70LayoutPlacement
             foreach (var w in pages[0].Widgets)
             {
                 var (ecs, ers) = SpanForSize(w.Size);
-                if (RectsOverlap((w.Col, w.Row, ecs > GridCols ? GridCols : ecs, ers), target))
+                if (RectsOverlap((w.Col, w.Row, ecs, ers), target))
                 {
                     return false;
                 }
@@ -86,15 +120,20 @@ internal static class Y70LayoutPlacement
         return true;
     }
 
-    private static (int Col, int Row)? FirstFreeRect(List<PanelWidgetDto> existing, int colSpan, int rowSpan)
+    private static (int Col, int Row)? FirstFreeRect(List<PanelWidgetDto> existing, int colSpan, int rowSpan, PanelWidgetDto? docked)
     {
-        var cs = colSpan > GridCols ? GridCols : colSpan;
+        var cs = colSpan;
         var rs = rowSpan;
-        var rects = new List<(int Col, int Row, int ColSpan, int RowSpan)>(existing.Count);
+        var rects = new List<(int Col, int Row, int ColSpan, int RowSpan)>(existing.Count + 1);
         foreach (var w in existing)
         {
             var (ecs, ers) = SpanForSize(w.Size);
-            rects.Add((w.Col, w.Row, ecs > GridCols ? GridCols : ecs, ers));
+            rects.Add((w.Col, w.Row, ecs, ers));
+        }
+        if (docked is not null)
+        {
+            var dockRows = SpanForSize(docked.Size).Rows;
+            rects.Add((0, docked.Row <= 0 ? 0 : GridRows - dockRows, GridCols, dockRows));
         }
 
         // Stride-aligned pass first (snap aesthetics), then a stride-1 pass so

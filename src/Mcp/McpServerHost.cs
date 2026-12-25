@@ -3,24 +3,29 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Nexus.Service.Auth;
 using Nexus.Service.Persistence;
+using Nexus.Service.Security;
 
 namespace Nexus.Service.Mcp;
 
 /// <summary>
 /// Owns the MCP (Model Context Protocol) listener: a separate slim Kestrel
-/// host bound to loopback only, serving one endpoint (POST /mcp) that speaks
+/// host bound to loopback by default (all interfaces only when
+/// AiIntegrationSettings.AllowRemote is set), serving one endpoint (POST /mcp) that speaks
 /// Streamable HTTP per MCP spec revision 2025-11-25. Stateless - every
 /// request is a single JSON-RPC message and no Mcp-Session-Id is ever issued.
 ///
@@ -42,20 +47,26 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
 
     private readonly IConfigStore _store;
     private readonly McpToolRegistry _registry;
+    private readonly LocalHttpsCertificateHolder? _tlsCertificate;
     private readonly bool _testHost;
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private WebApplication? _app;
 
-    public McpServerHost(IConfigStore store, McpToolRegistry registry)
+    public McpServerHost(IConfigStore store, McpToolRegistry registry, LocalHttpsCertificateHolder? tlsCertificate = null)
     {
         _store = store;
         _registry = registry;
+        _tlsCertificate = tlsCertificate;
         _testHost = Environment.GetEnvironmentVariable("NEXUS_TEST_HOST") == "1";
     }
 
     public bool Running { get; private set; }
     public int? BoundPort { get; private set; }
     public string? LastError { get; private set; }
+    /// <summary>True while the running listener is bound to all interfaces rather than loopback.</summary>
+    public bool BoundRemote { get; private set; }
+    /// <summary>True while the running listener is serving TLS (pinned local HTTPS certificate).</summary>
+    public bool BoundHttps { get; private set; }
 
     /// <summary>
     /// NEXUS_TEST_HOST hosts skip autostart entirely - the integration suite
@@ -82,7 +93,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             {
                 return;
             }
-            await StartInternalAsync(settings.Port, ct).ConfigureAwait(false);
+            await StartInternalAsync(settings.Port, settings.AllowRemote, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -90,14 +101,45 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
         }
     }
 
-    private async Task StartInternalAsync(int port, CancellationToken ct)
+    private async Task StartInternalAsync(int port, bool allowRemote, CancellationToken ct)
     {
         WebApplication? app = null;
         try
         {
+            var remoteCert = allowRemote ? _tlsCertificate?.Certificate : null;
+            if (allowRemote && remoteCert is null)
+            {
+                throw new InvalidOperationException("Remote MCP requires the local HTTPS certificate, which is unavailable.");
+            }
+            if (allowRemote && port != 0)
+            {
+                ProbeLoopbackFree(IPAddress.Loopback, port);
+                if (Socket.OSSupportsIPv6)
+                {
+                    ProbeLoopbackFree(IPAddress.IPv6Loopback, port);
+                }
+            }
             var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = Array.Empty<string>() });
             builder.Logging.ClearProviders();
-            builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, port));
+            builder.WebHost.ConfigureKestrel(k =>
+            {
+                if (allowRemote)
+                {
+                    // Remote MCP carries a bearer token over the LAN, so other machines
+                    // get TLS only; loopback peers keep the plain address local AI tools use.
+                    k.ListenAnyIP(port, o =>
+                    {
+                        ConnectionDelegate? plainHttp = null;
+                        o.Use(tls => ctx => RouteByPeerAsync(ctx, tls, plainHttp!));
+                        o.UseHttps(remoteCert!);
+                        o.Use(http => plainHttp = http);
+                    });
+                }
+                else
+                {
+                    k.Listen(IPAddress.Loopback, port);
+                }
+            });
 
             app = builder.Build();
             app.MapPost("/mcp", HandlePostAsync);
@@ -113,6 +155,8 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
                 : port;
 
             _app = app;
+            BoundRemote = allowRemote;
+            BoundHttps = allowRemote;
             Running = true;
             LastError = null;
         }
@@ -133,6 +177,81 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             LastError = ex.Message;
             Running = false;
             BoundPort = null;
+            BoundRemote = false;
+            BoundHttps = false;
+        }
+    }
+
+    /// <summary>Loopback peers not opening with a TLS record go straight to HTTP; all others must complete TLS.</summary>
+    internal static async Task RouteByPeerAsync(ConnectionContext ctx, ConnectionDelegate tls, ConnectionDelegate plainHttp)
+    {
+        if (!IsLoopbackPeer(ctx.RemoteEndPoint))
+        {
+            await tls(ctx).ConfigureAwait(false);
+            return;
+        }
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ctx.ConnectionClosed);
+        timeout.CancelAfter(FirstByteTimeout);
+        System.IO.Pipelines.ReadResult read;
+        try
+        {
+            read = await ctx.Transport.Input.ReadAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        var buffer = read.Buffer;
+        if (buffer.IsEmpty)
+        {
+            ctx.Transport.Input.AdvanceTo(buffer.Start);
+            return;
+        }
+        var isTls = buffer.FirstSpan[0] == TlsHandshakeRecordType;
+        ctx.Transport.Input.AdvanceTo(buffer.Start);
+        await (isTls ? tls(ctx) : plainHttp(ctx)).ConfigureAwait(false);
+    }
+
+    private const byte TlsHandshakeRecordType = 0x16;
+
+    // Matches Kestrel's default TLS handshake timeout.
+    private static readonly TimeSpan FirstByteTimeout = TimeSpan.FromSeconds(10);
+
+    internal static bool IsLoopbackPeer(EndPoint? remote)
+    {
+        if (remote is not IPEndPoint ip)
+        {
+            return false;
+        }
+        var address = ip.Address.IsIPv4MappedToIPv6 ? ip.Address.MapToIPv4() : ip.Address;
+        return IPAddress.IsLoopback(address);
+    }
+
+    /// <summary>
+    /// A wildcard bind succeeds even when another process already holds
+    /// a loopback address on the port (measured on macOS and Windows), and loopback clients
+    /// then reach that process instead of this listener, handing it the bearer
+    /// token. Fail the start instead.
+    /// </summary>
+    private static void ProbeLoopbackFree(IPAddress loopback, int port)
+    {
+        var probe = new TcpListener(loopback, port);
+        try
+        {
+            probe.Start();
+        }
+        catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AddressFamilyNotSupported
+            or SocketError.AddressNotAvailable or SocketError.ProtocolNotSupported)
+        {
+            // This loopback family is unavailable on the box, so nothing can squat it.
+        }
+        catch (SocketException ex)
+        {
+            throw new InvalidOperationException($"{loopback}:{port} is already in use by another process", ex);
+        }
+        finally
+        {
+            probe.Stop();
         }
     }
 
@@ -159,6 +278,8 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
         _app = null;
         Running = false;
         BoundPort = null;
+        BoundRemote = false;
+        BoundHttps = false;
         try
         {
             await app.StopAsync().ConfigureAwait(false);
@@ -173,6 +294,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
 
     private async Task HandlePostAsync(HttpContext ctx)
     {
+        using var cause = Cooling.CoolingChangeCause.Begin(Cooling.CoolingChangeCause.Assistant);
         var origin = ctx.Request.Headers.Origin.ToString();
         if (!string.IsNullOrEmpty(origin) && !IsLoopbackOrigin(origin))
         {

@@ -7,6 +7,7 @@ using System.Text.Json;
 using Nexus.Service.Models.Displays;
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Panel;
+using Nexus.Service.Peripherals.Nzxt;
 using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Persistence;
@@ -109,7 +110,7 @@ public static class PanelProfileData
         var targets = live.PanelDevices.Values.Where(r => !IsPhone(r)).ToList();
         foreach (var (src, dst) in Pair(saved, targets))
         {
-            CopyLook(src, dst);
+            CopyLook(src, dst, toLive: true);
             // A layout left unset on a streamed strip reseeds the way a personalization reset does.
             dst.Layout ??= PanelLayoutDefaults.StripSeedFor(dst);
         }
@@ -193,8 +194,14 @@ public static class PanelProfileData
         var copy = new PanelPreset();
         PanelPresets.Copy(look, copy);
         var layout = copy.Layout;
+        var portrait = copy.PortraitLayout;
         copy.Layout = null;
-        return Json(copy) + (layout is null ? "" : Shape(layout));
+        copy.PortraitLayout = null;
+        copy.LayoutSlots = null;
+        // Unknown fields say nothing about whether two looks are the same.
+        copy.ExtensionData = null;
+        copy.GaugeGradient?.ForEach(stop => stop.ExtensionData = null);
+        return Json(copy) + (layout is null ? "" : Shape(layout)) + "|" + (portrait is null ? "" : Shape(portrait));
     }
 
     private static bool IsDefaultCandidate(IPanelPersonalization look, PanelDeviceRecord on)
@@ -225,6 +232,7 @@ public static class PanelProfileData
             record.Layout = PanelLayoutDefaults.StripSeedFor(record);
             record.Presets = null;
             record.ActivePresetId = null;
+            record.WidgetsLocked = null;
         }
 
         CopyCoolerContent(new NexusSettings(), target, creating: false);
@@ -241,18 +249,29 @@ public static class PanelProfileData
     /// <summary>True when a live record's look equals a never-customized one: no presets, no personalization, and a layout that is unset, the strip seed, or the surface's install default.</summary>
     public static bool IsDefaultLook(PanelDeviceRecord record)
     {
-        if (record.Presets is { Count: > 0 } || record.ActivePresetId is not null)
+        if (record.Presets is { Count: > 0 } || record.ActivePresetId is not null || record.WidgetsLocked is not null)
         {
             return false;
         }
         var copy = new PanelPreset();
         PanelPresets.Copy(record, copy);
         var layout = copy.Layout;
+        var portrait = copy.PortraitLayout;
         copy.Layout = null;
+        copy.PortraitLayout = null;
+        copy.LayoutSlots = null;
+        copy.ExtensionData = null;
+        copy.GaugeGradient?.ForEach(stop => stop.ExtensionData = null);
         if (Json(copy) != Json(new PanelPreset()))
         {
             return false;
         }
+        return IsDefaultShape(layout, record) && IsDefaultShape(portrait, record);
+    }
+
+    // A slot that is unset, the strip seed, or the surface's install default.
+    private static bool IsDefaultShape(PanelLayoutDto? layout, PanelDeviceRecord record)
+    {
         if (layout is null)
         {
             return true;
@@ -285,6 +304,16 @@ public static class PanelProfileData
         return JsonSerializer.Serialize(PanelLayoutDefaults.WithStableIds(clone, ""), PersistenceJsonContext.Default.PanelLayoutDto);
     }
 
+    /// <summary>
+    /// The surface a profile file stores for matching. A Kraken keeps the legacy token it was saved under
+    /// before it folded into lcd-round: it stays distinct from other round cooler glass, so a Kraken's
+    /// look never pairs with another cooler's, and files still pair with builds that predate the fold.
+    /// </summary>
+    private static string? MatchSurface(PanelDeviceCapabilities? caps) =>
+        string.Equals(caps?.Family, KrakenHub.DeviceId, StringComparison.Ordinal)
+            ? PanelSurfaces.LegacyKraken
+            : caps?.Surface;
+
     internal static bool IsPhone(PanelDeviceRecord r) =>
         string.Equals(r.Capabilities?.Surface, PanelSurfaces.Phone, StringComparison.Ordinal);
 
@@ -306,6 +335,7 @@ public static class PanelProfileData
         if (IsDefaultLook(keep))
         {
             CopyLook(others[0], keep);
+            keep.LayoutSlots = others[0].LayoutSlots;
         }
         foreach (var o in others)
         {
@@ -333,18 +363,21 @@ public static class PanelProfileData
         {
             Id = live.Id,
             LastSeenAt = live.LastSeenAt - live.LastSeenAt % DayMs,
-            Capabilities = new PanelDeviceCapabilities { Surface = live.Capabilities?.Surface },
+            Capabilities = new PanelDeviceCapabilities { Surface = MatchSurface(live.Capabilities) },
             FingerprintKey = live.FingerprintKey ?? FingerprintKey(live.DisplayFingerprint),
         };
         CopyLook(live, stripped);
+        // Tells a later apply that this look stores its layout per orientation.
+        PanelPresets.Stamp(live, stripped);
         return stripped;
     }
 
-    private static void CopyLook(PanelDeviceRecord from, PanelDeviceRecord to)
+    internal static void CopyLook(PanelDeviceRecord from, PanelDeviceRecord to, bool toLive = false)
     {
-        PanelPresets.Copy(from, to);
+        PanelPresets.Copy(from, to, toLive);
         to.Presets = from.Presets?.Select(ClonePreset).ToList();
         to.ActivePresetId = from.ActivePresetId;
+        to.WidgetsLocked = from.WidgetsLocked;
     }
 
     private static PanelPreset ClonePreset(PanelPreset p)
@@ -353,7 +386,8 @@ public static class PanelProfileData
         {
             Id = p.Id,
             Name = p.Name,
-            Apps = p.Apps?.Select(a => new PresetAppBinding { Id = a.Id, Name = a.Name, ProcessName = a.ProcessName }).ToList(),
+            Apps = p.Apps?.Select(a => new PresetAppBinding { Id = a.Id, Name = a.Name, ProcessName = a.ProcessName, ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(a.ExtensionData) }).ToList(),
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(p.ExtensionData),
         };
         PanelPresets.Copy(p, clone);
         return clone;
@@ -379,7 +413,7 @@ public static class PanelProfileData
         }
 
         PairUnique(saved, live, pairs, claimed, r =>
-            r.Capabilities?.Surface is { } surface && PanelSurfaces.IsSingleInstance(surface) ? surface : null);
+            MatchSurface(r.Capabilities) is { } surface && PanelSurfaces.IsSingleInstance(surface) ? surface : null);
         PairUnique(saved, live, pairs, claimed, r => r.FingerprintKey ?? FingerprintKey(r.DisplayFingerprint));
         return pairs;
     }

@@ -1,6 +1,7 @@
 using System.Linq;
 using System.Text;
 using Nexus.Service.Auth;
+using Nexus.Service.Cloud;
 using Nexus.Service.Cooling;
 using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting;
@@ -8,6 +9,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Models.Profiles;
 using Nexus.Service.Persistence;
 using Nexus.Service.Profiles;
+using Nexus.Service.Profiles.Sessions;
 using Nexus.Service.Serialization;
 using Nexus.Service.Sensors;
 using Nexus.Service.Sockets;
@@ -17,16 +19,101 @@ namespace Nexus.Service.Routes;
 
 public static class ProfileRoutes
 {
+    /// <summary>Logins (SIDs, account names) are for the desktop app only; relayed and panel or phone sessions never see them.</summary>
+    internal static ListProfilesResponse BuildList(ProfileManager pm, ProfileAssignmentService assignments, bool isDesktop, IConfigStore store)
+    {
+        // One snapshot, so the pending marker and the account it names always agree.
+        var auth = store.Load().Auth;
+        var pending = CloudLibraryOwnership.PendingAccount(auth);
+        var swapPending = CloudLibraryOwnership.SwapPending(store);
+        if (pending is not null || swapPending)
+        {
+            // Nothing of the library is listed while it is hidden: no profiles, and no assignments naming their ids.
+            var hidden = new ListProfilesResponse { LibraryDecisionAccountId = pending, LibraryRestorePending = swapPending, ForAccountId = auth?.ActiveCloudAccountId };
+            if (isDesktop)
+            {
+                hidden.Session = assignments.SessionDto();
+            }
+            return hidden;
+        }
+        var manifest = pm.GetManifest();
+        var list = new ListProfilesResponse
+        {
+            Profiles = manifest.Profiles,
+            ActiveId = manifest.ActiveProfileId,
+            ForAccountId = auth?.ActiveCloudAccountId,
+        };
+        if (isDesktop)
+        {
+            list.Assignments = assignments.AssignmentDtos();
+            list.Session = assignments.SessionDto();
+        }
+        return list;
+    }
+
     public static void MapProfileEndpoints(this WebApplication app)
     {
-        app.MapGet("/profiles", (ProfileManager pm) =>
+        app.MapGet("/profiles", (HttpContext ctx, ProfileManager pm, ProfileAssignmentService assignments, IConfigStore store) =>
         {
-            var manifest = pm.GetManifest();
-            return new ListProfilesResponse
+            var isDesktop = ctx.Items.TryGetValue(PathAuthMiddleware.DesktopCallerItem, out var desktop) && desktop is true;
+            var list = BuildList(pm, assignments, isDesktop, store);
+            return list;
+        });
+
+        app.MapGet("/session/user", (ProfileAssignmentService assignments) => assignments.SessionDto());
+
+        app.MapGet("/session/accounts", (ProfileAssignmentService assignments) =>
+        {
+            if (!assignments.Supported)
             {
-                Profiles = manifest.Profiles,
-                ActiveId = manifest.ActiveProfileId,
-            };
+                return Results.Json(ApiResponse.Fail("session_unsupported"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status501NotImplemented);
+            }
+            if (assignments.Current is not { IsAdmin: true })
+            {
+                return Results.Json(ApiResponse.Fail("admin_required"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status403Forbidden);
+            }
+            return Results.Json(new SessionAccountsResponse { Accounts = assignments.AccountDtos() }, AppJsonContext.Default.SessionAccountsResponse);
+        });
+
+        app.MapPut("/profiles/{id}/assignment", (string id, SetAssignmentBody body, ProfileAssignmentService assignments) =>
+        {
+            if (!assignments.Supported)
+            {
+                return Results.Json(ApiResponse.Fail("session_unsupported"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status501NotImplemented);
+            }
+            if (assignments.Current is not { IsAdmin: true })
+            {
+                return Results.Json(ApiResponse.Fail("admin_required"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status403Forbidden);
+            }
+            switch (assignments.Assign(id, body.UserId, body.Move, out var holder))
+            {
+                case AssignmentOutcome.ProfileNotFound:
+                    return Results.NotFound(ApiResponse.Fail("Profile not found."));
+                case AssignmentOutcome.AccountNotFound:
+                    return Results.Json(ApiResponse.Fail("account_not_found"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status404NotFound);
+                case AssignmentOutcome.UserAlreadyAssigned:
+                    return Results.Json(
+                        new UserAlreadyAssignedResponse { Error = true, Msg = "user_already_assigned", ProfileId = holder ?? "" },
+                        AppJsonContext.Default.UserAlreadyAssignedResponse,
+                        statusCode: StatusCodes.Status409Conflict);
+                default:
+                    return Results.Ok(ApiResponse.Ok());
+            }
+        });
+
+        app.MapDelete("/profiles/{id}/assignment", (string id, ProfileAssignmentService assignments) =>
+        {
+            if (!assignments.Supported)
+            {
+                return Results.Json(ApiResponse.Fail("session_unsupported"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status501NotImplemented);
+            }
+            if (assignments.Current is not { IsAdmin: true })
+            {
+                return Results.Json(ApiResponse.Fail("admin_required"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status403Forbidden);
+            }
+            return assignments.Clear(id) == AssignmentOutcome.ProfileNotFound
+                ? Results.NotFound(ApiResponse.Fail("Profile not found."))
+                : Results.Ok(ApiResponse.Ok());
         });
 
         app.MapPost("/profiles/create", (CreateProfileBody body, ProfileManager pm) =>
@@ -51,17 +138,31 @@ public static class ProfileRoutes
             }
         });
 
-        app.MapPost("/profiles/{id}/switch", (string id, ProfileManager pm, IConfigStore store, MultiplexHub hub) =>
+        app.MapPost("/profiles/{id}/switch", (string id, HttpContext ctx, ProfileManager pm, IConfigStore store, MultiplexHub hub, ProfileSwitchGuard guard) =>
         {
             try
             {
-                pm.SwitchProfile(id);
+                // Before the guard: a hidden library must not even say whose profile an id is.
+                pm.EnsureNotHeld();
+                var decision = guard.Authorize(id);
+                if (!decision.Allowed)
+                {
+                    return Results.Json(
+                        new ProfileAssignedToOtherResponse
+                        {
+                            Error = true,
+                            Msg = "profile_assigned_to_other",
+                            AssignedTo = new AssignedToDto { UserId = decision.Owner!.UserId, DisplayName = decision.Owner.DisplayName },
+                        },
+                        AppJsonContext.Default.ProfileAssignedToOtherResponse,
+                        statusCode: StatusCodes.Status403Forbidden);
+                }
+                pm.SwitchProfile(id, "route");
                 var s = store.Load();
                 var prefs = new Preferences
                 {
                     Theme = s.Theme,
                     Panel = s.Panel,
-                    Overlay = s.Overlay,
                     Monitoring = s.Monitoring,
                     Cooling = new CoolingPrefs
                     {
@@ -89,6 +190,10 @@ public static class ProfileRoutes
             catch (KeyNotFoundException)
             {
                 return Results.NotFound(ApiResponse.Fail("Profile not found."));
+            }
+            catch (ProfileUnreadableException)
+            {
+                return Results.Conflict(ApiResponse.Fail("profile_unreadable"));
             }
         });
 
@@ -143,9 +248,22 @@ public static class ProfileRoutes
             }
         });
 
-        app.MapGet("/profiles/{id}/export", (string id, ProfileManager pm, AppDataStore appDataStore) =>
+        app.MapGet("/profiles/{id}/export", (string id, HttpContext ctx, ProfileManager pm, AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts) =>
         {
-            var json = AppDataStore.IsValidProfileId(id) ? pm.ExportProfileJson(id, appDataStore.ReadProfile(id)) : null;
+            // The PC setup rides in the app-data bundle; the file names this machine so an import can tell it from another's.
+            string? json;
+            try
+            {
+                // Marketplace apps store their own keys and tokens in app data, so a rep's export leaves it out.
+                json = AppDataStore.IsValidProfileId(id)
+                    ? pm.ExportProfileJson(id, Nexus.Service.Cloud.CoolingLayoutBackup.Attach(Nexus.Service.Cloud.PcSetupBackup.Attach(Nexus.Service.Auth.RemoteAssistRequest.IsRepMarked(ctx) ? new() : appDataStore.ReadProfile(id), scene.Setup, out _), scene.Cooling, out _), Nexus.Service.Cloud.PcSetupBackup.MachineDigest(accounts.ResolveStableInstallId()))
+                    : null;
+            }
+            catch (AppDataUnreadableException)
+            {
+                // An export without a save it could not read would look complete.
+                return Results.Json(ApiResponse.Fail("app data could not be read, retry"), AppJsonContext.Default.ApiResponse, statusCode: 503);
+            }
             return json == null
                 ? Results.NotFound(ApiResponse.Fail("Profile not found."))
                 : Results.Text(json, "application/json");
@@ -163,8 +281,8 @@ public static class ProfileRoutes
                 AppJsonContext.Default.ProfileInspectResponse);
         });
 
-        app.MapPost("/profiles/import", async (HttpRequest req, ProfileManager pm, MultiplexHub hub,
-            AppDataStore appDataStore, bool? replace, string? appData) =>
+        app.MapPost("/profiles/import", async (HttpRequest req, ProfileManager pm, MultiplexHub hub, IConfigStore store,
+            AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts, bool? replace, string? appData) =>
         {
             var parsed = ProfileBundle.Parse(await ReadBodyAsync(req));
             if (!parsed.Ok)
@@ -176,9 +294,42 @@ public static class ProfileRoutes
             try
             {
                 var entry = pm.ImportProfileJson(parsed.ProfileJson, replace == true);
+                string? setupOutcome = null;
                 if (!skipAppData)
                 {
-                    appDataStore.ReplaceApps(entry.Id, parsed.AppData);
+                    var rest = Nexus.Service.Cloud.PcSetupBackup.Detach(parsed.AppData, out var setup);
+                    rest = Nexus.Service.Cloud.CoolingLayoutBackup.Detach(rest, out var coolingLayout);
+                    appDataStore.ReplaceApps(entry.Id, rest);
+                    if (setup is not null || coolingLayout is not null)
+                    {
+                        // Machine scope: only a replace of a profile from a file this machine exported (or one naming no machine) may replace this machine's setup and cooling layout; a new profile never touches them.
+                        string outcome;
+                        if (replace != true)
+                        {
+                            outcome = "skipped_new_profile";
+                        }
+                        else if (parsed.InstallDigest is not null
+                            && !string.Equals(parsed.InstallDigest, Nexus.Service.Cloud.PcSetupBackup.MachineDigest(accounts.ResolveStableInstallId()), StringComparison.Ordinal))
+                        {
+                            outcome = "skipped_other_machine";
+                        }
+                        else
+                        {
+                            if (setup is not null)
+                            {
+                                scene.Setup.Replace(setup);
+                            }
+                            if (coolingLayout is not null)
+                            {
+                                scene.Cooling.Replace(coolingLayout);
+                            }
+                            outcome = parsed.InstallDigest is null ? "applied_unknown_machine" : "applied";
+                        }
+                        if (setup is not null)
+                        {
+                            setupOutcome = outcome;
+                        }
+                    }
                 }
 
                 if (replace == true)
@@ -189,7 +340,7 @@ public static class ProfileRoutes
                     PanelTopics.BroadcastLighting(hub);
                     PanelTopics.BroadcastCooling(hub);
                 }
-                return Results.Ok(new ProfileResponse { Profile = entry });
+                return Results.Ok(new ProfileResponse { Profile = entry, PcSetup = setupOutcome });
             }
             catch (ProfileNameConflictException)
             {
@@ -203,6 +354,11 @@ public static class ProfileRoutes
             {
                 return Results.BadRequest(ApiResponse.Fail("Invalid profile JSON."));
             }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A save that could not be read is left as it is; importing again with replace finishes the job.
+                return Results.Json(ApiResponse.Fail("data store busy, retry"), AppJsonContext.Default.ApiResponse, statusCode: 503);
+            }
         });
 
         app.MapGet("/preferences", (IConfigStore store) =>
@@ -212,7 +368,6 @@ public static class ProfileRoutes
             {
                 Theme = s.Theme,
                 Panel = s.Panel,
-                Overlay = s.Overlay,
                 Monitoring = s.Monitoring,
                 Cooling = new CoolingPrefs
                 {
@@ -233,6 +388,9 @@ public static class ProfileRoutes
                 StartupDelaySeconds = s.StartupDelaySeconds,
                 DisableGpuMonitoring = s.DisableGpuMonitoring,
                 ReadRamTemperatures = s.ReadRamTemperatures,
+                PowerMonitorsEnabled = s.PowerMonitorsEnabled,
+                AmdGpuLighting = OperatingSystem.IsLinux() && s.AmdGpuLighting,
+                AmdGpuLightingApplicable = OperatingSystem.IsLinux(),
                 Features = s.Features,
             };
         }).AllowPanel();
@@ -242,6 +400,10 @@ public static class ProfileRoutes
         // can render.
         app.MapGet("/profiles/sharing", (IConfigStore store) =>
         {
+            if (CloudLibraryOwnership.IsHidden(store))
+            {
+                return Results.Conflict(ApiResponse.Fail("library_decision_pending"));
+            }
             var s = store.Load();
             var counts = new Dictionary<string, int>();
             foreach (var category in ProfileSharing.All)
@@ -253,13 +415,13 @@ public static class ProfileRoutes
                     _ => 0,
                 };
             }
-            return new SharingResponse
+            return Results.Ok(new SharingResponse
             {
                 PrimaryProfileId = s.PrimaryProfileId,
                 SharedCategories = new List<string>(s.SharedCategories),
                 AllCategories = new List<string>(ProfileSharing.All),
                 Counts = counts,
-            };
+            });
 
             // Presets are host-wide since schema v18 (StreamDeckSettings.Presets),
             // a plain List no longer touched by the per-deck hotplug path that
@@ -287,7 +449,7 @@ public static class ProfileRoutes
             }
         });
 
-        app.MapPut("/profiles/sharing/categories", (SetCategorySharedBody body, ProfileManager pm, MultiplexHub hub) =>
+        app.MapPut("/profiles/sharing/categories", (SetCategorySharedBody body, HttpContext ctx, ProfileManager pm, MultiplexHub hub) =>
         {
             if (string.IsNullOrWhiteSpace(body.Category))
             {
@@ -323,6 +485,8 @@ public static class ProfileRoutes
         {
             try
             {
+                // A refused reset must not stop the engine first.
+                pm.EnsureNotHeld();
                 // Halt the live lighting engine when the reset clears in-memory
                 // lighting state: the named profile is the active one (reset
                 // touches ALL categories on active), or the named profile is
@@ -372,10 +536,11 @@ public static class ProfileRoutes
         // redirected to the Primary's data and affects every profile. If the
         // category is per-profile, only the named profile's JSON is touched
         // (and in-memory state if the named profile is active).
-        app.MapPost("/profiles/{id}/reset/{category}", (string id, string category, ProfileManager pm, ILightingProvider lp, IFanControlProvider fans, MultiplexHub hub, IConfigStore store, Nexus.Service.Lifecycle.FeatureGates gates) =>
+        app.MapPost("/profiles/{id}/reset/{category}", (string id, string category, HttpContext ctx, ProfileManager pm, ILightingProvider lp, IFanControlProvider fans, MultiplexHub hub, IConfigStore store, Nexus.Service.Lifecycle.FeatureGates gates) =>
         {
             try
             {
+                pm.EnsureNotHeld();
                 var normalized = ProfileSharing.Normalize(category);
                 var settings = store.Load();
                 var isActive = id == pm.GetManifest().ActiveProfileId;
@@ -426,14 +591,34 @@ public static class ProfileRoutes
             }
         });
 
-        app.MapPost("/preferences", (PreferencesPatch body, ProfileManager pm, MultiplexHub hub, Nexus.Service.Lifecycle.FeatureReconciler reconciler, Nexus.Service.Telemetry.ITelemetry telemetry) =>
+        app.MapPost("/preferences", (PreferencesPatch body, HttpContext ctx, IConfigStore prefStore, ProfileManager pm, MultiplexHub hub, Nexus.Service.Lifecycle.FeatureReconciler reconciler, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Lighting.Rgb.RgbBridge? bridge) =>
         {
+            // Update mode and channel decide what code this PC installs; they are not the rep's to change.
+            if (RemoteAssistRequest.IsRepMarked(ctx) && (body.Update?.UpdateMode is not null || body.Update?.UpdateChannel is not null))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
+            // Ending other programs reaches outside Nexus. A patch that repeats the stored value stays allowed.
+            if (RemoteAssistRequest.IsRepMarked(ctx)
+                && ((body.Ui?.AutoKillConflictsAtStartup is { } autoKill && autoKill != prefStore.Load().Ui.AutoKillConflictsAtStartup)
+                    || (body.Ui?.EndConflictsOnLaunch is { } endOnLaunch && endOnLaunch != prefStore.Load().Ui.EndConflictsOnLaunch)))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
+            if (RemoteAssistRequest.IsRepMarked(ctx)
+                && Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(body.Panel?.DashboardLayout, prefStore.Load().Panel.DashboardLayout))
+            {
+                return RemoteAssistRequest.RefuseOsAction();
+            }
+            var amdGpuLightingChanged = false;
             // Captured inside the patch, emitted after it: the current mode
             // also rides the telemetry person profile, but only a recorded
             // transition separates a deliberate switch from the v15 migration
             // that seeded every pre-existing install to "advanced".
             (string From, string To)? lightingModeChange = null;
             (string From, string To)? coolingModeChange = null;
+            Nexus.Service.Models.Panel.PanelLayoutDto? dashboardBefore = null;
+            Nexus.Service.Models.Panel.PanelLayoutDto? dashboardAfter = null;
             // ApplyPatch runs the mutation and the Features before/after
             // transition under the reconciler's own lock, so a concurrent
             // PATCH /preferences cannot interleave its own before-snapshot
@@ -445,7 +630,7 @@ public static class ProfileRoutes
                     if (theme.Language is not null)    s.Theme.Language    = theme.Language;
                     if (theme.ThemeMode is not null)   s.Theme.ThemeMode   = theme.ThemeMode;
                     if (theme.AccentColor is not null) s.Theme.AccentColor = theme.AccentColor;
-                    if (theme.ResolvedThemeMode is not null) s.Theme.ResolvedThemeMode = theme.ResolvedThemeMode;
+                    // ResolvedThemeMode is host-owned (HostThemeSync); a client value is dropped.
                     if (theme.BackgroundMode is not null) s.Theme.BackgroundMode = theme.BackgroundMode;
                     if (theme.AccentSource is not null) s.Theme.AccentSource = theme.AccentSource;
                     if (theme.CustomAccentColor is not null) s.Theme.CustomAccentColor = theme.CustomAccentColor;
@@ -462,54 +647,19 @@ public static class ProfileRoutes
                     if (panel.BackgroundColor is not null)       s.Panel.BackgroundColor       = panel.BackgroundColor;
                     if (panel.BackgroundColorLight is not null)  s.Panel.BackgroundColorLight  = panel.BackgroundColorLight;
                     if (panel.BackgroundMode is not null)        s.Panel.BackgroundMode        = panel.BackgroundMode;
-                    if (panel.BackgroundEffect is not null)      s.Panel.BackgroundEffect      = panel.BackgroundEffect;
+                    if (panel.BackgroundEffect is not null)      s.Panel.BackgroundEffect      = Nexus.Service.Lighting.SimplePatternMigration.Normalize(panel.BackgroundEffect);
                     if (panel.BackgroundTemplate.HasValue)       s.Panel.BackgroundTemplate    = panel.BackgroundTemplate.Value;
                     if (panel.BackgroundOpacity.HasValue)        s.Panel.BackgroundOpacity     = panel.BackgroundOpacity.Value;
                     if (panel.PanelOpacity.HasValue)             s.Panel.PanelOpacity          = Math.Clamp(panel.PanelOpacity.Value, 0.0, 1.0);
                     if (panel.WidgetOpacity.HasValue)            s.Panel.WidgetOpacity         = panel.WidgetOpacity.Value;
                     if (panel.WidgetLabels.HasValue)             s.Panel.WidgetLabels          = panel.WidgetLabels.Value;
-                    if (panel.DashboardLayout is not null)       s.Panel.DashboardLayout       = panel.DashboardLayout;
+                    if (panel.DashboardLayout is not null)
+                    {
+                        dashboardBefore = s.Panel.DashboardLayout;
+                        dashboardAfter = panel.DashboardLayout;
+                        s.Panel.DashboardLayout = panel.DashboardLayout;
+                    }
                     if (panel.DashboardGaugeGradient is not null) s.Panel.DashboardGaugeGradient = panel.DashboardGaugeGradient;
-                }
-                if (body.Overlay is { } overlay)
-                {
-                    if (overlay.Enabled.HasValue)      s.Overlay.Enabled     = overlay.Enabled.Value;
-                    if (overlay.AlwaysOnTop.HasValue)  s.Overlay.AlwaysOnTop = overlay.AlwaysOnTop.Value;
-                    if (overlay.Scale.HasValue)
-                    {
-                        var newScale = Math.Clamp(overlay.Scale.Value, 50, 200);
-                        var oldScale = s.Overlay.Scale > 0 ? s.Overlay.Scale : 100;
-                        // Rescale every pinned widget's (col, row) so the *visual*
-                        // position stays put when the cell-size scale changes.
-                        // ratio = old / new because at 100→200% a widget at col 4
-                        // should land at col 2 (half as many cells cover the same
-                        // pixels). Snap to the 0.25 drag grid and clamp ≥0; max
-                        // clamp happens client-side where monitor size is known.
-                        if (oldScale != newScale && s.Overlay.Layout is { } layout)
-                        {
-                            var ratio = (double)oldScale / newScale;
-                            foreach (var w in layout)
-                            {
-                                w.Col = Math.Max(0, Math.Round(w.Col * ratio * 4) / 4);
-                                w.Row = Math.Max(0, Math.Round(w.Row * ratio * 4) / 4);
-                            }
-                        }
-                        s.Overlay.Scale = newScale;
-                    }
-                    if (overlay.Opacity.HasValue)
-                    {
-                        s.Overlay.Opacity = Math.Clamp(overlay.Opacity.Value, 0, 1);
-                    }
-                    if (overlay.Monitor.HasValue)
-                    {
-                        // -1 (primary) or any non-negative index. Don't clamp to a
-                        // max here - the overlay host validates against the
-                        // enumerated monitor count and falls back to primary if
-                        // the index is out of range.
-                        var v = overlay.Monitor.Value;
-                        s.Overlay.Monitor = v < -1 ? -1 : v;
-                    }
-                    if (overlay.Layout is not null) s.Overlay.Layout = overlay.Layout;
                 }
                 if (body.Monitoring is { } monitoring)
                 {
@@ -523,6 +673,9 @@ public static class ProfileRoutes
                     if (monitoring.SmartPollDefaultSeconds.HasValue)
                         s.Monitoring.SmartPollDefaultSeconds = SmartPollPolicy.ClampSeconds(monitoring.SmartPollDefaultSeconds.Value);
                     if (monitoring.SmartPollPerDrive.HasValue) s.Monitoring.SmartPollPerDrive = monitoring.SmartPollPerDrive.Value;
+                    if (monitoring.LiveDriveActivity.HasValue) s.Monitoring.LiveDriveActivity = monitoring.LiveDriveActivity.Value;
+                    if (monitoring.HistoryRetentionDays.HasValue)
+                        s.Monitoring.HistoryRetentionDays = Nexus.Service.Monitoring.History.MetricsHistory.NormalizeRetentionDays(monitoring.HistoryRetentionDays.Value);
                 }
                 if (body.Cooling is { } cooling)
                 {
@@ -550,6 +703,13 @@ public static class ProfileRoutes
                     if (ui.ShowUncontrolledDevices.HasValue) s.Ui.ShowUncontrolledDevices = ui.ShowUncontrolledDevices.Value;
                     if (ui.ShowUncontrolledLightingDevices.HasValue) s.Ui.ShowUncontrolledLightingDevices = ui.ShowUncontrolledLightingDevices.Value;
                     if (ui.ShowUncontrolledCoolingDevices.HasValue) s.Ui.ShowUncontrolledCoolingDevices = ui.ShowUncontrolledCoolingDevices.Value;
+                    if (ui.LightingView3d.HasValue) s.Ui.LightingView3d = ui.LightingView3d.Value;
+                    if (ui.CoolingView3d.HasValue) s.Ui.CoolingView3d = ui.CoolingView3d.Value;
+                    if (ui.CoolingCollisionShapes.HasValue) s.Ui.CoolingCollisionShapes = ui.CoolingCollisionShapes.Value;
+                    if (ui.CoolingFlowMode is "both" or "case" or "airflow")
+                    {
+                        s.Ui.CoolingFlowMode = ui.CoolingFlowMode;
+                    }
                     if (ui.HiddenSidebarDevices is not null)
                     {
                         s.Ui.HiddenSidebarDevices = ui.HiddenSidebarDevices
@@ -557,6 +717,8 @@ public static class ProfileRoutes
                             .Distinct(StringComparer.Ordinal)
                             .ToList();
                     }
+                    if (ui.RecentStaticColors is not null) s.Ui.RecentStaticColors = UiRecents.SanitizeColors(ui.RecentStaticColors);
+                    if (ui.RecentAnimations is not null) s.Ui.RecentAnimations = UiRecents.SanitizeKeys(ui.RecentAnimations.Select(Nexus.Service.Lighting.SimplePatternMigration.Normalize));
                     if (ui.LightingDashboardMode is "simple" or "advanced")
                     {
                         if (!string.Equals(s.Ui.LightingDashboardMode, ui.LightingDashboardMode, StringComparison.Ordinal))
@@ -576,6 +738,7 @@ public static class ProfileRoutes
                     if (units.TimeFormat is { } v2) s.Units.TimeFormat = v2;
                     if (units.NumberFormat is { } v3) s.Units.NumberFormat = v3;
                     if (units.DateFormat is { } v4) s.Units.DateFormat = v4;
+                    if (units.MonitoringWholeNumbers is { } v5) s.Units.MonitoringWholeNumbers = v5;
                 }
                 if (body.Update is { } update)
                 {
@@ -597,6 +760,15 @@ public static class ProfileRoutes
                 {
                     s.ReadRamTemperatures = readRam;
                 }
+                if (body.PowerMonitorsEnabled is { } powerMonitors)
+                {
+                    s.PowerMonitorsEnabled = powerMonitors;
+                }
+                if (body.AmdGpuLighting is { } amdGpu && OperatingSystem.IsLinux() && amdGpu != s.AmdGpuLighting)
+                {
+                    s.AmdGpuLighting = amdGpu;
+                    amdGpuLightingChanged = true;
+                }
                 if (body.Features is { } features)
                 {
                     if (features.Lighting.HasValue) s.Features.Lighting = features.Lighting.Value;
@@ -606,13 +778,7 @@ public static class ProfileRoutes
                 }
                 if (body.Diagnostics is { } diagnostics)
                 {
-                    if (diagnostics.Thresholds is { } thresholds)
-                    {
-                        if (thresholds.CpuC.HasValue)     s.Diagnostics.Thresholds.CpuC     = thresholds.CpuC.Value;
-                        if (thresholds.GpuC.HasValue)     s.Diagnostics.Thresholds.GpuC     = thresholds.GpuC.Value;
-                        if (thresholds.StorageC.HasValue) s.Diagnostics.Thresholds.StorageC = thresholds.StorageC.Value;
-                        if (thresholds.RamC.HasValue)     s.Diagnostics.Thresholds.RamC     = thresholds.RamC.Value;
-                    }
+                    // Thresholds and the GPU, storage and cooling toggles are retired: older clients may still send them, so they are accepted and dropped.
                     if (diagnostics.WarningLingerMinutes.HasValue)
                         s.Diagnostics.WarningLingerMinutes = Math.Max(0, diagnostics.WarningLingerMinutes.Value);
                     if (diagnostics.Notifications is { } notifications)
@@ -630,10 +796,7 @@ public static class ProfileRoutes
                     if (diagnostics.Components is { } components)
                     {
                         if (components.Cpu.HasValue)     s.Diagnostics.Components.Cpu     = components.Cpu.Value;
-                        if (components.Gpu.HasValue)     s.Diagnostics.Components.Gpu     = components.Gpu.Value;
-                        if (components.Storage.HasValue) s.Diagnostics.Components.Storage = components.Storage.Value;
                         if (components.Ram.HasValue)     s.Diagnostics.Components.Ram     = components.Ram.Value;
-                        if (components.Cooling.HasValue) s.Diagnostics.Components.Cooling = components.Cooling.Value;
                         if (components.System.HasValue)  s.Diagnostics.Components.System  = components.System.Value;
                     }
                     if (diagnostics.IgnoredComponents is { } ignored)
@@ -658,7 +821,13 @@ public static class ProfileRoutes
             }
             pm.MarkDirty();
             PanelTopics.BroadcastPrefs(hub);
-            return ApiResponse.Ok();
+            if (amdGpuLightingChanged)
+            {
+                bridge?.OnAmdGpuLightingChanged();
+            }
+            if (dashboardAfter is not null)
+                Nexus.Service.Telemetry.AppLifecycleTelemetry.LayoutChanged(telemetry, dashboardBefore, dashboardAfter, "desktop");
+            return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
     }
 

@@ -48,6 +48,9 @@ public sealed class StreamDeckModel
     public StreamDeckProtocolGeneration Protocol { get; }
     public bool Verified { get; }
 
+    /// <summary>False for an input-only model (no key images): its buttons are inputs, so page nav keys must never be substituted for them.</summary>
+    public bool HasKeyDisplays => ImageFormat != StreamDeckImageFormat.None;
+
     public int VendorId { get; private init; } = StreamDeckModels.VendorId;
 
     /// <summary>Key bitmap width; equals <see cref="KeyPixelSize"/> except on Studio.</summary>
@@ -113,6 +116,15 @@ public sealed class StreamDeckModel
         var mi = info.Path.IndexOf("mi_", System.StringComparison.OrdinalIgnoreCase);
         return mi < 0 || info.Path.AsSpan(mi + 3).StartsWith("00");
     }
+
+    /// <summary>A touch-strip swipe (Plus, Plus XL) or the touch keys (Neo) always turn pages.</summary>
+    public bool CanSwipePages => TouchKeys > 0 || Screen?.Kind == StreamDeckScreenKind.TouchStrip && Encoders > 0;
+
+    /// <summary>"Page keys: Off" for the fit, or null when the auto keys stay (Automatic, no key images, or no swipe and no dial).</summary>
+    public Nexus.Service.Deck.PageKeysOff? PageKeysOffFor(string? pageKeys) =>
+        pageKeys == Nexus.Service.Persistence.PhysicalDeckSettings.PageKeysOff && HasKeyDisplays && (CanSwipePages || Encoders > 0)
+            ? new Nexus.Service.Deck.PageKeysOff(CanSwipePages, Encoders)
+            : null;
 
     /// <summary>True for models whose input reports carry dial, touch or touch-key payloads.</summary>
     public bool HasExpandedInput => Encoders > 0 || TouchKeys > 0 || Screen is not null;

@@ -31,6 +31,7 @@ public static class OpenRgbProtocol
 
     /// <summary>ACK status codes (NetPacketStatus).</summary>
     public const uint StatusOk = 0;
+    public const uint StatusUnsupported = 2;
     public const uint StatusInvalidId = 4;
     public const uint StatusInvalidData = 5;
     public static readonly byte[] MagicBytes = new byte[] { 0x4F, 0x52, 0x47, 0x42 }; // "ORGB"
@@ -54,10 +55,26 @@ public static class OpenRgbProtocol
         RgbControllerSignalUpdate = 1150,
         SetCustomMode = 1100,
         RgbControllerUpdateMode = 1101,
+        RgbControllerSaveMode = 1102,
         RgbControllerUpdateLeds = 1050,
         RgbControllerUpdateZoneLeds = 1051,
         RgbControllerResizeZone = 1000,
+        // Nexus extension of the bundled daemon (see NexusCoolingProtocol); an upstream daemon ACKs these as unsupported.
+        NexusCoolingGetStatus = 40000,
+        NexusCoolingSetDuties = 40001,
+        NexusWriteHealth = 40002,
+        NexusGracefulExit = 40003,
+        NexusDpiGetInfo = 40004,
+        NexusDpiSetStages = 40005,
+        NexusAuth = 40006,
     }
+
+    /// <summary>
+    /// Flags word at offset 4 of the graceful-exit body, after the drain budget. Bit 0 mirrors the fork's
+    /// NEXUS_GRACEFUL_EXIT_FLAG_RELEASE_CONTROLLERS; other bits are reserved and sent as 0. A body without the word,
+    /// or without the bit, is the drain-only exit, and older daemons ignore the flags.
+    /// </summary>
+    internal const uint GracefulExitFlagRelease = 0x00000001u;
 
     /// <summary>
     /// Write the 16-byte header into the start of <paramref name="buffer"/>.
@@ -99,6 +116,9 @@ public static class OpenRgbProtocol
         var dataSize = BinaryPrimitives.ReadUInt32LittleEndian(buffer.Slice(12, 4));
         return (deviceIndex, packetId, dataSize);
     }
+
+    /// <summary>NEXUS_AUTH body: raw UTF-8 bytes of the per-launch secret (no NUL terminator).</summary>
+    public static byte[] BuildAuthBody(string token) => Encoding.UTF8.GetBytes(token);
 
     /// <summary>
     /// SET_CLIENT_NAME body: raw UTF-8 bytes + a trailing NUL terminator.
@@ -328,7 +348,7 @@ public static class OpenRgbProtocol
         for (int i = 0; i < modeCount; i++)
         {
             var modeStart = pos;
-            var (modeName, colorMode) = ReadMode(body, ref pos, protocolVersion, $"mode[{i}]");
+            var (modeName, colorMode, modeFlags) = ReadMode(body, ref pos, protocolVersion, $"mode[{i}]");
             var modeBytes = body.Slice(modeStart, pos - modeStart).ToArray();
             if (protocolVersion >= 3)
             {
@@ -339,6 +359,7 @@ public static class OpenRgbProtocol
                 Index = i,
                 Name = modeName,
                 ColorMode = colorMode,
+                Flags = modeFlags,
                 Bytes = modeBytes,
             });
         }
@@ -433,7 +454,7 @@ public static class OpenRgbProtocol
                 ZoneType = zoneType,
                 LedsMin = ledsMin,
                 LedsMax = ledsMax,
-                LedCount = (int)zoneLeds,
+                LedCount = zoneLeds > int.MaxValue ? 0 : (int)zoneLeds,
                 MatrixWidth = matrixWidth,
                 MatrixHeight = matrixHeight,
                 MatrixMap = matrixMap,
@@ -473,12 +494,12 @@ public static class OpenRgbProtocol
     }
 
     /// <summary>
-    /// Advance past one mode entry and return its name and color_mode. Fixed
+    /// Advance past one mode entry and return its name, color_mode and flags. Fixed
     /// block: [value, dropped at v6] flags speed_min speed_max [v3+ brightness
     /// min/max] colors_min colors_max speed [v3+ brightness] direction
     /// color_mode, then uint16 num_colors and the colors.
     /// </summary>
-    private static (string name, uint colorMode) ReadMode(ReadOnlySpan<byte> body, ref int pos, uint protocolVersion, string field)
+    private static (string name, uint colorMode, uint flags) ReadMode(ReadOnlySpan<byte> body, ref int pos, uint protocolVersion, string field)
     {
         var name = ReadBString(body, ref pos);
         var modeFixed = (protocolVersion >= 6 ? 0 : 4) + 8 * 4;
@@ -488,12 +509,13 @@ public static class OpenRgbProtocol
         }
         EnsureBytes(body, pos, modeFixed + 2, $"{field} fixed block");
         var colorMode = BinaryPrimitives.ReadUInt32LittleEndian(body.Slice(pos + modeFixed - 4, 4));
+        var flags = BinaryPrimitives.ReadUInt32LittleEndian(body.Slice(pos + (protocolVersion >= 6 ? 0 : 4), 4));
         pos += modeFixed;
         var colorCount = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(pos, 2));
         pos += 2;
         EnsureBytes(body, pos, 4 * colorCount, $"{field} colors[]");
         pos += 4 * colorCount;
-        return (name, colorMode);
+        return (name, colorMode, flags);
     }
 
     /// <summary>

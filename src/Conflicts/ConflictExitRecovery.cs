@@ -55,7 +55,7 @@ public sealed class ConflictExitRecovery : BackgroundService
             return;
         }
 
-        var exited = _tracker.Observe(_detector.GetConflicts(), nowMs, out var capped);
+        var exited = _tracker.Observe(_detector.GetAllRunning(), nowMs, out var capped);
         if (capped is not null)
         {
             ServiceLog.Info($"[conflicts] {string.Join(", ", capped)} keeps cycling; no further OpenRGB restarts for it for {ConflictExitTracker.CapWindow.TotalMinutes:0} min");
@@ -156,7 +156,7 @@ internal sealed class ConflictExitTracker
     internal static bool CompetesForOpenRgb(string id)
     {
         var def = ConflictWatcher.FindById(id);
-        return def is not null && (def.ClaimsAllRgb || string.Equals(def.Category, "lighting", StringComparison.OrdinalIgnoreCase));
+        return def is not null && !def.IsSetting && (def.ClaimsAllRgb || string.Equals(def.Category, "lighting", StringComparison.OrdinalIgnoreCase));
     }
 
     private static string DisplayName(string id) => ConflictWatcher.FindById(id)?.DisplayName ?? id;

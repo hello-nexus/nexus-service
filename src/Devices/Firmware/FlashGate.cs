@@ -12,6 +12,15 @@ public sealed class FlashGate
 {
     private readonly object _lock = new();
     private volatile bool _active;
+    private bool _stopping;
+    private TaskCompletionSource _idle = Completed();
+
+    private static TaskCompletionSource Completed()
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        tcs.SetResult();
+        return tcs;
+    }
 
     public FlashStatusDto Status { get; } = new();
 
@@ -26,12 +35,18 @@ public sealed class FlashGate
     {
         lock (_lock)
         {
+            if (_stopping)
+            {
+                error = "Nexus is shutting down; try the update again after it restarts.";
+                return false;
+            }
             if (_active)
             {
                 error = "A firmware update is already in progress.";
                 return false;
             }
             _active = true;
+            _idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Status.Active = true;
             error = "";
             return true;
@@ -41,7 +56,32 @@ public sealed class FlashGate
     /// <summary>Release the gate; called from each flasher's finally block.</summary>
     public void Release()
     {
-        _active = false;
-        Status.Active = false;
+        lock (_lock)
+        {
+            _active = false;
+            Status.Active = false;
+            _idle.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// Shutdown start: refuse every later <see cref="TryAcquire"/>, so a flash queued
+    /// behind the wait cannot begin just before the process exits.
+    /// </summary>
+    public void BeginShutdown()
+    {
+        lock (_lock)
+        {
+            _stopping = true;
+        }
+    }
+
+    /// <summary>Completes when no flash holds the gate (already complete when none does).</summary>
+    public Task WhenIdleAsync()
+    {
+        lock (_lock)
+        {
+            return _idle.Task;
+        }
     }
 }

@@ -10,6 +10,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Models.Lighting;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -20,12 +21,12 @@ public static class LightingSceneRoutes
     private const long MaxImportBodyBytes = SceneValidation.MaxModelBytes / 3 * 4 + 4 * 1024 * 1024;
 
     // Every read-modify-write of the scene (an editor save racing a Build import) runs under this.
-    private static readonly object SceneWriteLock = new();
+    internal static readonly object SceneWriteLock = new();
 
     public static void MapLightingSceneEndpoints(this WebApplication app)
     {
         app.MapGet("/lighting/scene", (LightingSceneStore store, IConfigStore config) =>
-            Results.Json(ToResponse(store.Load(), config.Load().Lighting.SceneView), AppJsonContext.Default.LightingSceneResponse));
+            Results.Json(ToResponse(store.LoadEffective(), config.Load().Lighting.SceneView), AppJsonContext.Default.LightingSceneResponse));
 
         app.MapPut("/lighting/scene", (PutLightingSceneBody body, LightingSceneStore store, IConfigStore config) =>
         {
@@ -37,16 +38,20 @@ public static class LightingSceneRoutes
             lock (SceneWriteLock)
             {
                 doc = store.Load();
-                doc.Objects = body.Objects;
-                doc.Bindings = body.Bindings;
-                // The model belongs to the imported case; an editor save cannot claim it for another object.
-                foreach (var o in doc.Objects)
+                // Once the shared PC setup has resolved objects they are the scene's objects; an editor save carries bindings only.
+                if (store.Setup.LoadSaved() is not { Setup.Resolved.Objects.Count: > 0 })
                 {
-                    o.HasModel = doc.ModelRev is not null && o.Source == "build" && o.Kind == "case";
+                    doc.Objects = body.Objects;
+                    // The model belongs to the imported case; an editor save cannot claim it for another object.
+                    foreach (var o in doc.Objects)
+                    {
+                        o.HasModel = doc.ModelRev is not null && o.Source == "build" && o.Kind == "case";
+                    }
                 }
+                doc.Bindings = body.Bindings;
                 store.Save(doc);
             }
-            return Results.Json(ToResponse(doc, config.Load().Lighting.SceneView), AppJsonContext.Default.LightingSceneResponse);
+            return Results.Json(ToResponse(store.LoadEffective(), config.Load().Lighting.SceneView), AppJsonContext.Default.LightingSceneResponse);
         });
 
         app.MapPut("/lighting/scene/import", async (HttpContext ctx, LightingSceneStore store, IConfigStore config) =>
@@ -152,6 +157,7 @@ public static class LightingSceneRoutes
                 {
                     Enabled = body.Enabled ?? current.Enabled,
                     Camera = body.Camera ?? current.Camera,
+                    ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(current.ExtensionData),
                 };
             });
             // A commit that changes nothing still ends the drag that drafted it.

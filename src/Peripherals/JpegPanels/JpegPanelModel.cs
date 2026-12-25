@@ -34,8 +34,17 @@ public sealed record JpegPanelModel(
     /// </summary>
     public IJpegPanelHandshake? Handshake { get; init; }
 
+    /// <summary>The panel never shares a Nexus Panel record with another device's screen: cooler LCDs share surfaces, and a shared record would carry another model's layout.</summary>
+    public bool MultiInstance { get; init; }
+
     /// <summary>The panel's backlight is host-settable, so its record carries a brightness.</summary>
     public bool SupportsBrightness => Handshake is IJpegPanelBrightness;
+
+    /// <summary>
+    /// When above zero, the stream re-sends the last frame after this long without a new one:
+    /// the firmware falls back to its stored image seconds after frames stop, and a static page renders none.
+    /// </summary>
+    public int RepeatLastFrameMs { get; init; }
 
     /// <summary>Documented frame rate for the model; the profile's ceiling.</summary>
     public int Fps { get; init; } = 30;
@@ -110,7 +119,12 @@ public sealed record JpegPanelModel(
         ReportLength: 1024,
         HeaderStyle: JpegPanelHeaderStyle.CorsairChunked,
         Selector: 0x1F,
-        Surface: Models.Panel.PanelSurfaces.LcdRound);
+        Surface: Models.Panel.PanelSurfaces.LcdRound)
+    {
+        // Same firmware fallback as the Capellix: a static page leaves the stock Corsair screen
+        // showing between frames.
+        RepeatLastFrameMs = 1000,
+    };
 
     public static readonly JpegPanelModel CorsairCapellix = new(
         HandlerId: "corsair-capellix-lcd",
@@ -123,7 +137,30 @@ public sealed record JpegPanelModel(
         ReportLength: 1024,
         HeaderStyle: JpegPanelHeaderStyle.CorsairChunked,
         Selector: 0x40,
-        Surface: Models.Panel.PanelSurfaces.LcdSquare);
+        Surface: Models.Panel.PanelSurfaces.LcdSquare)
+    {
+        RepeatLastFrameMs = 1000,
+    };
+
+    /// <summary>
+    /// Nautilus LCD Cap. Frames are the same chunked JPEG as the XC7 with selector 0, but
+    /// the cap sits idle until iCUE's feature-report session has opened.
+    /// </summary>
+    public static readonly JpegPanelModel CorsairNautilusCap = new(
+        HandlerId: "corsair-nautilus-lcd",
+        Name: "Corsair Nautilus LCD Cap",
+        VendorId: 0x1B1C,
+        ProductIds: new[] { 0x0C55 },
+        Width: 480,
+        Height: 480,
+        Circular: true,
+        ReportLength: 1024,
+        HeaderStyle: JpegPanelHeaderStyle.CorsairChunked,
+        Selector: 0x00,
+        Surface: Models.Panel.PanelSurfaces.LcdRound)
+    {
+        Handshake = new NautilusLcdHandshake(),
+    };
 
     /// <summary>
     /// ID-Cooling FX-LCD. Its init pair turns the panel on ("DIS") and sets the backlight
@@ -175,6 +212,26 @@ public sealed record JpegPanelModel(
     { Handshake = new AsRockLcdHandshake() };
 
     /// <summary>
+    /// ASUS ROG Strix SLC IV 360 ARGB LCD AIO. Measured from a customer's USB capture of
+    /// Armoury Crate: square baseline JPEG frames, chunked as the ASRock panel is (see
+    /// <see cref="AsusSlc4LcdHandshake"/> for the control channel).
+    /// Pump, fans and ARGB were not captured and are not driven.
+    /// </summary>
+    public static readonly JpegPanelModel AsusSlc4Lcd = new(
+        HandlerId: "asus-slc4-lcd",
+        Name: "ASUS ROG Strix SLC IV LCD",
+        VendorId: 0x0B05,
+        ProductIds: new[] { 0x1DE6 },
+        Width: 720,
+        Height: 720,
+        Circular: false,
+        ReportLength: 1025,
+        HeaderStyle: JpegPanelHeaderStyle.AsusFramed,
+        Selector: 0x5C,
+        Surface: Models.Panel.PanelSurfaces.LcdSquare)
+    { Fps = 22, Handshake = new AsusSlc4LcdHandshake(), MultiInstance = true };
+
+    /// <summary>
     /// Wired UNI FAN TL LCD: one HID device per fan screen, so it stays out of <see cref="All"/>
     /// and <see cref="TlLcdPanels"/> copies this row per screen with its own handshake. Its handler
     /// id names the screens' panel family; the screens follow the Uni Fan TL's switch.
@@ -199,8 +256,10 @@ public sealed record JpegPanelModel(
         HydroShiftLcd,
         CorsairXc7,
         CorsairCapellix,
+        CorsairNautilusCap,
         IdCoolingFx,
         AsRockLcd,
+        AsusSlc4Lcd,
     };
 
     /// <summary>

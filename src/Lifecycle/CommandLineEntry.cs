@@ -26,9 +26,13 @@ internal static class CommandLineEntry
             ["--lighting-bench-child"] = Nexus.Service.Lighting.Bench.LightingBench.RunChild,
             // One-shot invoked by the service via schtasks when the desktop
             // widget context menu's "Open dashboard" item is clicked.
-            ["--open-app"] = static _ =>
+            ["--open-app"] = static a =>
             {
-                Nexus.Service.Platform.Windows.TrayIcon.OpenLocalWindow();
+                // An optional validated route deep-links the dashboard window; the overlay navigates and foregrounds it.
+                if (a.Length > 1 && Nexus.Service.Platform.OpenAppRoute.Normalize(a[1]) is { } route)
+                    Nexus.Service.Platform.Windows.TrayIcon.OpenLocalWindow(path: route);
+                else
+                    Nexus.Service.Platform.Windows.TrayIcon.OpenLocalWindow();
                 return 0;
             },
             // One-shot the service runs elevated via schtasks to focus an elevated window for the helper.
@@ -59,12 +63,18 @@ internal static class CommandLineEntry
     // PawnIO install is briefly a second instance during the elevated install.
     public static int? TryEarlyExit(string[] args)
     {
+#if WINDOWS
         if (args.Length > 0 && args[0] == "--install-pawnio")
         {
             return PawnIoInstaller.RunElevatedInstall(
                 upgrade: args.Contains("--upgrade"),
                 repair: args.Contains("--repair"));
         }
+#else
+        // The installer is Windows-only code; other OSes still must not fall through to a full service start.
+        if (args.Length > 0 && args[0] == "--install-pawnio")
+            return 1;
+#endif
 
         // Detached finalizer spawned by POST /service/factory-reset: waits for
         // the live service to exit, wipes every Nexus data dir, then restarts.
@@ -73,9 +83,39 @@ internal static class CommandLineEntry
         if (args.Length > 0 && (args[0] == FactoryReset.FinalizeFlag || args[0] == FactoryReset.RestartFlag))
             return FactoryReset.Finalize(args);
 
+        // Build step: inventory a publish dir into the install manifest the service verifies at
+        // start. Runs after signing, so the hashes cover the final bytes. No service state touched.
+        // Nexus.exe is a GUI-subsystem exe on Windows: its console output is lost and a caller cannot
+        // wait on it without Start-Process, so an optional second argument names a file that receives
+        // the failure message.
+        if (args.Length > 1 && args[0] == "--write-install-manifest")
+        {
+            try
+            {
+                var count = Nexus.Service.Update.InstallManifest.WriteTo(args[1], BuildInfo.Version);
+                Console.WriteLine($"[install-integrity] wrote {Nexus.Service.Update.InstallManifest.FileName}: {count} files");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[install-integrity] manifest write failed: {ex.Message}");
+                if (args.Length > 2)
+                {
+                    try { File.WriteAllText(args[2], ex.ToString()); } catch { }
+                }
+                return 1;
+            }
+        }
+
+#if MACOS
         // Detached OTA finalizer (macOS): swaps the staged Nexus.app in and relaunches.
         if (args.Length > 0 && args[0] == Nexus.Service.Update.UnixUpdateApplier.MacSwapFlag)
             return Nexus.Service.Update.UnixUpdateApplier.FinalizeMacSwap(args);
+#else
+        // The swap is macOS-only code; other OSes still must not fall through to a full service start.
+        if (args.Length > 0 && args[0] == Nexus.Service.Update.UnixUpdateApplier.MacSwapFlag)
+            return 1;
+#endif
 
 #if WINDOWS
         if (args.Length > 0 && WindowsHandlers.TryGetValue(args[0], out var handler))

@@ -53,6 +53,7 @@ public sealed class ScreenTimePoller : IDisposable
     {
         if (HelperPollerDiagnostics.IsDisabled(HelperPollerDiagnostics.ScreenTime)) return;
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        var identityRead = false;
         try
         {
             // Pipe reconnect: the helper-side cached focus survives across
@@ -70,15 +71,29 @@ public sealed class ScreenTimePoller : IDisposable
             GetWindowThreadProcessId(hwnd, out var pid);
             if (pid == 0) return;
 
-            string appName;
-            try
+            int currentPid;
+            lock (_lock) { currentPid = _currentPid; }
+            if ((int)pid == currentPid)
             {
-                using var proc = Process.GetProcessById((int)pid);
-                appName = proc.ProcessName;
+                ApplyFocus("", (int)pid, null, 0, 0, null);
+                return;
             }
-            catch { return; }
 
+            identityRead = true;
             var exePath = TryGetExePath(pid);
+            var appName = exePath is null ? "" : ScreenTimeProcessName.ProcessNameFromPath(exePath);
+            if (appName.Length == 0)
+            {
+                // Path unreadable: Process.ProcessName also resolves names the
+                // image-path query cannot, at the cost of a process snapshot.
+                try
+                {
+                    using var proc = Process.GetProcessById((int)pid);
+                    appName = proc.ProcessName;
+                }
+                catch { return; }
+            }
+
             var (winW, winH, monitorDevice) = ReadWindowGeometry(hwnd);
 
             ApplyFocus(appName, (int)pid, exePath, winW, winH, monitorDevice);
@@ -89,11 +104,67 @@ public sealed class ScreenTimePoller : IDisposable
             sw.Stop();
             if (sw.ElapsedMilliseconds >= HelperPollerDiagnostics.SlowPassMs
                 && HelperPollerDiagnostics.TryFormatSlowPass(
-                    HelperPollerDiagnostics.ScreenTime, sw.Elapsed.TotalMilliseconds, 1, out var slow))
+                    HelperPollerDiagnostics.ScreenTime, sw.Elapsed.TotalMilliseconds, 1, out var slow,
+                    identityRead ? "identity read" : "same pid, no reads"))
             {
                 Nexus.Service.Platform.HelperLog.Write(slow);
             }
         }
+    }
+
+    /// <summary>
+    /// This helper just became the routed one. Closes its open session at the last poll and restarts it at
+    /// now (the split is <see cref="ScreenTimeSplit"/>), then re-sends the focus. The service records nothing
+    /// itself on a routing change, so the span is counted once, by this helper's session envelope.
+    /// </summary>
+    public void SplitAtRoutingChange()
+    {
+        bool hasClosed;
+        string app;
+        long closedStart, closedEnd;
+        lock (_lock)
+        {
+            var now = NowUtcMs();
+            app = _currentApp;
+            (hasClosed, closedStart, closedEnd, var newStart) = ScreenTimeSplit.AtRoutingChange(
+                !string.IsNullOrEmpty(_currentApp), _sessionStartUtcMs, _lastPollUtcMs, now);
+            if (!string.IsNullOrEmpty(_currentApp)) _sessionStartUtcMs = newStart;
+        }
+        if (hasClosed) SendSession(app, closedStart, closedEnd);
+        RebroadcastCurrentFocus();
+    }
+
+    /// <summary>
+    /// This helper is no longer the routed one: its session in the background is not usage. Closes the open
+    /// session at the last poll and forgets it, so nothing is counted until it is routed again and its
+    /// foreground window is next seen.
+    /// </summary>
+    public void CloseOpenSegment()
+    {
+        string app;
+        long start, end;
+        bool has;
+        lock (_lock)
+        {
+            app = _currentApp;
+            (has, start, end, _) = ScreenTimeSplit.AtRoutingChange(
+                !string.IsNullOrEmpty(_currentApp), _sessionStartUtcMs, _lastPollUtcMs, NowUtcMs());
+            _currentApp = "";
+            _currentPid = 0;
+            _currentExePath = null;
+            _currentWinW = 0;
+            _currentWinH = 0;
+            _currentMonitorDevice = null;
+        }
+        if (has) SendSession(app, start, end);
+    }
+
+    private void SendSession(string app, long startMs, long endMs)
+    {
+        _ = _outbound.SendAsync(
+            "screenTime.session",
+            new ScreenTimeSessionPayload { App = app, StartedUtcMs = startMs, EndedUtcMs = endMs },
+            AppJsonContext.Default.ScreenTimeSessionPayload);
     }
 
     private void RebroadcastCurrentFocus()
@@ -133,6 +204,8 @@ public sealed class ScreenTimePoller : IDisposable
 
     private void ApplyFocus(string appName, int pid, string? exePath, int winW, int winH, string? monitorDevice)
     {
+        // appName, exePath, winW, winH and monitorDevice are read only when the pid
+        // changed: Poll's same-pid fast path passes placeholders.
         FireMode mode;
         string priorApp = "";
         long priorStart = 0;
@@ -247,7 +320,7 @@ public sealed class ScreenTimePoller : IDisposable
     // path of an elevated or EAC-protected title this helper cannot otherwise
     // introspect. Null on failure rather than throwing - denial is expected
     // for some titles, not exceptional.
-    private static string? TryGetExePath(uint pid)
+    internal static string? TryGetExePath(uint pid)
     {
         var handle = OpenProcess(ProcessQueryLimitedInformation, false, pid);
         if (handle == IntPtr.Zero) return null;

@@ -23,6 +23,7 @@ public sealed class TlLightingFrameWriter : IHostedService, IDisposable
     private readonly TlFanHub _hub;
     private readonly IConfigStore _store;
     private readonly FeatureGates _gates;
+    private readonly TlArgbSyncSizer? _syncSizer;
     private CancellationTokenSource? _cts;
     private Task? _loop;
 
@@ -34,11 +35,17 @@ public sealed class TlLightingFrameWriter : IHostedService, IDisposable
     // reconnect or restart may survive on the controller.
     private bool _argbSyncCommitted = true;
 
-    public TlLightingFrameWriter(TlFanHub hub, IConfigStore store, FeatureGates? gates = null)
+    // The sync header can appear after the fans (OpenRGB starts later), so the
+    // size check repeats on a slower cadence than the look commit.
+    private const int SyncSizeEveryTicks = 10;
+    private int _syncSizeTicks;
+
+    public TlLightingFrameWriter(TlFanHub hub, IConfigStore store, FeatureGates? gates = null, TlArgbSyncSizer? syncSizer = null)
     {
         _hub = hub;
         _store = store;
         _gates = gates ?? FeatureGates.AllEnabled;
+        _syncSizer = syncSizer;
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -115,24 +122,45 @@ public sealed class TlLightingFrameWriter : IHostedService, IDisposable
             return;
         }
 
-        var ls = _store.Load().Devices.TlLighting;
-        var sig = ComputeSig(ls, snap, _hub.ConnectGeneration);
+        var tlSettings = _store.Load();
+        var ls = tlSettings.Devices.TlLighting;
+        var order = DeviceColorAdjust.OrderOf(tlSettings.Devices.LightingDevicePrefs, "lianli-tl");
+        var sig = ComputeSig(ls, snap, _hub.ConnectGeneration, order);
         if (_lastSig is not null && string.Equals(_lastSig, sig, StringComparison.Ordinal))
         {
+            SizeSyncHeader(ls);
             return;
         }
 
-        if (!Commit(ls, snap))
+        if (!Commit(ls, snap, order))
         {
             ServiceLog.Warn("[lianli-tl] lighting commit incomplete; one or more writes failed");
         }
         _lastSig = sig;
+        SizeSyncHeader(ls);
     }
 
-    private bool Commit(TlLightingSettings ls, TlHubSnapshot snap)
+    // Its own guard: a failed resize must never cost a lighting commit.
+    private void SizeSyncHeader(TlLightingSettings ls)
+    {
+        if (!ls.ArgbSync || _syncSizer is null || _syncSizeTicks++ % SyncSizeEveryTicks != 0)
+        {
+            return;
+        }
+        try
+        {
+            _syncSizer.Ensure();
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Error($"[lianli-tl] sync header sizing error: {ex.Message}");
+        }
+    }
+
+    private bool Commit(TlLightingSettings ls, TlHubSnapshot snap, string? order)
     {
         var mode = TlLightingModes.Find(ls.Mode);
-        var colors = PackColors(ls, out int colorCount);
+        var colors = PackColors(ls, out int colorCount, order);
         var scope = NormalizeScope(ls.Scope);
 
 
@@ -175,7 +203,7 @@ public sealed class TlLightingFrameWriter : IHostedService, IDisposable
     }
 
     /// <summary>Up to four colours packed R,G,B - the wire order this controller takes.</summary>
-    private static byte[] PackColors(TlLightingSettings ls, out int colorCount)
+    internal static byte[] PackColors(TlLightingSettings ls, out int colorCount, string? order = null)
     {
         int count = ls.Colors is null ? 0 : ls.Colors.Count;
         if (count > TlLightingModes.MaxColors)
@@ -186,6 +214,7 @@ public sealed class TlLightingFrameWriter : IHostedService, IDisposable
         for (int i = 0; i < count; i++)
         {
             var (r, g, b) = ParseHexColor(ls.Colors![i]);
+            DeviceColorAdjust.ReorderChannels(order, ref r, ref g, ref b);
             packed[i * 3] = r;
             packed[i * 3 + 1] = g;
             packed[i * 3 + 2] = b;
@@ -201,11 +230,11 @@ public sealed class TlLightingFrameWriter : IHostedService, IDisposable
         _ => "all",
     };
 
-    private static string ComputeSig(TlLightingSettings ls, TlHubSnapshot snap, int generation)
+    private static string ComputeSig(TlLightingSettings ls, TlHubSnapshot snap, int generation, string? order)
     {
         var colors = ls.Colors is null ? "" : string.Join(',', ls.Colors);
         var topology = string.Join('/', snap.PortFanCounts);
-        return $"{generation}|{ls.Mode}|{ls.Speed}|{ls.Direction}|{ls.Brightness}|{NormalizeScope(ls.Scope)}|{colors}|{topology}|{ls.ArgbSync}";
+        return $"{generation}|{ls.Mode}|{ls.Speed}|{ls.Direction}|{ls.Brightness}|{NormalizeScope(ls.Scope)}|{colors}|{topology}|{ls.ArgbSync}|{order}";
     }
 
     private static (byte r, byte g, byte b) ParseHexColor(string hex)

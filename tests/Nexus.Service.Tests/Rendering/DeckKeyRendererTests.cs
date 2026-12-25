@@ -102,6 +102,56 @@ public sealed class DeckKeyRendererTests : IDisposable
         Assert.True(corner.Red > corner.Blue, $"expected the power category's red-leaning fill, got {corner}");
     }
 
+    private static DeckSlot Hotkey(string keys, DeckIcon? icon = null) =>
+        new() { Color = "#222222", Icon = icon, Action = new DeckAction { Type = "hotkey", Keys = keys } };
+
+    [Fact]
+    public void Render_HotkeyOnTheDefaultIcon_ShowsTheKeyInsteadOfTheKeyboardGlyph()
+    {
+        var keyboardGlyph = _renderer.Render(Hotkey("numpad0", new DeckIcon { Kind = "lucide", Value = "Keyboard" }), false, Mk2, 0);
+        var zero = _renderer.Render(Hotkey("numpad0"), false, Mk2, 0);
+        var f13 = _renderer.Render(Hotkey("f13"), false, Mk2, 0);
+        var combo = _renderer.Render(Hotkey("ctrl+shift+m"), false, Mk2, 0);
+
+        Assert.NotEqual(keyboardGlyph, zero);
+        Assert.NotEqual(zero, f13);
+        Assert.NotEqual(f13, combo);
+        using var image = Decode(zero!);
+        Assert.True(LitPixelCount(image, threshold: 200) > 0, "the key text paints in white");
+    }
+
+    [Fact]
+    public void Render_HotkeyWithAUserIcon_KeepsThatIcon()
+    {
+        var star = new DeckIcon { Kind = "lucide", Value = "Star" };
+        var hotkey = _renderer.Render(Hotkey("numpad0", star), false, Mk2, 0);
+        var sameCategory = _renderer.Render(new DeckSlot { Color = "#222222", Icon = star, Action = new DeckAction { Type = "hotkeySwitch", KeysA = "a", KeysB = "b" } }, false, Mk2, 0);
+
+        Assert.Equal(sameCategory, hotkey);
+    }
+
+    [Fact]
+    public void Render_HotkeyUnderAShownTitle_KeepsTheKeyboardGlyph()
+    {
+        var titled = Hotkey("ctrl+m");
+        titled.Label = "Mute";
+        titled.Title = new DeckTitleStyle { Show = true };
+        var glyph = Hotkey("ctrl+m", new DeckIcon { Kind = "lucide", Value = "Keyboard" });
+        glyph.Label = "Mute";
+        glyph.Title = new DeckTitleStyle { Show = true };
+
+        Assert.Equal(_renderer.Render(glyph, false, Mk2, 0), _renderer.Render(titled, false, Mk2, 0));
+    }
+
+    [Fact]
+    public void Render_HotkeyWithNoKeysYet_KeepsTheKeyboardGlyph()
+    {
+        var keyboardGlyph = _renderer.Render(Hotkey("", new DeckIcon { Kind = "lucide", Value = "Keyboard" }), false, Mk2, 0);
+        var noKeys = _renderer.Render(Hotkey(""), false, Mk2, 0);
+
+        Assert.Equal(keyboardGlyph, noKeys);
+    }
+
     [Fact]
     public void Render_Label_ChangesTheOutputVersusNoLabel()
     {

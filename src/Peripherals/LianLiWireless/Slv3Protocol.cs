@@ -57,6 +57,8 @@ public static class Slv3Protocol
     public const byte RfMbSyncSwitch = 0x24;
     public const byte RfLightSyncSwitch = 0x26;
     public const byte RfArgbSyncSwitch = 0x27;     // fan chain plays its motherboard ARGB input; [20] = 1 on, 0 off (cmdSeq-acked)
+    public const byte RfSendColors = 0x28;         // Flex wireless theme: one fan's colors from [20], cmdSeq-acked
+    public const byte RfSwitchWirelessTheme = 0x29; // Flex wireless theme: [20] = fan bitmask of screens showing a built-in theme, cmdSeq-acked
 
     /// <summary>Constant frame-type byte at RF payload[0] for every host->fan frame.</summary>
     public const byte RfFrameType = 0x12;
@@ -64,9 +66,15 @@ public static class Slv3Protocol
     /// <summary>Default RF channel; user channels are odd (firmware rejects even).</summary>
     public const byte DefaultChannel = 8;
 
+    /// <summary>Highest channel the dongle can run on: the top of <see cref="ChannelScanOrder"/> and the SetChannel range.</summary>
+    public const byte MaxChannel = 39;
+
     /// <summary>rx_type slot ids a master hands out to bound fans (L-Connect GetRxUnused allocates 1..13).</summary>
     public const int MinSlot = 1;
     public const int MaxSlot = 13;
+
+    /// <summary>A record's slot says bound; a stale master MAC with a cleared slot is unbound.</summary>
+    public static bool IsBoundSlot(int rxType) => rxType >= MinSlot && rxType <= MaxSlot;
 
     // Device-list record (42 bytes, from the RX GetDev reply).
     public const int RecordLength = 42;
@@ -140,6 +148,14 @@ public static class Slv3Protocol
     /// temperature rather than a fan subtype, so it takes no fan PWM.
     /// </summary>
     public static bool IsHydroShiftDevType(byte devType) => devType is 10 or 11;
+
+    public const byte DevTypeLancool217 = 65;
+
+    /// <summary>The LANCOOL 217 wireless case: lighting is one fixed ring regardless of the record's fan count.</summary>
+    public static bool IsLancool217DevType(byte devType) => devType == DevTypeLancool217;
+
+    /// <summary>Wire LED count of a LANCOOL 217: the front run then the rear run.</summary>
+    public const int Lancool217Leds = 96;
 
     /// <summary>The square-headed HydroShift II LCD-S.</summary>
     public static bool IsHydroShiftSquare(byte devType) => devType == 11;
@@ -453,7 +469,7 @@ public static class Slv3Protocol
                 order.Add(ch);
             }
         }
-        for (byte ch = 1; ch <= 39; ch += 2)
+        for (byte ch = 1; ch <= MaxChannel; ch += 2)
         {
             order.Add(ch);
         }
@@ -606,6 +622,32 @@ public static class Slv3Protocol
         return pwm;
     }
 
+    /// <summary>Smallest nonzero radiator fan duty the HydroShift II accepts (lian-li-linux min_duty_percent, WaterBlock).</summary>
+    public const int HydroShiftFanMinDuty = 10;
+
+    /// <summary>
+    /// Duty tuple for a HydroShift II (lian-li-linux fan_speed.rs build_pwm_packet: the same 0x10 frame
+    /// with the same duty bytes; slots below fan_count are the radiator fans, the last slot is the pump).
+    /// A fan with no target follows the motherboard header; the pump slot always stays on the
+    /// follow byte, as Nexus has sent it all along, because the pump runs from the param block timer.
+    /// </summary>
+    public static byte[] BuildHydroShiftPwmTuple(IReadOnlyList<int?> targets, int fanCount)
+    {
+        var pwm = new byte[PortsPerRecord];
+        Array.Fill(pwm, PwmFollowMotherboard);
+        var fans = Math.Min(fanCount, HydroShiftPumpPort);
+        for (var port = 0; port < fans && port < targets.Count; port++)
+        {
+            if (targets[port] is not { } percent)
+            {
+                continue;
+            }
+            var clamped = Math.Clamp(percent, 0, 100);
+            pwm[port] = EncodeDuty(clamped > 0 && clamped < HydroShiftFanMinDuty ? HydroShiftFanMinDuty : clamped);
+        }
+        return pwm;
+    }
+
     /// <summary>
     /// RF_Bind payload that releases a fan (L-Connect RfDevice.unBind): master
     /// MAC all-zero, targetRx 0, slot 0, the current duty tuple at [17..20].
@@ -623,12 +665,17 @@ public static class Slv3Protocol
     /// (L-Connect SyncControlInfo).
     /// </summary>
     public static byte[] BuildSequencedCommand(
-        byte rfCmd, ReadOnlySpan<byte> fanMac, ReadOnlySpan<byte> masterMac, byte targetRx, byte targetChannel, byte cmdSeq, byte slot = 0, byte arg = 0)
+        byte rfCmd, ReadOnlySpan<byte> fanMac, ReadOnlySpan<byte> masterMac, byte targetRx, byte targetChannel, byte cmdSeq, byte slot = 0, byte arg = 0,
+        ReadOnlySpan<byte> data = default)
     {
         var payload = new byte[RfPayloadSize];
         WriteRfHeader(payload, rfCmd, fanMac, masterMac, targetRx, targetChannel, slot, cmdSeq);
         // Switch commands carry their on/off byte here; the rest leave it zero.
         payload[20] = arg;
+        if (!data.IsEmpty)
+        {
+            data.Slice(0, Math.Min(data.Length, RfPayloadSize - 20)).CopyTo(payload.AsSpan(20));
+        }
         return payload;
     }
 
@@ -639,12 +686,18 @@ public static class Slv3Protocol
     /// bytes, the wall clock (year BE16, month, day, hour, minute, second) at
     /// [46..52], 11 more filler bytes. Sent with USB rxType 0xFF.
     /// </summary>
-    public static byte[] BuildClockSync(ReadOnlySpan<byte> masterMac, DateTime now)
+    public static byte[] BuildClockSync(ReadOnlySpan<byte> masterMac, DateTime now, ReadOnlySpan<byte> lcdBlock = default)
     {
         var payload = new byte[RfPayloadSize];
         payload[0] = RfFrameType;
         payload[1] = RfClockSync;
         masterMac.Slice(0, MacLength).CopyTo(payload.AsSpan(8));
+        if (lcdBlock.Length == Slv3FlexLcd.LcdBlockLength)
+        {
+            // Flex wireless themes: host readings then the slot table, clock inside the readings.
+            lcdBlock.CopyTo(payload.AsSpan(14));
+            return payload;
+        }
         payload.AsSpan(14, 50).Fill(ClockSyncFillByte);
         payload[46] = (byte)(now.Year >> 8);
         payload[47] = (byte)(now.Year & 0xFF);
@@ -721,6 +774,7 @@ public static class Slv3Protocol
         {
             Flags = flags,
             RfVersion = rfVersion,
+            WirelessThemeSwitch = (byte)(rec[30] >> 4),
         };
         return true;
     }
@@ -772,6 +826,9 @@ public readonly record struct Slv3DeviceRecord(
     /// <summary>A record with dev_type 0xFF is another master on the link, not a fan.</summary>
     public bool IsMaster => DevType == 0xFF;
 
+    /// <summary>High nibble of port 1's tach byte: one bit per fan, set while its screen shows a built-in wireless theme (TL / SL-INF Flex).</summary>
+    public byte WirelessThemeSwitch { get; init; }
+
     /// <summary>Cable flag nibble: bit 3 ARGB sync cable, bit 2 playing the motherboard ARGB input, bit 1 PWM cable, bit 0 tach output.</summary>
     public byte Flags { get; init; }
 
@@ -786,6 +843,9 @@ public readonly record struct Slv3DeviceRecord(
 
     /// <summary>A Strimer Wireless cable: no fan ports, RGB only.</summary>
     public bool IsStrimer => Slv3Protocol.IsStrimerDevType(DevType);
+
+    /// <summary>A LANCOOL 217 case; its fan fields still drive cooling.</summary>
+    public bool IsLancool217 => Slv3Protocol.IsLancool217DevType(DevType);
 
     /// <summary>A HydroShift II wireless AIO: its pump shares the PWM tuple, so it is never driven as a fan chain.</summary>
     public bool IsHydroShift => Slv3Protocol.IsHydroShiftDevType(DevType);

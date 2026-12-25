@@ -1,54 +1,88 @@
 using System;
-using System.Diagnostics;
 using System.IO;
+using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Lifecycle;
 
 /// <summary>
 /// Windows-only signal file at <c>%ProgramData%\Nexus\reopen-dashboard.flag</c>
-/// telling the next <c>Nexus.exe --helper</c> start to reopen the dashboard
-/// window. Written by any LocalSystem-side path that needs the dashboard back
-/// after the helper (and, for a full factory reset, the overlay) restarts -
-/// the OTA self-update install and factory reset both use it, so the read
-/// side (<see cref="WindowsUserHelper"/>) has one signal to check regardless
-/// of cause. Compiled cross-platform (matches the pre-existing pattern in
-/// this file's former home, <c>UpdateService.cs</c>) but only ever written
-/// from Windows-gated call sites; <c>icacls.exe</c> is a caught no-op off
-/// Windows.
+/// telling the service to instruct the next connecting <c>Nexus.exe --helper</c>
+/// to reopen the dashboard window over the helper pipe. Written and consumed by
+/// the LocalSystem service (OTA self-update install and factory reset), so the
+/// user-session helper never needs filesystem read/delete access to
+/// <c>%ProgramData%\Nexus</c>.
 /// </summary>
 internal static class DashboardReopenFlag
 {
-    public static readonly string Path = System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "Nexus",
+    private static readonly object s_consumeLock = new();
+    // Set when THIS service process wrote the default reopen flag (e.g. right
+    // before launching an OTA installer or factory reset). Prevents the dying
+    // old service from consuming its own flag if a helper connects/reconnects
+    // before the installer stops it; only the restarted service consumes it.
+    private static volatile bool s_writtenByCurrentProcess;
+
+    public static string Path => System.IO.Path.Combine(
+        NexusDataPaths.NexusRoot(),
         "reopen-dashboard.flag");
 
-    public static void Write()
+    /// <summary>The route the flag carries, or null when it has none, it is stale or invalid. Does not delete the flag.</summary>
+    public static string? ReadRoute(string? path = null)
     {
+        path ??= Path;
         try
         {
-            var dir = System.IO.Path.GetDirectoryName(Path);
+            return ReopenRoute.Parse(File.ReadAllText(path), File.GetLastWriteTimeUtc(path), DateTime.UtcNow);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Atomically checks for the flag, reads any validated route, and deletes it.
+    /// Returns true if the flag existed and should trigger a dashboard reopen.
+    /// </summary>
+    public static bool TryConsume(out string? route, string? path = null)
+    {
+        var isDefaultPath = path is null;
+        path ??= Path;
+        lock (s_consumeLock)
+        {
+            route = null;
+            if (isDefaultPath && s_writtenByCurrentProcess)
+                return false;
+            try
+            {
+                if (!File.Exists(path))
+                    return false;
+                route = ReadRoute(path);
+                try { File.Delete(path); } catch { /* best-effort */ }
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <param name="route">Validated dashboard route for the reopened window; empty opens the default page.</param>
+    public static void Write(string? route = null, string? path = null)
+    {
+        var isDefaultPath = path is null;
+        path ??= Path;
+        try
+        {
+            var dir = System.IO.Path.GetDirectoryName(path);
             if (dir is not null)
             {
                 Directory.CreateDirectory(dir);
             }
-            File.WriteAllText(Path, "");
-            // Grant BUILTIN\Users (S-1-5-32-545) Modify so the user-session
-            // helper can delete this LocalSystem-written flag after reopening.
-            // Without it the delete fails and the dashboard reopens on every
-            // later helper start.
-            var psi = new ProcessStartInfo("icacls.exe")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            psi.ArgumentList.Add(Path);
-            psi.ArgumentList.Add("/grant");
-            psi.ArgumentList.Add("*S-1-5-32-545:(M)");
-            using var icacls = Process.Start(psi);
-            icacls?.WaitForExit(5000);
+            NexusDataPaths.CreateRestricted(path);
+            File.WriteAllText(path, ReopenRoute.Validate(route) ?? "");
+            if (isDefaultPath)
+                s_writtenByCurrentProcess = true;
         }
         catch { /* best-effort */ }
     }

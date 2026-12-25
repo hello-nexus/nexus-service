@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -9,11 +10,31 @@ using Nexus.Service.Platform;
 
 namespace Nexus.Service.Devices.Firmware;
 
-/// <summary>ready = identified with a bundled image; unsupported = cannot be identified safely or no image.</summary>
-public enum StrandedDfuState { Identifying, Ready, Unsupported }
+/// <summary>
+/// ready = identified with a bundled image; needs-choice = the key fits several products so the
+/// user picks one; unsupported = cannot be identified safely or no image.
+/// </summary>
+public enum StrandedDfuState { Identifying, Ready, NeedsChoice, Unsupported }
 
-/// <summary>A device sitting in its bootloader with no flash running - an interrupted update.</summary>
-public sealed record StrandedDfuDevice(string Serial, StrandedDfuState State, int? ProductId, DfuDeviceIdentity? Identity, string Reason);
+/// <summary>
+/// A device sitting in its bootloader with no flash running - an interrupted update.
+/// <paramref name="Candidates"/> is set only in <see cref="StrandedDfuState.NeedsChoice"/>, likeliest first.
+/// </summary>
+public sealed record StrandedDfuDevice(string Serial, StrandedDfuState State, int? ProductId, DfuDeviceIdentity? Identity, string Reason,
+    IReadOnlyList<DfuDeviceIdentity>? Candidates = null)
+{
+    public IReadOnlyList<DfuDeviceIdentity> ChoiceList => Candidates ?? Array.Empty<DfuDeviceIdentity>();
+}
+
+/// <summary>
+/// A recovery the user resolved by choosing a product: what they chose and every product on offer,
+/// so the other one stays reachable if the choice turns out wrong. <paramref name="Serial"/> is the
+/// recovered board's bootloader serial, the only tie between the pick and a physical board.
+/// </summary>
+public sealed record RecoveryPick(string Chosen, IReadOnlyList<DfuDeviceIdentity> Candidates, string Serial)
+{
+    public IEnumerable<DfuDeviceIdentity> Others => Candidates.Where(c => c.FirmwareType != Chosen);
+}
 
 /// <summary>
 /// Finds a HYTE device stranded in its DFU bootloader (3402:0A00 while no flash holds
@@ -25,6 +46,9 @@ public sealed class DfuRecoveryMonitor : BackgroundService
 {
     public const int DfuVendorId = 0x3402;
     public const int DfuProductId = 0x0A00;
+
+    /// <summary>Tail of the reason text when dfu-util lists several devices.</summary>
+    internal const string MultipleDevicesReasonTail = "devices are in update mode";
 
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
     // A completed flash leaves 0A00 enumerated for a moment after the gate releases;
@@ -41,6 +65,7 @@ public sealed class DfuRecoveryMonitor : BackgroundService
     // One dfu-util user at a time: identification here, or a flash in FirmwareFlasher.
     private readonly SemaphoreSlim _bus = new(1, 1);
     private volatile StrandedDfuDevice? _current;
+    private volatile RecoveryPick? _lastPick;
     private DateTime? _firstSeenUtc;
     private DateTime _lastAttemptUtc;
 
@@ -59,6 +84,15 @@ public sealed class DfuRecoveryMonitor : BackgroundService
     /// recovery flash runs (a normal flash never starts with one present).
     /// </summary>
     public StrandedDfuDevice? Current => _current;
+
+    /// <summary>The last successful choose-your-device recovery, kept until the service restarts.</summary>
+    public RecoveryPick? LastPick => _lastPick;
+
+    public void RememberPick(string chosen, IReadOnlyList<DfuDeviceIdentity> candidates, string serial) =>
+        _lastPick = new RecoveryPick(chosen, candidates, serial);
+
+    // Lets tests put the monitor in a state without waiting out the settle timer.
+    internal void Adopt(StrandedDfuDevice? device) => _current = device;
 
     /// <summary>Forget the device so the next tick identifies it afresh (after a recovery succeeds or its key re-read fails).</summary>
     public void Clear() => _current = null;
@@ -107,7 +141,7 @@ public sealed class DfuRecoveryMonitor : BackgroundService
         var cur = _current;
         if (cur is not null && cur.Serial == entry.Serial)
         {
-            if (cur.State == StrandedDfuState.Ready) return;
+            if (cur.State is StrandedDfuState.Ready or StrandedDfuState.NeedsChoice) return;
             if (cur.State == StrandedDfuState.Unsupported && (cur.ProductId is not null || now - _lastAttemptUtc < RetryUnreadable)) return;
         }
 
@@ -130,7 +164,7 @@ public sealed class DfuRecoveryMonitor : BackgroundService
                         $"firmware={c.Identity?.FirmwareType ?? "-"}{(c.Reason.Length > 0 ? $" reason={c.Reason}" : "")}");
     }
 
-    private async Task<StrandedDfuDevice> IdentifyAsync(string serial, CancellationToken ct)
+    internal async Task<StrandedDfuDevice> IdentifyAsync(string serial, CancellationToken ct)
     {
         StrandedDfuDevice Unsupported(int? pid, string reason) => new(serial, StrandedDfuState.Unsupported, pid, null, reason);
 
@@ -138,7 +172,7 @@ public sealed class DfuRecoveryMonitor : BackgroundService
 
         var count = await CountWhenOpenableAsync(ct).ConfigureAwait(false);
         if (count == 0) return Unsupported(null, "dfu-util cannot open the device");
-        if (count > 1) return Unsupported(null, $"{count} devices are in update mode");
+        if (count > 1) return Unsupported(null, $"{count} {MultipleDevicesReasonTail}");
 
         var slot = await ReadKeySlotAsync(ct).ConfigureAwait(false);
         if (slot is null) return Unsupported(null, "key read failed");
@@ -147,6 +181,12 @@ public sealed class DfuRecoveryMonitor : BackgroundService
         if (pid is null) return Unsupported(null, $"no product key ({Convert.ToHexString(slot)})");
 
         var identity = DfuProductKey.IdentityForProductId(pid.Value);
+        if (identity is null && pid == DfuProductKey.AmbiguousProductId)
+        {
+            var candidates = DfuProductKey.ChoiceCandidates(_presence, _catalog);
+            if (candidates.Count == 0) return Unsupported(pid, "no bundled image for any product using this key");
+            return new StrandedDfuDevice(serial, StrandedDfuState.NeedsChoice, pid, null, "", candidates);
+        }
         if (identity is null) return Unsupported(pid, "unknown or ambiguous product key");
         if (string.IsNullOrEmpty(_catalog.GetLatestVersion(identity.FirmwareType)))
             return Unsupported(pid, $"no bundled image for {identity.FirmwareType}");

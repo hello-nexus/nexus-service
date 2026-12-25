@@ -5,6 +5,7 @@ using Microsoft.Extensions.Hosting;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Lifecycle;
+using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Platform;
 
 namespace Nexus.Service.Peripherals.Hyte.MiniHub;
@@ -25,6 +26,8 @@ public sealed class MiniHubHeartbeatWorker : BackgroundService
     private readonly FeatureGates _gates;
     private bool _rgbModeAsserted;
     private bool _fanModeAsserted;
+    private readonly HubSkipLog _skipLog = new("minihub");
+    private int _seenEpoch;
     private int _tickCount;
     private const int TraceEveryNTicks = 15; // every ~30 s with the 2 s timer
 
@@ -53,6 +56,7 @@ public sealed class MiniHubHeartbeatWorker : BackgroundService
     {
         if (!_gate.IsEnabled("fan-hub"))
         {
+            _skipLog.Note("fan-hub control is off");
             if (_hub.IsConnected) _hub.Disconnect();
             return;
         }
@@ -60,11 +64,32 @@ public sealed class MiniHubHeartbeatWorker : BackgroundService
         // Skip silently when the hub isn't connected and no MiniHub is on the bus:
         // no discovery, no log, until one actually appears. Stay live while
         // connected so an unplug is still noticed and handled below.
-        if (!_hub.IsConnected && !_presence.UsbPresent(MiniHubProtocol.VendorId, MiniHubProtocol.ProductId))
+        if (_hub.IsConnected || _presence.UsbPresent(MiniHubProtocol.VendorId, MiniHubProtocol.ProductId))
+        {
+            _skipLog.MarkPresent();
+        }
+        else
+        {
+            _skipLog.NoteAbsent("no MiniHub on the USB bus");
             return;
+        }
 
         var connectedBefore = _hub.IsConnected;
-        if (!_hub.EnsureConnected()) { _rgbModeAsserted = false; _fanModeAsserted = false; return; }
+        if (!_hub.EnsureConnected())
+        {
+            _skipLog.Note("reconnect failed, retrying every tick");
+            _rgbModeAsserted = false;
+            _fanModeAsserted = false;
+            return;
+        }
+        _skipLog.Note(null);
+        var epoch = _hub.ConnectionEpoch;
+        if (epoch != _seenEpoch)
+        {
+            _seenEpoch = epoch;
+            _rgbModeAsserted = false;
+            _fanModeAsserted = false;
+        }
         // First connect ⇒ read FW version + assert software control modes so
         // lighting writes and fan-speed writes take effect. Re-asserted on each
         // reconnect; no-op in steady-state.

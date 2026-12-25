@@ -141,6 +141,18 @@ public sealed class CloudSyncStatusResponse : ApiResponse
     public string LastSyncAt { get; set; } = "";
     public List<CloudSyncConflictDto> Conflicts { get; set; } = new();
     public List<CloudSyncProfileDto> Profiles { get; set; } = new();
+
+    /// <summary>Set while the signed-in account has not yet decided what to do with a library that belongs to another account. Profiles stay empty and nothing uploads until it is answered.</summary>
+    public string? LibraryDecisionAccountId { get; set; }
+}
+
+public sealed class CloudLibraryDecisionBody
+{
+    /// <summary>True adopts the profiles on this PC for the signed-in account; false replaces them with that account's cloud profiles.</summary>
+    public bool Keep { get; set; }
+
+    /// <summary>The account the question was shown for; required, and an answer for any other account is refused so a stale dialog cannot decide for someone else.</summary>
+    public string AccountId { get; set; } = "";
 }
 
 public sealed class CloudSyncNowBody
@@ -189,6 +201,13 @@ public sealed class CloudLibraryResponse : ApiResponse
 public sealed class CloudImportConflictResponse : ApiResponse
 {
     public string Name { get; set; } = "";
+}
+
+/// <summary>200 body of an import whose backup carried a PC setup.</summary>
+public sealed class CloudImportResponse : ApiResponse
+{
+    /// <summary>"applied", or "skipped_other_machine" when the backup came from another computer and this machine's setup was left alone.</summary>
+    public string? PcSetup { get; set; }
 }
 
 /// <summary>Copies another machine's profile in as a NEW local profile; nothing existing is touched, so there is nothing to select.</summary>

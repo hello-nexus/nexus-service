@@ -72,6 +72,23 @@ public sealed class PanelPhoneSessionNameBody
     public string Name { get; set; } = "";
 }
 
+public sealed class PanelPhoneSessionPermissionsBody
+{
+    public bool? AllowPower { get; set; }
+    public bool? AllowScreenCapture { get; set; }
+}
+
+public sealed class PanelPhonePairArmBody
+{
+    public int? TtlSeconds { get; set; }
+}
+
+public sealed class PanelPhonePairArmResponse
+{
+    public bool Armed { get; set; }
+    public long ExpiresAt { get; set; }
+}
+
 public sealed class PanelHostNameBody
 {
     /// <summary>Empty / whitespace clears the override and falls back to Environment.MachineName on the next read.</summary>
@@ -110,6 +127,8 @@ public sealed class PanelPhoneSessionDto
     /// is authorized but not currently connected.
     /// </summary>
     public string? ConnectedVia { get; set; }
+    public bool AllowPower { get; set; }
+    public bool AllowScreenCapture { get; set; }
 }
 
 public sealed class PanelStatusResponse
@@ -126,6 +145,19 @@ public sealed class RemoteControlStateResponse
 }
 
 public sealed class RemoteControlToggleRequest
+{
+    public bool Enabled { get; set; }
+}
+
+public sealed class PublicNetworkStateResponse
+{
+    public bool Enabled { get; set; }
+    public bool Supported { get; set; }
+    public bool Applied { get; set; } = true;
+    public string? Error { get; set; }
+}
+
+public sealed class PublicNetworkToggleRequest
 {
     public bool Enabled { get; set; }
 }
@@ -180,6 +212,12 @@ public static class RelayClaimMessageTypes
     public const string ClaimOk = "claim-ok";
     /// <summary>PC→phone sealed failure: <c>{"type":"claim-err","error":"…"}</c>.</summary>
     public const string ClaimErr = "claim-err";
+    /// <summary>PC→phone sealed: the claim awaits the host's Allow; carries <c>requestId</c>, <c>sas</c>, <c>expiresAt</c>.</summary>
+    public const string ClaimPending = "claim-pending";
+    /// <summary>phone→PC sealed poll (or cancel) for a pending claim: <c>{"type":"claim-confirm","requestId":"…","approved":true}</c>.</summary>
+    public const string ClaimConfirm = "claim-confirm";
+    /// <summary>PC→phone sealed reply to a poll while the host has not decided yet.</summary>
+    public const string ClaimWaiting = "claim-waiting";
 }
 
 /// <summary>
@@ -201,6 +239,19 @@ public sealed class RelayClaimRequest
     /// / missing falls back to no relay-side dedup (legacy behavior).
     /// </summary>
     public string DeviceId { get; set; } = "";
+
+    /// <summary>
+    /// True when the app can show the SAS and poll claim-confirm. A claim without
+    /// it is answered claim-err update_required
+    /// and never raises a prompt on the PC.
+    /// </summary>
+    public bool SupportsSasApproval { get; set; }
+
+    /// <summary>claim-confirm only: the pending request being polled.</summary>
+    public string RequestId { get; set; } = "";
+
+    /// <summary>claim-confirm only: true polls for the decision, false cancels the request.</summary>
+    public bool Approved { get; set; } = true;
 }
 
 /// <summary>
@@ -218,6 +269,12 @@ public sealed class RelayClaimResponse
     public string MachineName { get; set; } = "";
     public string Spki { get; set; } = "";
     public string Error { get; set; } = "";
+    /// <summary>claim-pending only: id the phone echoes on every claim-confirm poll.</summary>
+    public string RequestId { get; set; } = "";
+    /// <summary>claim-pending only: 6-digit code the phone shows for comparison with the PC.</summary>
+    public string Sas { get; set; } = "";
+    /// <summary>claim-pending only: Unix-ms expiry of the request.</summary>
+    public long ExpiresAt { get; set; }
 }
 
 /// <summary>
@@ -260,6 +317,8 @@ public sealed class RelayHttpResponse
     public string? ContentType { get; set; }
     /// <summary>True when <see cref="Body"/> is base64-encoded bytes (vs raw UTF-8 text).</summary>
     public bool Base64 { get; set; }
+    /// <summary>True when the base64 <see cref="Body"/> is gzip-compressed (assist reads larger than one frame).</summary>
+    public bool Gzip { get; set; }
 }
 
 /// <summary>Wi-Fi discoverability (mDNS) preference; AirDrop-style three-state.</summary>
@@ -318,6 +377,7 @@ public sealed class PanelPhonePairCodeSubmitResponse
     public string MachineName { get; set; } = "";
     public long ExpiresAt { get; set; }
     public string Error { get; set; } = "";
+    public string? ErrorCode { get; set; }
     public int RetryAfterSeconds { get; set; }
 }
 

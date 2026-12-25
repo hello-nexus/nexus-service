@@ -4,6 +4,8 @@ using System.Runtime.Versioning;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
+using Nexus.Service.Localization;
+using Nexus.Service.Cloud;
 using Nexus.Service.Panel;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
@@ -28,26 +30,46 @@ internal static class TrayBootstrap
     /// and shines the Conflicting apps row (Dashboard.tsx reads the query).
     /// </summary>
     private const string ConflictSettingsPath = "/?manageConflicts=1";
-    private const string ConflictNoticeTitle = "Conflicting apps closed";
-    private const string ConflictNoticeButton = "Open Settings";
+    private static string ConflictNoticeTitle => ServiceText.Get("conflict.closedTitle");
+    private static string ConflictNoticeButton => ServiceText.Get("conflict.openSettings");
 
-    private const string ConflictLaunchEndButton = "End task";
+    private static string ConflictLaunchEndLabel(Nexus.Service.Models.Conflicts.DetectedConflict app) =>
+        ServiceText.Get(app.IsSetting ? "conflict.turnOff" : "conflict.endTask");
 
-    private static string ConflictLaunchTitle(Nexus.Service.Models.Conflicts.DetectedConflict app) => $"{app.DisplayName} opened";
+    // A setting is turned on and off, not opened and closed.
+    private static string ConflictLaunchTitle(Nexus.Service.Models.Conflicts.DetectedConflict app) =>
+        ServiceText.Get(app.IsSetting ? "conflict.turnedOn" : "conflict.opened", app.DisplayName);
 
-    private static string ConflictSurvivorTitle(Nexus.Service.Models.Conflicts.DetectedConflict app) => $"Nexus couldn't close {app.DisplayName}";
+    private static string ConflictSurvivorTitle(Nexus.Service.Models.Conflicts.DetectedConflict app) =>
+        ServiceText.Get(app.IsSetting ? "conflict.cantTurnOff" : "conflict.cantClose", app.DisplayName);
+
+    private static string? SettingDisplayName() =>
+        Nexus.Service.Conflicts.ConflictWatcher.FindById(Nexus.Service.Conflicts.WindowsDynamicLighting.ConflictId)?.DisplayName;
+
+    private static string ConflictNoticeTitleFor(IReadOnlyList<string> names) =>
+        names.Count == 1 && names[0] == SettingDisplayName() ? ServiceText.Get("conflict.turnedOff", names[0]) : ConflictNoticeTitle;
 
     private static string ConflictLaunchText(Nexus.Service.Models.Conflicts.DetectedConflict app) => app.Category switch
     {
-        "lighting" => "It can fight Nexus for control of your lighting.",
-        "cooling" => "It can fight Nexus for control of your fans.",
-        "peripherals" => "It can fight Nexus for control of your peripherals.",
-        _ => "It can fight Nexus for control of your hardware.",
+        "lighting" => ServiceText.Get("conflict.fightLighting"),
+        "cooling" => ServiceText.Get("conflict.fightFans"),
+        "peripherals" => ServiceText.Get("conflict.fightPeripherals"),
+        _ => ServiceText.Get("conflict.fightHardware"),
     };
 
-    private static string FormatConflictNotice(IReadOnlyList<string> names) => names.Count == 1
-        ? $"Closed {names[0]} so Nexus can control your hardware."
-        : $"Closed {names.Count} conflicting apps so Nexus can control your hardware: {string.Join(", ", names)}.";
+    private static string FormatConflictNotice(IReadOnlyList<string> allNames)
+    {
+        var setting = SettingDisplayName();
+        var names = allNames.Where(n => n != setting).ToList();
+        var settingOff = names.Count < allNames.Count;
+        var apps = names.Count == 1
+            ? ServiceText.Get("conflict.closedOne", names[0])
+            : ServiceText.Get("conflict.closedMany", names.Count, string.Join(", ", names));
+        if (!settingOff) return apps;
+        return names.Count == 0
+            ? ServiceText.Get("conflict.turnedOffLighting", setting ?? "")
+            : ServiceText.Get("conflict.alsoTurnedOff", apps, setting ?? "");
+    }
 
     // Interactive Windows session: hides console, shows tray with right-click menu.
     // Skipped under --service: Session 0 cannot show UI, so the tray must be a
@@ -85,7 +107,7 @@ internal static class TrayBootstrap
         var interactiveShutdown = app.Services.GetRequiredService<Nexus.Service.Conflicts.ConflictStartupShutdown>();
         interactiveShutdown.AppsTerminated += names =>
         {
-            try { TrayIcon.ShowNoticeBalloon(ConflictNoticeTitle, FormatConflictNotice(names), null, ConflictSettingsPath); }
+            try { TrayIcon.ShowNoticeBalloon(ConflictNoticeTitleFor(names), FormatConflictNotice(names), null, ConflictSettingsPath); }
             catch (Exception ex) { Console.Error.WriteLine($"[conflict-notify] interactive show failed: {ex.Message}"); }
         };
         // The in-process tray has no toast path, so the launch notice is a
@@ -103,35 +125,47 @@ internal static class TrayBootstrap
         };
 
         var hub = app.Services.GetRequiredService<MultiplexHub>();
-        TrayIcon.ConfigureDesktop(
-            onToggleOverlayTopmost: () =>
-            {
-                store.Update(s => s.Overlay.AlwaysOnTop = !s.Overlay.AlwaysOnTop);
-                PanelTopics.BroadcastPrefs(hub);
-            },
-            isOverlayTopmost: () => store.Load().Overlay.AlwaysOnTop,
-            hasOverlayWidgets: () => store.Load().Overlay.Layout.Count > 0);
 
         var pm = app.Services.GetRequiredService<ProfileManager>();
+        var libraryStore = app.Services.GetRequiredService<IConfigStore>();
+        var switchGuard = app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileSwitchGuard>();
         TrayIcon.ConfigureProfiles(
             getProfiles: () =>
             {
-                var manifest = pm.GetManifest();
-                var items = manifest.Profiles
-                    .Select(p => (p.Id, p.Name))
+                var (visible, activeId) = LibraryProfileView.Visible(pm, libraryStore);
+                var locked = LibraryProfileView.LockedProfiles(libraryStore, () => switchGuard.LockedProfiles());
+                var items = visible
+                    .Select(p => (p.Id, locked.TryGetValue(p.Id, out var owner) ? $"{p.Name} ({owner})" : p.Name))
                     .ToList();
-                return (items, manifest.ActiveProfileId);
+                return (items, activeId);
             },
+            isLocked: id => !switchGuard.Authorize(id).Allowed,
             onSwitchProfile: id =>
             {
                 try
                 {
-                    pm.SwitchProfile(id);
+                    if (!switchGuard.Authorize(id).Allowed)
+                    {
+                        return;
+                    }
+                    if (!LibraryProfileView.TrySwitch(pm, libraryStore, id, "tray"))
+                    {
+                        return;
+                    }
                     PanelTopics.BroadcastPrefs(hub);
                     PanelTopics.BroadcastLighting(hub);
                     PanelTopics.BroadcastCooling(hub);
                 }
                 catch (KeyNotFoundException) { /* stale id; ignore */ }
+            });
+
+        // Same toggle the Ctrl+Alt+F10 hotkey fires; an open Settings page refetches on prefs.
+        TrayIcon.ConfigurePerfOverlay(
+            isEnabled: () => Nexus.Service.PerfOverlay.PerfOverlayRules.IsActive(store.Load().PerfOverlay),
+            onToggle: () =>
+            {
+                store.Update(s => s.PerfOverlay = Nexus.Service.PerfOverlay.PerfOverlayRules.Toggle(s.PerfOverlay));
+                PanelTopics.BroadcastPrefs(hub);
             });
 
         TrayIcon.SetVisible(store.Load().Monitoring.ShowWindowsTrayIcon);
@@ -149,7 +183,7 @@ internal static class TrayBootstrap
         var pairing = app.Services.GetRequiredService<PanelPhonePairingService>();
         pairing.PairRequestNeedsAttention += notice =>
         {
-            try { Nexus.Service.Notifications.NotificationGate.SendOrHold(() => TrayIcon.ShowPairBalloon(notice.DeviceLabel)); }
+            try { Nexus.Service.Notifications.NotificationGate.SendOrHold(() => TrayIcon.ShowPairBalloon(notice.FormatDisplayLabel())); }
             catch { /* best-effort */ }
         };
         pairing.PairRequestResolved += () =>
@@ -172,7 +206,7 @@ internal static class TrayBootstrap
         var diagAlerts = app.Services.GetRequiredService<Nexus.Service.Diagnostics.DiagnosticsAlertService>();
         diagAlerts.AlertNeedsAttention += notice =>
         {
-            try { Nexus.Service.Notifications.NotificationGate.SendOrHold(() => TrayIcon.ShowNoticeBalloon(notice.Title, notice.Text, null, Nexus.Service.Diagnostics.DiagnosticsAlertService.AlertPath(notice.Kind))); }
+            try { Nexus.Service.Notifications.NotificationGate.SendOrHold(() => TrayIcon.ShowNoticeBalloon(notice.Title, notice.Text, null, Nexus.Service.Diagnostics.DiagnosticsAlertService.AlertPath(notice.Kind), notice.Severity), notice.Urgent); }
             catch { /* best-effort */ }
         };
     }
@@ -192,12 +226,23 @@ internal static class TrayBootstrap
         var helperRegistry = app.Services.GetRequiredService<HelperRegistry>();
         var pm = app.Services.GetRequiredService<ProfileManager>();
         var hub = app.Services.GetRequiredService<MultiplexHub>();
+        var profileSwitchGuard = app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileSwitchGuard>();
         var lastVisible = trayStore.Load().Monitoring.ShowWindowsTrayIcon;
+
+        // Watches and change-only pushes follow the console user's helper.
+        ConsoleHelperHandoff.Wire(helperRegistry);
+
+        // Each helper is its own session's user, so locks are computed per helper and a tray switch is
+        // judged as that user, not as whoever holds the console.
+        var sessionUsers = app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.SessionUserDirectory>();
+        helperRegistry.Disconnected += conn => sessionUsers.Invalidate(conn.SessionId);
 
         void PushProfiles()
         {
-            var m = pm.GetManifest();
-            ProfileCommands.PushListAsync(helperRegistry, m.Profiles, m.ActiveProfileId).ObserveFaults();
+            var (visible, activeId) = LibraryProfileView.Visible(pm, trayStore);
+            // A hidden library sends no profile names, ids or the owners they are locked to.
+            ProfileCommands.PushListAsync(helperRegistry, visible, activeId,
+                lockedFor: conn => LibraryProfileView.LockedProfiles(trayStore, () => profileSwitchGuard.LockedProfiles(sessionUsers.ForSession(conn.SessionId)))).ObserveFaults();
         }
 
         // Surface a native tray balloon when a phone pair request arrives and
@@ -209,7 +254,7 @@ internal static class TrayBootstrap
         var pairing = app.Services.GetRequiredService<PanelPhonePairingService>();
         pairing.PairRequestNeedsAttention += notice =>
         {
-            try { TrayCommands.PairNoticeAsync(helperRegistry, true, notice.DeviceLabel).ObserveFaults(); }
+            try { TrayCommands.PairNoticeAsync(helperRegistry, true, notice.FormatDisplayLabel()).ObserveFaults(); }
             catch (Exception ex) { Console.Error.WriteLine($"[pair-notify] show failed: {ex.Message}"); }
         };
         pairing.PairRequestResolved += () =>
@@ -229,10 +274,47 @@ internal static class TrayBootstrap
 
         // Diagnostics alerts - pushed down the pipe, same as pairing/transfer.
         var diagAlerts = app.Services.GetRequiredService<Nexus.Service.Diagnostics.DiagnosticsAlertService>();
-        diagAlerts.AlertNeedsAttention += notice =>
+        void SendDiagnosticsNotice(Nexus.Service.Diagnostics.DiagnosticsAlertNotice notice, HelperConnection? target = null)
         {
-            try { TrayCommands.NoticeAsync(helperRegistry, notice.Title, notice.Text, null, Nexus.Service.Diagnostics.DiagnosticsAlertService.AlertPath(notice.Kind)).ObserveFaults(); }
+            try
+            {
+                var path = Nexus.Service.Diagnostics.DiagnosticsAlertService.AlertPath(notice.Kind);
+                if (notice.Kind == Nexus.Service.Sensors.Astral.AstralMonitor.CountdownKind)
+                {
+                    AstralNoticeCommands.NoticeAsync(helperRegistry, new AstralNoticePayload
+                    {
+                        Title = notice.Title,
+                        Text = notice.Text,
+                        CancelLabel = notice.ActionId is null ? "" : ServiceText.Get("astral.cancel"),
+                        CancelId = notice.ActionId,
+                        WindowPath = path ?? "",
+                    }, target).ObserveFaults();
+                }
+                else
+                {
+                    TrayCommands.NoticeAsync(helperRegistry, notice.Title, notice.Text, null, path, urgent: notice.Urgent, severity: notice.Severity).ObserveFaults();
+                }
+            }
             catch (Exception ex) { Console.Error.WriteLine($"[diagnostics-notify] show failed: {ex.Message}"); }
+        }
+        diagAlerts.AlertNeedsAttention += notice => SendDiagnosticsNotice(notice);
+
+        // Cancel on an Astral countdown notice applies to the countdown it was made for; a helper that
+        // connects mid-countdown is shown the notice again.
+        var astral = app.Services.GetRequiredService<Nexus.Service.Sensors.Astral.AstralMonitor>();
+        helperRegistry.InboundEnvelope += (_, env) =>
+        {
+            if (env.Type != AstralNoticeCommands.CancelType || env.Payload is null) return;
+            try
+            {
+                var p = System.Text.Json.JsonSerializer.Deserialize(env.Payload.Value, AppJsonContext.Default.AstralCancelPayload);
+                if (p is not null) astral.CancelCountdown(p.Id);
+            }
+            catch (Exception ex) { ServiceLog.Warn($"[astral] cancel from notice: bad payload: {ex.Message}"); }
+        };
+        helperRegistry.Connected += conn =>
+        {
+            if (astral.CurrentCountdownNotice() is { } running) SendDiagnosticsNotice(running, conn);
         };
 
         // Startup conflict shutdown - a native notification listing what it
@@ -252,16 +334,19 @@ internal static class TrayBootstrap
         void DrainConflictNotice()
         {
             string text;
+            string noticeTitle;
             lock (conflictNoticeGate)
             {
                 if (!helperRegistry.IsAnyConnected || pendingConflictNames.Count == 0) return;
-                text = FormatConflictNotice(pendingConflictNames.Distinct().ToArray());
+                var pending = pendingConflictNames.Distinct().ToArray();
+                noticeTitle = ConflictNoticeTitleFor(pending);
+                text = FormatConflictNotice(pending);
                 pendingConflictNames.Clear();
             }
             try
             {
                 TrayCommands.NoticeAsync(
-                    helperRegistry, ConflictNoticeTitle, text, null,
+                    helperRegistry, noticeTitle, text, null,
                     windowPath: ConflictSettingsPath, buttonLabel: ConflictNoticeButton).ObserveFaults();
             }
             catch (Exception ex) { Console.Error.WriteLine($"[conflict-notify] show failed: {ex.Message}"); }
@@ -272,6 +357,25 @@ internal static class TrayBootstrap
             lock (conflictNoticeGate) { pendingConflictNames.AddRange(names); }
             DrainConflictNotice();
         };
+
+        // One toast when the boot check confirms the driver is unusable; held until a helper connects.
+        var pawnIoGate = app.Services.GetRequiredService<Nexus.Service.Lifecycle.PawnIoGate>();
+        var pawnIoToastSent = 0;
+        void SendPawnIoToast()
+        {
+            if (!pawnIoGate.IsNotOkConfirmed || !helperRegistry.IsAnyConnected) return;
+            if (System.Threading.Interlocked.Exchange(ref pawnIoToastSent, 1) != 0) return;
+            try
+            {
+                TrayCommands.NoticeAsync(
+                    helperRegistry, ServiceText.Get("driver.title"),
+                    ServiceText.Get("driver.text"),
+                    null, windowPath: "/", buttonLabel: ServiceText.Get("driver.fix")).ObserveFaults();
+            }
+            catch (Exception ex) { Console.Error.WriteLine($"[pawnio-notify] show failed: {ex.Message}"); }
+        }
+        pawnIoGate.NotOkConfirmed += _ => SendPawnIoToast();
+        helperRegistry.Connected += _ => SendPawnIoToast();
 
         // Push current state on every fresh helper connect: first bootstrap,
         // service restart, helper crash-and-respawn.
@@ -320,7 +424,7 @@ internal static class TrayBootstrap
                             AppId = launched.Id,
                             Title = survived ? ConflictSurvivorTitle(launched) : ConflictLaunchTitle(launched),
                             Text = ConflictLaunchText(launched),
-                            EndLabel = ConflictLaunchEndButton,
+                            EndLabel = ConflictLaunchEndLabel(launched),
                             WindowPath = ConflictSettingsPath,
                         }).ObserveFaults();
                     }
@@ -343,12 +447,14 @@ internal static class TrayBootstrap
 
         // End task on a launch notice. Ended here, not in the helper: the
         // service runs as LocalSystem and can end an elevated vendor app.
-        helperRegistry.InboundEnvelope += (_, env) => EndConflictFromNotice(env);
+        var noticeWatcher = app.Services.GetService<Nexus.Service.Conflicts.ConflictWatcher>();
+        var noticeEnder = app.Services.GetService<Nexus.Service.Conflicts.ConflictGracefulEnd>();
+        helperRegistry.InboundEnvelope += (_, env) => EndConflictFromNotice(env, noticeWatcher, noticeEnder);
 
-        // Synced panels follow Theme.ResolvedThemeMode; with the app theme on
-        // "system" the helper's Windows light/dark keeps it current while the
-        // dashboard window (the other writer) is closed.
-        helperRegistry.InboundEnvelope += (_, env) =>
+        // Theme.ResolvedThemeMode is the Windows light/dark theme and this is its
+        // only writer. The helper reports it on every connect and on change; each user's theme can
+        // differ, so only the console user's helper counts.
+        helperRegistry.ConsoleInboundEnvelope += (_, env) =>
         {
             if (env.Type != SystemCommands.ThemeChangedType || env.Payload is null) return;
             try
@@ -356,25 +462,14 @@ internal static class TrayBootstrap
                 var p = System.Text.Json.JsonSerializer.Deserialize(env.Payload.Value, AppJsonContext.Default.SystemThemePayload);
                 if (p is null) return;
                 var resolved = p.Dark ? "dark" : "light";
-                bool Applies(NexusSettings s) => s.Theme.ThemeMode == "system" && s.Theme.ResolvedThemeMode != resolved;
-                // Pre-check skips the no-op write; the mutator re-checks under
-                // the store lock so a concurrent POST /preferences mode switch wins.
-                if (!Applies(trayStore.Load())) return;
-                var changed = false;
-                trayStore.Update(s =>
-                {
-                    if (!Applies(s)) return;
-                    s.Theme.ResolvedThemeMode = resolved;
-                    changed = true;
-                });
-                if (!changed) return;
+                if (!Nexus.Service.Platform.HostThemeSync.Apply(trayStore, p.Dark)) return;
                 PanelTopics.BroadcastPrefs(hub);
-                Console.WriteLine($"[theme-sync] resolvedThemeMode -> {resolved} (Windows theme change)");
+                Console.WriteLine($"[theme-sync] resolvedThemeMode -> {resolved} (Windows theme)");
             }
             catch (Exception ex) { Console.Error.WriteLine($"[theme-sync] apply failed: {ex.Message}"); }
         };
 
-        static void EndConflictFromNotice(HelperEnvelope env)
+        static void EndConflictFromNotice(HelperEnvelope env, Nexus.Service.Conflicts.ConflictWatcher? watcher, Nexus.Service.Conflicts.ConflictGracefulEnd? graceful)
         {
             if (env.Type != ConflictNoticeCommands.EndType || env.Payload is null) return;
             Nexus.Service.Conflicts.ConflictAppDefinition? def;
@@ -394,8 +489,10 @@ internal static class TrayBootstrap
             {
                 try
                 {
-                    var outcome = Nexus.Service.Conflicts.ConflictKiller.Kill(def);
+                    var outcome = (graceful ?? new Nexus.Service.Conflicts.ConflictGracefulEnd(null)).EndWithOutcome(def);
                     ServiceLog.Info($"[conflicts] end task from notice: {def.DisplayName} runningBefore={outcome.RunningBefore} runningAfter={outcome.RunningAfter}");
+                    // Rescans like the kill route, so the dashboard sees the setting go off at once.
+                    if (def.IsSetting) watcher?.PillarsChanged();
                 }
                 catch (Exception ex) { ServiceLog.Warn($"[conflicts] end task from notice failed: {ex.Message}"); }
             });
@@ -420,16 +517,152 @@ internal static class TrayBootstrap
             catch (Exception ex) { Console.Error.WriteLine($"[y70-sync] initial orientation failed: {ex.Message}"); }
         };
 
-        helperRegistry.Connected += _ =>
+        // The tray item's checkmark follows the overlay switch: pushed on connect and on every change.
+        // Single-flight latest-value sender: one push runs at a time and re-reads the store before each, so the last
+        // push to complete always carries the current value, whatever order connects and changes arrive in.
+        var perfOverlayGate = new object();
+        var perfOverlaySending = false;
+        var perfOverlayAgain = false;
+        var perfOverlayForce = false;
+        string? lastPerfOverlay = null;
+        void PushPerfOverlay(bool force)
         {
+            lock (perfOverlayGate)
+            {
+                perfOverlayForce |= force;
+                if (perfOverlaySending)
+                {
+                    perfOverlayAgain = true;
+                    return;
+                }
+                perfOverlaySending = true;
+            }
+            _ = Task.Run(async () =>
+            {
+                while (true)
+                {
+                    string value;
+                    bool send;
+                    lock (perfOverlayGate)
+                    {
+                        perfOverlayAgain = false;
+                        value = Nexus.Service.PerfOverlay.PerfOverlayRules.NormalizedMode(trayStore.Load().PerfOverlay.Mode);
+                        send = perfOverlayForce || lastPerfOverlay != value;
+                        perfOverlayForce = false;
+                        if (send) lastPerfOverlay = value;
+                    }
+                    if (send)
+                    {
+                        try { await PerfOverlayCommands.PushStateAsync(helperRegistry, value).ConfigureAwait(false); }
+                        catch (Exception ex) { Console.Error.WriteLine($"[perf-overlay-tray] push failed: {ex.Message}"); }
+                    }
+                    lock (perfOverlayGate)
+                    {
+                        if (!perfOverlayAgain)
+                        {
+                            perfOverlaySending = false;
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+        helperRegistry.Connected += _ => PushPerfOverlay(force: true);
+
+        // The helper renders the tray menu and balloons, so it needs the saved UI language: sent to each helper on
+        // connect and to all of them when the setting changes.
+        string? lastLanguage = null;
+        helperRegistry.Connected += conn =>
+        {
+            try { UiLanguageCommands.PushAsync(conn, trayStore.Load().Theme.Language).ObserveFaults(); }
+            catch (Exception ex) { Console.Error.WriteLine($"[ui-language] push on connect failed: {ex.Message}"); }
+        };
+        trayStore.OnChanged += () =>
+        {
+            try
+            {
+                var language = trayStore.Load().Theme.Language;
+                if (string.Equals(System.Threading.Interlocked.Exchange(ref lastLanguage, language), language, StringComparison.Ordinal))
+                {
+                    return;
+                }
+                UiLanguageCommands.PushAsync(helperRegistry, language).ObserveFaults();
+            }
+            catch (Exception ex) { Console.Error.WriteLine($"[ui-language] push on change failed: {ex.Message}"); }
+        };
+        trayStore.OnChanged += () => PushPerfOverlay(force: false);
+        helperRegistry.InboundEnvelope += (_, env) =>
+        {
+            if (env.Type != PerfOverlayCommands.ToggleType) return;
+            try
+            {
+                trayStore.Update(s => s.PerfOverlay = Nexus.Service.PerfOverlay.PerfOverlayRules.Toggle(s.PerfOverlay));
+                PanelTopics.BroadcastPrefs(hub);
+            }
+            catch (Exception ex) { Console.Error.WriteLine($"[perf-overlay-tray] toggle failed: {ex.Message}"); }
+        };
+
+        helperRegistry.Connected += conn =>
+        {
+            // A helper connecting is the other sign a session's token became available. The list push below
+            // does not wait for this: each helper's lock is resolved from its own session, and the console
+            // source announces a change through Changed, which pushes again.
+            sessionUsers.Invalidate(conn.SessionId);
+            try { app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Refresh(); }
+            catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] session refresh on connect failed: {ex.Message}"); }
             try { PushProfiles(); }
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on connect failed: {ex.Message}"); }
+            // Provision this interactive user's scoped Edge fallback profile dir inside
+            // %ProgramData%\Nexus\DashboardEdge\<userSid> on demand (non-inherited ACL).
+            if (sessionUsers.ForSession(conn.SessionId) is { UserId: { Length: > 0 } userSid })
+            {
+                Nexus.Service.Platform.WindowsDirectorySecurity.EnsureUserDashboardEdgeDir(
+                    Nexus.Service.Persistence.NexusDataPaths.NexusRoot(),
+                    userSid,
+                    msg => ServiceLog.Warn(msg));
+            }
+            var updateState = app.Services.GetService<Nexus.Service.Update.UpdateService>()?.Status.State;
+            if (!string.Equals(updateState, "installing", StringComparison.Ordinal)
+                && Nexus.Service.Lifecycle.DashboardReopenFlag.TryConsume(out var reopenRoute))
+            {
+                try { LifecycleCommands.ReopenDashboardAsync(conn, reopenRoute).ObserveFaults(); }
+                catch (Exception ex) { Console.Error.WriteLine($"[helper-sync] dashboard reopen push failed: {ex.Message}"); }
+            }
         };
 
         pm.OnProfileSwitched += () =>
         {
             try { PushProfiles(); }
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on switch failed: {ex.Message}"); }
+        };
+
+        // The listed profiles change with sign-in, logout and the keep-or-replace answer.
+        if (app.Services.GetService<Nexus.Service.Cloud.CloudProfileSyncService>() is { } librarySync)
+        {
+            librarySync.OnLibraryDecisionChanged += () =>
+            {
+                try { PushProfiles(); }
+                catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on library decision failed: {ex.Message}"); }
+            };
+        }
+
+        // Assignment and console-user changes push through the same hidden-aware list.
+        void PushProfilesQuietly()
+        {
+            try { PushProfiles(); }
+            catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on assignment change failed: {ex.Message}"); }
+        }
+        app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileAssignmentService>().Changed += PushProfilesQuietly;
+        app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Changed += user =>
+        {
+            if (user is { UserId: { Length: > 0 } userSid })
+            {
+                Nexus.Service.Platform.WindowsDirectorySecurity.EnsureUserDashboardEdgeDir(
+                    Nexus.Service.Persistence.NexusDataPaths.NexusRoot(),
+                    userSid,
+                    msg => ServiceLog.Warn(msg));
+            }
+            PushProfilesQuietly();
         };
 
         trayStore.OnChanged += () =>
@@ -444,9 +677,16 @@ internal static class TrayBootstrap
             catch (Exception ex) { Console.Error.WriteLine($"[helper-sync] {ex.Message}"); }
         };
 
-        helperRegistry.InboundEnvelope += (_, env) =>
+        helperRegistry.InboundEnvelope += (conn, env) =>
         {
             if (env.Type != "service.requestStop") return;
+            var activeConsole = Nexus.Service.Helper.HelperRegistry.ActiveConsoleSessionId();
+            var isConsoleSession = activeConsole > 0 && conn.SessionId == activeConsole;
+            if (!conn.IsVerifiedOwnBinary || (!isConsoleSession && !conn.IsAdmin))
+            {
+                Console.Error.WriteLine($"[helper-sync] requestStop refused for session={conn.SessionId} console={activeConsole} sid={conn.UserSid} own={conn.IsVerifiedOwnBinary} admin={conn.IsAdmin}");
+                return;
+            }
             try { app.Lifetime.StopApplication(); }
             catch (Exception ex) { Console.Error.WriteLine($"[helper-sync] requestStop failed: {ex.Message}"); }
         };
@@ -499,7 +739,7 @@ internal static class TrayBootstrap
             {
                 Nexus.Service.Helper.Domains.LockLightingCommands.SetLockInputWatchAsync(helperRegistry, demand.Armed).ObserveFaults();
             };
-            helperRegistry.InboundEnvelope += (conn, env) =>
+            helperRegistry.ConsoleInboundEnvelope += (conn, env) =>
             {
                 if (env.Type != Nexus.Service.Helper.Domains.LockLightingCommands.InputSeenType) return;
                 lockBlackout?.OnLockScreenInput();
@@ -548,7 +788,14 @@ internal static class TrayBootstrap
                 idleDim.OnDisplayOff(false);
                 if (helperRegistry.IsAnyConnected && idleWatch.Armed) idleWatch.Push();
             };
-            helperRegistry.InboundEnvelope += (_, env) =>
+            // The previous console user's idle and display state is not the new one's.
+            helperRegistry.ConsoleHelperChanged += (previous, current) =>
+            {
+                if (!ConsolePreference.IsHandoff(previous?.SessionId, current?.SessionId)) return;
+                idleDim.OnInputIdle(false);
+                idleDim.OnDisplayOff(false);
+            };
+            helperRegistry.ConsoleInboundEnvelope += (_, env) =>
             {
                 try
                 {
@@ -587,7 +834,7 @@ internal static class TrayBootstrap
             {
                 Nexus.Service.Helper.Domains.KeyReactiveCommands.SetKeyWatchAsync(helperRegistry, keyReactive.Armed).ObserveFaults();
             };
-            helperRegistry.InboundEnvelope += (_, env) =>
+            helperRegistry.ConsoleInboundEnvelope += (_, env) =>
             {
                 if (env.Type != Nexus.Service.Helper.Domains.KeyReactiveCommands.KeyPressedType) return;
                 foreach (var key in Nexus.Service.Helper.Domains.KeyReactiveCommands.ParsePressed(env))
@@ -597,7 +844,7 @@ internal static class TrayBootstrap
             };
         }
 
-        helperRegistry.InboundEnvelope += (_, env) =>
+        helperRegistry.InboundEnvelope += (conn, env) =>
         {
             if (env.Type != "profiles.switch") return;
             if (env.Payload is null) return;
@@ -607,7 +854,12 @@ internal static class TrayBootstrap
                     env.Payload.Value,
                     AppJsonContext.Default.ProfileSwitchPayload);
                 if (p is null) return;
-                pm.SwitchProfile(p.Id);
+                if (!profileSwitchGuard.Authorize(p.Id, sessionUsers.ForSession(conn.SessionId)).Allowed)
+                {
+                    Console.Error.WriteLine($"[profiles-switch] refused: profile {p.Id} is assigned to another user");
+                    return;
+                }
+                if (!LibraryProfileView.TrySwitch(pm, trayStore, p.Id, "helper")) return;
                 PanelTopics.BroadcastPrefs(hub);
                 PanelTopics.BroadcastLighting(hub);
                 PanelTopics.BroadcastCooling(hub);
@@ -692,11 +944,18 @@ internal static class TrayBootstrap
         // LhmComputer's background Open waits on PawnIoBootGate so a driver
         // installed or repaired here is enumerable in the same boot - signal
         // it on every outcome or LHM waits out the full cap.
+        // Service runs start the driver before the install check so the check sees an open device.
+        var pawnIoGate = app.Services.GetRequiredService<Nexus.Service.Lifecycle.PawnIoGate>();
         _ = Task.Run(async () =>
         {
             try
             {
+                if (serviceMode)
+                {
+                    await pawnIoGate.EnsureRunningAsync(Nexus.Service.Lifecycle.PawnIoGate.StartWait);
+                }
                 var result = await Nexus.Service.Lifecycle.PawnIoInstaller.EnsureInstalledAsync();
+                pawnIoGate.RecordOutcome(result);
                 ServiceLog.Info($"[pawnio] driver state: {result}");
             }
             catch (Exception ex)
@@ -706,6 +965,15 @@ internal static class TrayBootstrap
             finally
             {
                 Nexus.Service.Lifecycle.PawnIoBootGate.Signal();
+            }
+
+            try
+            {
+                await pawnIoGate.ConfirmAfterBootAsync();
+            }
+            catch (Exception ex)
+            {
+                ServiceLog.Error($"[pawnio] driver confirm failed: {ex.Message}");
             }
         });
     }

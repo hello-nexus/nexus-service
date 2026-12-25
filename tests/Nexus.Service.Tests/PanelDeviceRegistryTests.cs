@@ -49,6 +49,67 @@ public sealed class PanelDeviceRegistryTests : IDisposable
     }
 
     [Fact]
+    public void Allocate_LcdRound_ReusesARecordStoredUnderTheLegacyKrakenSurface()
+    {
+        var legacy = _registry.Allocate(null, Caps(PanelSurfaces.LegacyKraken));
+        _registry.Patch(legacy.Id, new PanelDevicePatch { AccentColor = "#abc" });
+
+        var folded = _registry.Allocate(null, new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdRound, Family = "nzxt-kraken" });
+
+        Assert.Equal(legacy.Id, folded.Id);
+        Assert.Equal("#abc", folded.AccentColor);
+        Assert.Equal(PanelSurfaces.LcdRound, folded.Capabilities!.Surface);
+        Assert.Single(_registry.List());
+    }
+
+    [Theory]
+    [InlineData(PanelSurfaces.LegacyKraken, PanelSurfaces.LcdRound)]
+    [InlineData(PanelSurfaces.LcdRound, PanelSurfaces.LcdRound)]
+    [InlineData(PanelSurfaces.Y70, PanelSurfaces.Y70)]
+    [InlineData(null, null)]
+    public void Canonical_ReadsTheLegacyKrakenSurfaceAsLcdRound(string? stored, string? expected)
+    {
+        Assert.Equal(expected, PanelSurfaces.Canonical(stored));
+        Assert.Equal(expected is not null && PanelSurfaces.IsSingleInstance(expected), PanelSurfaces.IsSingleInstance(stored));
+    }
+
+    [Fact]
+    public void Allocate_LcdRoundWithoutAFamily_DoesNotAdoptAKrakenRecord()
+    {
+        var kraken = _registry.Allocate(null, new PanelDeviceCapabilities { Surface = PanelSurfaces.LegacyKraken, Family = "nzxt-kraken", Dpi = 240 });
+
+        var other = _registry.Allocate(null, Caps(PanelSurfaces.LcdRound));
+
+        Assert.NotEqual(kraken.Id, other.Id);
+        var kept = _registry.Get(kraken.Id)!.Capabilities!;
+        Assert.Equal("nzxt-kraken", kept.Family);
+        Assert.Equal(240, kept.Dpi);
+    }
+
+    [Fact]
+    public void Allocate_Kraken_DoesNotAdoptAnotherRoundCoolersRecord_AndReusesItsOwn()
+    {
+        var cooler = _registry.Allocate(null, new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdRound, Family = "corsair-link-lcd" });
+        var kraken = new PanelDeviceCapabilities { Surface = PanelSurfaces.LegacyKraken, Family = "nzxt-kraken" };
+
+        var first = _registry.Allocate(null, kraken);
+        var second = _registry.Allocate(null, kraken);
+
+        Assert.NotEqual(cooler.Id, first.Id);
+        Assert.Equal(first.Id, second.Id);
+    }
+
+    [Fact]
+    public void Allocate_KrakenRecordStoredWithoutAFamily_IsStillTheKrakens()
+    {
+        var legacy = _registry.Allocate(null, Caps(PanelSurfaces.LegacyKraken));
+
+        var again = _registry.Allocate(null, new PanelDeviceCapabilities { Surface = PanelSurfaces.LegacyKraken, Family = "nzxt-kraken" });
+
+        Assert.Equal(legacy.Id, again.Id);
+    }
+
+    [Fact]
     public void Allocate_Phone_DoesNotDedup()
     {
         var first = _registry.Allocate(null, Caps(PanelSurfaces.Phone));
@@ -112,6 +173,136 @@ public sealed class PanelDeviceRegistryTests : IDisposable
     }
 
     [Fact]
+    public void Allocate_SquareKrakenReusesItsLegacyRoundRecord_ButOtherSquareGlassDoesNot()
+    {
+        var kraken = new PanelDeviceCapabilities { Surface = PanelSurfaces.LegacyKraken, Family = Nexus.Service.Peripherals.Nzxt.KrakenHub.DeviceId };
+        var old = _registry.Allocate(null, kraken);
+
+        var square = _registry.Allocate(null, new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdSquare, Family = kraken.Family });
+        Assert.Equal(old.Id, square.Id);
+        Assert.Equal(PanelSurfaces.LcdSquare, square.Capabilities!.Surface);
+
+        var other = _registry.Allocate(null, new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdSquare, Family = "other-lcd" });
+        Assert.NotEqual(old.Id, other.Id);
+    }
+
+    [Fact]
+    public void Allocate_SquareKrakenReclaimingLegacyRecord_KeepsIdThemeAndWidget()
+    {
+        var krakenFamily = Nexus.Service.Peripherals.Nzxt.KrakenHub.DeviceId;
+        var legacy = _registry.Allocate("NZXT Kraken LCD", new PanelDeviceCapabilities
+        {
+            Surface = PanelSurfaces.LegacyKraken,
+            Family = krakenFamily,
+            CssWidth = 240,
+            CssHeight = 240,
+        });
+        var layout = new PanelLayoutDto
+        {
+            LayoutSchemaVersion = 2,
+            Surface = PanelSurfaces.LegacyKraken,
+            Pages =
+            [
+                new PanelPageDto
+                {
+                    Id = "p1",
+                    Widgets = [new PanelWidgetDto { Id = "w1", Type = "clock", Size = "2x2round" }],
+                },
+            ],
+        };
+        _registry.Patch(legacy.Id, new PanelDevicePatch
+        {
+            ThemeMode = "light",
+            AccentColor = "#8b5cf6",
+            WidgetPadding = 40,
+            Layout = layout,
+        });
+
+        var reclaimed = _registry.Allocate("NZXT Kraken LCD", new PanelDeviceCapabilities
+        {
+            Surface = PanelSurfaces.LcdSquare,
+            Family = krakenFamily,
+            CssWidth = 240,
+            CssHeight = 240,
+        });
+
+        Assert.Equal(legacy.Id, reclaimed.Id);
+        Assert.Equal(PanelSurfaces.LcdSquare, reclaimed.Capabilities!.Surface);
+        Assert.Equal("light", reclaimed.ThemeMode);
+        Assert.Equal("#8b5cf6", reclaimed.AccentColor);
+        Assert.Equal(40, reclaimed.WidgetPadding);
+        var widget = Assert.Single(Assert.Single(reclaimed.Layout!.Pages).Widgets);
+        Assert.Equal("w1", widget.Id);
+        Assert.Equal("clock", widget.Type);
+        Assert.Equal("2x2round", widget.Size);
+    }
+
+    [Fact]
+    public void Allocate_RoundKrakenReusesSquareKrakenRecord()
+    {
+        var krakenFamily = Nexus.Service.Peripherals.Nzxt.KrakenHub.DeviceId;
+        var square = _registry.Allocate(null, new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdSquare, Family = krakenFamily });
+
+        var round = _registry.Allocate(null, new PanelDeviceCapabilities { Surface = PanelSurfaces.LegacyKraken, Family = krakenFamily });
+
+        Assert.Equal(square.Id, round.Id);
+        Assert.Equal(PanelSurfaces.LegacyKraken, round.Capabilities!.Surface);
+    }
+
+    [Fact]
+    public void Allocate_OtherKrakenModels_KeepLegacyRoundSurface()
+    {
+        var krakenFamily = Nexus.Service.Peripherals.Nzxt.KrakenHub.DeviceId;
+        foreach (var model in Nexus.Service.Peripherals.Nzxt.KrakenModel.All.Where(m => m.HasLcd && m.ProductId != 0x300E))
+        {
+            Assert.False(model.SquareGlass);
+            var caps = new PanelDeviceCapabilities
+            {
+                Surface = PanelSurfaces.LegacyKraken,
+                Family = krakenFamily,
+                CssWidth = model.LcdWidth,
+                CssHeight = model.LcdHeight,
+            };
+            var allocated = _registry.Allocate($"{model.Name} LCD", caps);
+            Assert.Equal(PanelSurfaces.LegacyKraken, allocated.Capabilities!.Surface);
+            Assert.Equal(model.LcdWidth, allocated.Capabilities.CssWidth);
+            Assert.Equal(model.LcdHeight, allocated.Capabilities.CssHeight);
+        }
+        Assert.Single(_registry.List());
+    }
+
+    [Fact]
+    public void Patch_FitToSpace_IsOffUntilSetAndSurvivesOmission()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.LcdRound));
+        Assert.Null(record.FitToSpace);
+
+        _registry.Patch(record.Id, new PanelDevicePatch { FitToSpace = true });
+        var renamed = _registry.Patch(record.Id, new PanelDevicePatch { DisplayName = "Renamed" });
+
+        Assert.True(renamed!.FitToSpace);
+        Assert.True(_registry.Get(record.Id)!.FitToSpace);
+        Assert.False(_registry.Patch(record.Id, new PanelDevicePatch { FitToSpace = false })!.FitToSpace);
+    }
+
+    [Fact]
+    public void FitToSpace_SurvivesStoreReload_AndStaysScopedToItsDevice()
+    {
+        var first = _registry.Allocate("Round A", new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdRound, Family = "nzxt-kraken" });
+        var second = _registry.Allocate("Round B", new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdRound, Family = "corsair-link-lcd" });
+        Assert.NotEqual(first.Id, second.Id);
+
+        _registry.Patch(first.Id, new PanelDevicePatch { FitToSpace = true });
+        _store.FlushNow();
+
+        using var reloadedStore = new JsonConfigStore(_path);
+        var reloaded = new PanelDeviceRegistry(reloadedStore) { SeeThroughHost = false };
+
+        Assert.True(reloaded.Get(first.Id)!.FitToSpace);
+        Assert.Null(reloaded.Get(second.Id)!.FitToSpace);
+    }
+
+    [Fact]
     public void Patch_OmittedWidgetPadding_DoesNotClobberStoredValue()
     {
         var record = _registry.Allocate(null, Caps(PanelSurfaces.Phone));
@@ -135,6 +326,239 @@ public sealed class PanelDeviceRegistryTests : IDisposable
 
         Assert.Equal("custom", patched!.TextColorMode);
         Assert.Equal("#ff8800", _registry.Get(record.Id)!.TextColor);
+    }
+
+    [Fact]
+    public void Patch_Font_SystemFamilyIsTrimmedAndInvalidValuesKeepTheStoredFont()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.Phone));
+
+        Assert.Equal("system:Segoe UI", _registry.Patch(record.Id, new PanelDevicePatch { Font = "system:  Segoe UI " })!.Font);
+        Assert.Equal("system:Segoe UI", _registry.Patch(record.Id, new PanelDevicePatch { Font = "system:   " })!.Font);
+        Assert.Equal("system:Segoe UI", _registry.Patch(record.Id, new PanelDevicePatch { Font = "system:" + new string('a', 129) })!.Font);
+        Assert.Equal("oswald", _registry.Patch(record.Id, new PanelDevicePatch { Font = "oswald" })!.Font);
+    }
+
+    [Fact]
+    public void Patch_Skin_RoundTripsTrimsClearsAndSurvivesOmission()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.Phone));
+        Assert.Null(record.Skin);
+
+        _registry.Patch(record.Id, new PanelDevicePatch { Skin = "  lcd " });
+        var patched = _registry.Patch(record.Id, new PanelDevicePatch { DisplayName = "Renamed" });
+        Assert.Equal("lcd", patched!.Skin);
+        Assert.Equal("lcd", _registry.Get(record.Id)!.Skin);
+
+        Assert.Equal("lcd", _registry.Patch(record.Id, new PanelDevicePatch { Skin = new string('a', 33) })!.Skin);
+        Assert.Equal("lcd", _registry.Patch(record.Id, new PanelDevicePatch { Skin = "Bad Id" })!.Skin);
+        Assert.Equal("future-skin2", _registry.Patch(record.Id, new PanelDevicePatch { Skin = "future-skin2" })!.Skin);
+
+        Assert.Null(_registry.Patch(record.Id, new PanelDevicePatch { Skin = "" })!.Skin);
+    }
+
+    private static Dictionary<string, PanelSkinOverride> Overrides(params (string Skin, string? Accent, string? Font)[] entries)
+    {
+        return entries.ToDictionary(e => e.Skin, e => new PanelSkinOverride { Accent = e.Accent, Font = e.Font });
+    }
+
+    [Fact]
+    public void Patch_SkinOverrides_ReplaceClearAndSurviveOmission()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.Phone));
+        Assert.Null(record.SkinOverrides);
+
+        _registry.Patch(record.Id, new PanelDevicePatch { SkinOverrides = Overrides(("arcade", " #ff8800 ", "jura"), ("lcd", null, "system:Fira Code")) });
+        var kept = _registry.Patch(record.Id, new PanelDevicePatch { DisplayName = "Renamed" });
+        Assert.Equal(2, kept!.SkinOverrides!.Count);
+        Assert.Equal("#ff8800", kept.SkinOverrides["arcade"].Accent);
+        Assert.Equal("jura", kept.SkinOverrides["arcade"].Font);
+        Assert.Null(kept.SkinOverrides["lcd"].Accent);
+        Assert.Equal("system:Fira Code", kept.SkinOverrides["lcd"].Font);
+
+        var replaced = _registry.Patch(record.Id, new PanelDevicePatch { SkinOverrides = Overrides(("arcade", "#00ff00", null), ("crt", "", " ")) });
+        Assert.Equal(new[] { "arcade" }, replaced!.SkinOverrides!.Keys);
+        Assert.Equal("#00ff00", replaced.SkinOverrides["arcade"].Accent);
+        Assert.Null(replaced.SkinOverrides["arcade"].Font);
+
+        var cleared = _registry.Patch(record.Id, new PanelDevicePatch { SkinOverrides = new Dictionary<string, PanelSkinOverride>() });
+        Assert.Null(cleared!.SkinOverrides);
+    }
+
+    [Fact]
+    public void Patch_SkinOverrides_InvalidMapIsIgnoredWhole()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.Phone));
+        _registry.Patch(record.Id, new PanelDevicePatch { SkinOverrides = Overrides(("arcade", "#ff8800", null)) });
+
+        var oversize = Enumerable.Range(0, PanelSkinOverrides.MaxEntries + 1).Select(i => ("s" + i, (string?)"#fff", (string?)null)).ToArray();
+        foreach (var bad in new[]
+        {
+            Overrides(("Bad Key", "#fff", null)),
+            Overrides(("lcd", "#fff", "system:bad;family")),
+            Overrides(oversize),
+        })
+        {
+            var after = _registry.Patch(record.Id, new PanelDevicePatch { SkinOverrides = bad });
+            Assert.Equal(new[] { "arcade" }, after!.SkinOverrides!.Keys);
+        }
+    }
+
+    [Theory]
+    [InlineData("Bad Key", "#fff", null, "invalid_skin")]
+    [InlineData(" arcade", "#fff", null, "invalid_skin")]
+    [InlineData("", "#fff", null, "invalid_skin")]
+    [InlineData("lcd", "#fff", "system:bad;family", "invalid_font")]
+    [InlineData("lcd", "#fff", "jura", null)]
+    public void Validate_ReportsTheRouteErrorCode(string skin, string? accent, string? font, string? expected)
+    {
+        Assert.Equal(expected, PanelSkinOverrides.Validate(Overrides((skin, accent, font))));
+    }
+
+    [Fact]
+    public void Validate_RejectsMoreEntriesThanTheCap()
+    {
+        var full = Enumerable.Range(0, PanelSkinOverrides.MaxEntries).Select(i => ("s" + i, (string?)"#fff", (string?)null)).ToArray();
+        Assert.Null(PanelSkinOverrides.Validate(Overrides(full)));
+        Assert.Equal("invalid_skin", PanelSkinOverrides.Validate(Overrides(full.Append(("extra", "#fff", null)).ToArray())));
+    }
+
+    [Fact]
+    public void SkinOverrides_SnapshotsAndPresetsDeepCopy()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.Phone));
+        _registry.Patch(record.Id, new PanelDevicePatch { SkinOverrides = Overrides(("arcade", "#ff8800", "jura")) });
+
+        var snapshot = _registry.Get(record.Id)!;
+        snapshot.SkinOverrides!["arcade"].Accent = "#000000";
+        snapshot.SkinOverrides.Remove("arcade");
+        Assert.Equal("#ff8800", _registry.Get(record.Id)!.SkinOverrides!["arcade"].Accent);
+
+        _registry.CreatePreset(record.Id, "Desk", out _);
+        var presets = _store.Load().PanelDevices[record.Id].Presets!.Single();
+        Assert.Equal("jura", presets.SkinOverrides!["arcade"].Font);
+        _registry.Patch(record.Id, new PanelDevicePatch { SkinOverrides = Overrides(("arcade", "#123456", null)) });
+        Assert.Equal("jura", _store.Load().PanelDevices[record.Id].Presets!.Single().SkinOverrides!["arcade"].Font);
+    }
+
+    [Fact]
+    public void SkinOverrides_NullEntryFromDiskIsToleratedByCloneAndPatch()
+    {
+        var disk = System.Text.Json.JsonSerializer.Deserialize("{\"skinOverrides\":{\"arcade\":null,\"lcd\":{\"font\":\"jura\"}}}", Nexus.Service.Serialization.PersistenceJsonContext.Default.PanelDeviceRecord)!;
+        Assert.Null(disk.SkinOverrides!["arcade"]);
+
+        var clone = PanelSkinOverrides.Clone(disk.SkinOverrides)!;
+        Assert.Equal(new[] { "lcd" }, clone.Keys);
+
+        var to = new PanelDeviceRecord();
+        PanelProfileData.CopyLook(disk, to);
+        Assert.Equal(new[] { "lcd" }, to.SkinOverrides!.Keys);
+
+        Assert.True(PanelSkinOverrides.TryNormalize(disk.SkinOverrides, out var normalized));
+        Assert.Equal(new[] { "lcd" }, normalized!.Keys);
+    }
+
+    [Fact]
+    public void SkinOverrides_ProfileCopyLookCarriesTheMapAsADeepCopy()
+    {
+        var from = new PanelDeviceRecord { SkinOverrides = Overrides(("arcade", "#ff8800", "jura")) };
+        var to = new PanelDeviceRecord();
+
+        PanelProfileData.CopyLook(from, to);
+        from.SkinOverrides["arcade"].Accent = "#000000";
+
+        Assert.Equal("#ff8800", to.SkinOverrides!["arcade"].Accent);
+        Assert.Equal("jura", to.SkinOverrides["arcade"].Font);
+    }
+
+    [Fact]
+    public void SkinOverrides_RoundTripThroughBothJsonContexts()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.Phone));
+        _registry.Patch(record.Id, new PanelDevicePatch { SkinOverrides = Overrides(("arcade", "#ff8800", "jura")) });
+        var stored = _registry.Get(record.Id)!;
+
+        var wire = System.Text.Json.JsonSerializer.Serialize(stored, Nexus.Service.Serialization.AppJsonContext.Default.PanelDeviceRecord);
+        Assert.Contains("\"skinOverrides\":{\"arcade\":{\"accent\":\"#ff8800\",\"font\":\"jura\"}}", wire);
+        var persisted = System.Text.Json.JsonSerializer.Serialize(stored, Nexus.Service.Serialization.PersistenceJsonContext.Default.PanelDeviceRecord);
+        var back = System.Text.Json.JsonSerializer.Deserialize(persisted, Nexus.Service.Serialization.PersistenceJsonContext.Default.PanelDeviceRecord);
+        Assert.Equal("jura", back!.SkinOverrides!["arcade"].Font);
+
+        var patch = System.Text.Json.JsonSerializer.Deserialize("{\"skinOverrides\":{\"lcd\":{\"accent\":\"#111111\"}}}", Nexus.Service.Serialization.AppJsonContext.Default.PanelDevicePatch);
+        Assert.Equal("#111111", patch!.SkinOverrides!["lcd"].Accent);
+        Assert.Null(System.Text.Json.JsonSerializer.Deserialize("{}", Nexus.Service.Serialization.PersistenceJsonContext.Default.PanelDeviceRecord)!.SkinOverrides);
+    }
+
+    [Fact]
+    public void Patch_SkinOverrides_BackgroundModeAndEffectNormalizeAndRoundTrip()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.Phone));
+        var map = new Dictionary<string, PanelSkinOverride>
+        {
+            ["neon"] = new() { BackgroundMode = " shader ", BackgroundEffect = "aurora" },
+            ["lcd"] = new() { BackgroundMode = "solid", BackgroundEffect = "plasma" },
+            ["crt"] = new() { BackgroundMode = " ", BackgroundEffect = "plasma" },
+            ["hud"] = new() { BackgroundMode = "media" },
+        };
+        var patched = _registry.Patch(record.Id, new PanelDevicePatch { SkinOverrides = map })!;
+
+        Assert.Equal(new[] { "hud", "lcd", "neon" }, patched.SkinOverrides!.Keys.Order());
+        Assert.Equal("shader", patched.SkinOverrides["neon"].BackgroundMode);
+        Assert.Equal("aurora", patched.SkinOverrides["neon"].BackgroundEffect);
+        Assert.Equal("solid", patched.SkinOverrides["lcd"].BackgroundMode);
+        Assert.Null(patched.SkinOverrides["lcd"].BackgroundEffect);
+        Assert.Equal("media", patched.SkinOverrides["hud"].BackgroundMode);
+
+        var stored = _registry.Get(record.Id)!;
+        var wire = System.Text.Json.JsonSerializer.Serialize(stored, Nexus.Service.Serialization.AppJsonContext.Default.PanelDeviceRecord);
+        Assert.Contains("\"neon\":{\"backgroundMode\":\"shader\",\"backgroundEffect\":\"aurora\"}", wire);
+        var persisted = System.Text.Json.JsonSerializer.Serialize(stored, Nexus.Service.Serialization.PersistenceJsonContext.Default.PanelDeviceRecord);
+        var back = System.Text.Json.JsonSerializer.Deserialize(persisted, Nexus.Service.Serialization.PersistenceJsonContext.Default.PanelDeviceRecord)!;
+        Assert.Equal("aurora", back.SkinOverrides!["neon"].BackgroundEffect);
+        var patch = System.Text.Json.JsonSerializer.Deserialize("{\"skinOverrides\":{\"lcd\":{\"backgroundMode\":\"solid\"}}}", Nexus.Service.Serialization.AppJsonContext.Default.PanelDevicePatch)!;
+        Assert.Equal("solid", patch.SkinOverrides!["lcd"].BackgroundMode);
+
+        var clone = PanelSkinOverrides.Clone(stored.SkinOverrides)!;
+        stored.SkinOverrides!["neon"].BackgroundEffect = "fire";
+        Assert.Equal("aurora", clone["neon"].BackgroundEffect);
+    }
+
+    [Theory]
+    [InlineData("gradient", null, "invalid_background")]
+    [InlineData("shader", "Bad Effect", "invalid_background")]
+    [InlineData("shader", "aurora", null)]
+    [InlineData("skin", null, null)]
+    [InlineData("", null, null)]
+    public void Validate_ChecksTheBackgroundModeAndEffect(string mode, string? effect, string? expected)
+    {
+        var map = new Dictionary<string, PanelSkinOverride> { ["neon"] = new() { BackgroundMode = mode, BackgroundEffect = effect } };
+        Assert.Equal(expected, PanelSkinOverrides.Validate(map));
+    }
+
+    [Fact]
+    public void Patch_SkinOverrides_EffectWithNullModeIsDroppedAndTheAccentEntryKept()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.Phone));
+        var map = new Dictionary<string, PanelSkinOverride> { ["neon"] = new() { Accent = "#ff8800", BackgroundEffect = "aurora" } };
+
+        var patched = _registry.Patch(record.Id, new PanelDevicePatch { SkinOverrides = map })!;
+
+        Assert.Equal("#ff8800", patched.SkinOverrides!["neon"].Accent);
+        Assert.Null(patched.SkinOverrides["neon"].BackgroundMode);
+        Assert.Null(patched.SkinOverrides["neon"].BackgroundEffect);
+    }
+
+    [Fact]
+    public void Patch_SkinOverrides_InvalidEffectOnANonShaderModeIsAcceptedAndDropped()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.Phone));
+        var map = new Dictionary<string, PanelSkinOverride> { ["neon"] = new() { BackgroundMode = "solid", BackgroundEffect = "Bad Effect" } };
+
+        Assert.Null(PanelSkinOverrides.Validate(map));
+        var patched = _registry.Patch(record.Id, new PanelDevicePatch { SkinOverrides = map })!;
+
+        Assert.Equal("solid", patched.SkinOverrides!["neon"].BackgroundMode);
+        Assert.Null(patched.SkinOverrides["neon"].BackgroundEffect);
     }
 
     [Fact]
@@ -521,6 +945,8 @@ public sealed class PanelDeviceRegistryTests : IDisposable
             WidgetLabels = true,
             WidgetPadding = 25,
             Font = "tektur",
+            Skin = "lcd",
+            SkinOverrides = Overrides(("lcd", "#ff8800", "jura")),
             ThemeSyncWithDesktop = false,
             AccentSyncWithDesktop = false,
         });
@@ -558,16 +984,125 @@ public sealed class PanelDeviceRegistryTests : IDisposable
         Assert.Null(reset.WidgetLabels);
         Assert.Null(reset.WidgetPadding);
         Assert.Null(reset.Font);
+        Assert.Null(reset.Skin);
+        Assert.Null(reset.SkinOverrides);
         Assert.Null(reset.ThemeSyncWithDesktop);
         Assert.Null(reset.AccentSyncWithDesktop);
         Assert.Null(_registry.Get(record.Id)!.Layout);
     }
 
     [Fact]
+    public void AlwaysOnTop_DefaultsOn_PatchAppliesOnlyToDisplayBoundRecords()
+    {
+        var (record, _) = _registry.AllocateForDisplay("DISPLAY-1", "Edge", Caps(PanelSurfaces.Monitor));
+        Assert.Null(record.AlwaysOnTop);
+        // A generic display is on top only while see-through.
+        _registry.Patch(record.Id, new PanelDevicePatch { Backdrop = "desktop" });
+        Assert.True(Assert.Single(_registry.ListAssignments()).AlwaysOnTop);
+
+        var patched = _registry.Patch(record.Id, new PanelDevicePatch { AlwaysOnTop = false });
+
+        Assert.False(patched!.AlwaysOnTop);
+        Assert.False(Assert.Single(_registry.ListAssignments()).AlwaysOnTop);
+    }
+
+    [Fact]
+    public void WidgetsLocked_DefaultsUnlocked_PatchAppliesOnlyToDisplayBoundRecords()
+    {
+        var (display, _) = _registry.AllocateForDisplay("DISPLAY-1", "Edge", Caps(PanelSurfaces.Monitor));
+        var other = _registry.Allocate("Q-series", Caps(PanelSurfaces.Q60));
+        Assert.Null(display.WidgetsLocked);
+
+        Assert.True(_registry.Patch(display.Id, new PanelDevicePatch { WidgetsLocked = true })!.WidgetsLocked);
+        Assert.True(_registry.Patch(display.Id, new PanelDevicePatch { DisplayName = "Renamed" })!.WidgetsLocked);
+        Assert.False(_registry.Patch(display.Id, new PanelDevicePatch { WidgetsLocked = false })!.WidgetsLocked);
+
+        Assert.Null(_registry.Patch(other.Id, new PanelDevicePatch { WidgetsLocked = true })!.WidgetsLocked);
+    }
+
+    [Fact]
+    public void RestrictedMode_DefaultsFalse_AndSerializesAsRestrictedMode()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.Y70));
+        Assert.Null(record.RestrictedMode);
+
+        var json = System.Text.Json.JsonSerializer.Serialize(record, Nexus.Service.Serialization.AppJsonContext.Default.PanelDeviceRecord);
+        var persisted = System.Text.Json.JsonSerializer.Serialize(record, Nexus.Service.Serialization.PersistenceJsonContext.Default.PanelDeviceRecord);
+
+        Assert.DoesNotContain("restrictedMode", json);
+        Assert.DoesNotContain("restrictedMode", persisted);
+
+        _registry.Patch(record.Id, new PanelDevicePatch { RestrictedMode = true });
+        Assert.Contains("\"restrictedMode\":true", System.Text.Json.JsonSerializer.Serialize(_registry.Get(record.Id), Nexus.Service.Serialization.AppJsonContext.Default.PanelDeviceRecord));
+        _registry.Patch(record.Id, new PanelDevicePatch { RestrictedMode = false });
+        Assert.Null(_registry.Get(record.Id)!.RestrictedMode);
+    }
+
+    [Theory]
+    [InlineData(PanelSurfaces.Y70)]
+    [InlineData(PanelSurfaces.Q60)]
+    [InlineData(PanelSurfaces.Phone)]
+    public void RestrictedMode_PatchAppliesToAnyPanelKind_AndOtherPatchesKeepIt(string surface)
+    {
+        var record = _registry.Allocate(null, Caps(surface));
+
+        Assert.True(_registry.Patch(record.Id, new PanelDevicePatch { RestrictedMode = true })!.RestrictedMode);
+        Assert.True(_registry.Patch(record.Id, new PanelDevicePatch { DisplayName = "Renamed" })!.RestrictedMode);
+        Assert.Null(_registry.Patch(record.Id, new PanelDevicePatch { RestrictedMode = false })!.RestrictedMode);
+    }
+
+    [Fact]
+    public void RestrictedMode_AppliesToDisplayBoundRecords_AndSurvivesReload()
+    {
+        var (display, _) = _registry.AllocateForDisplay("DISPLAY-1", "Edge", Caps(PanelSurfaces.Monitor));
+        var y70 = _registry.Allocate(null, Caps(PanelSurfaces.Y70));
+        _registry.Patch(display.Id, new PanelDevicePatch { RestrictedMode = true });
+        _registry.Patch(y70.Id, new PanelDevicePatch { RestrictedMode = true });
+        _store.FlushNow();
+
+        using var store2 = new JsonConfigStore(_path);
+        var reloaded = new PanelDeviceRegistry(store2) { SeeThroughHost = false };
+
+        Assert.True(reloaded.Get(display.Id)!.RestrictedMode);
+        Assert.True(reloaded.Get(y70.Id)!.RestrictedMode);
+    }
+
+    [Fact]
+    public void ResetToDefaults_KeepsRestrictedMode()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.Y70));
+        _registry.Patch(record.Id, new PanelDevicePatch { RestrictedMode = true });
+
+        Assert.True(_registry.ResetToDefaults(record.Id)!.RestrictedMode);
+    }
+
+    [Fact]
+    public void ResetToDefaults_ClearsTheWidgetsLock()
+    {
+        var (record, _) = _registry.AllocateForDisplay("DISPLAY-1", "Edge", Caps(PanelSurfaces.Monitor));
+        _registry.Patch(record.Id, new PanelDevicePatch { WidgetsLocked = true });
+
+        var reset = _registry.ResetToDefaults(record.Id);
+
+        Assert.Null(reset!.WidgetsLocked);
+        Assert.Null(_registry.Get(record.Id)!.WidgetsLocked);
+    }
+
+    [Fact]
+    public void WidgetsLocked_round_trips_through_the_record_json()
+    {
+        var record = new PanelDeviceRecord { Id = "p", WidgetsLocked = true };
+
+        var json = System.Text.Json.JsonSerializer.Serialize(record, Nexus.Service.Serialization.AppJsonContext.Default.PanelDeviceRecord);
+
+        Assert.Contains("\"widgetsLocked\":true", json);
+    }
+
+    [Fact]
     public void ResetToDefaults_DisplayBound_KeepsBindingEnabledAndMonitorSettings()
     {
         var (record, _) = _registry.AllocateForDisplay("DISPLAY-1", "Edge", Caps(PanelSurfaces.Monitor));
-        _registry.Patch(record.Id, new PanelDevicePatch { ReserveMonitor = false, AutoOrient = false, KeepCursorOff = true, BackgroundFrostLevel = 25 });
+        _registry.Patch(record.Id, new PanelDevicePatch { ReserveMonitor = false, AutoOrient = false, KeepCursorOff = true, AlwaysOnTop = false, BackgroundFrostLevel = 25 });
 
         var reset = _registry.ResetToDefaults(record.Id);
 
@@ -579,6 +1114,8 @@ public sealed class PanelDeviceRegistryTests : IDisposable
         Assert.False(reset.AutoOrient);
         Assert.True(reset.KeepCursorOff);
         Assert.True(Assert.Single(_registry.ListAssignments()).KeepCursorOff);
+        Assert.False(reset.AlwaysOnTop);
+        Assert.False(Assert.Single(_registry.ListAssignments()).AlwaysOnTop);
         Assert.Null(reset.BackgroundFrostLevel);
     }
 
@@ -586,8 +1123,9 @@ public sealed class PanelDeviceRegistryTests : IDisposable
     public void ResetHardwareSettings_ClearsMonitorBehavior_KeepsPersonalization()
     {
         var (record, _) = _registry.AllocateForDisplay("DISPLAY-1", "Edge", Caps(PanelSurfaces.Monitor));
-        _registry.Patch(record.Id, new PanelDevicePatch { ReserveMonitor = false, AutoOrient = false, KeepCursorOff = true, BackgroundFrostLevel = 25 });
+        _registry.Patch(record.Id, new PanelDevicePatch { ReserveMonitor = false, AutoOrient = false, KeepCursorOff = true, AlwaysOnTop = false, BackgroundFrostLevel = 25 });
         _registry.UpdateXeneonEdgeSettings("DISPLAY-1", new XeneonEdgeSettingsDto { Brightness = 5 });
+        _registry.Patch(record.Id, new PanelDevicePatch { Backdrop = "desktop" });
 
         var reset = _registry.ResetHardwareSettings(record.Id);
 
@@ -596,6 +1134,8 @@ public sealed class PanelDeviceRegistryTests : IDisposable
         Assert.Null(reset.AutoOrient);
         Assert.Null(reset.KeepCursorOff);
         Assert.False(Assert.Single(_registry.ListAssignments()).KeepCursorOff);
+        Assert.Null(reset.AlwaysOnTop);
+        Assert.True(Assert.Single(_registry.ListAssignments()).AlwaysOnTop);
         Assert.Null(reset.XeneonEdgeSettings);
         // Personalization is the other scope; hardware reset keeps it.
         Assert.Equal(25, reset.BackgroundFrostLevel);
@@ -603,14 +1143,19 @@ public sealed class PanelDeviceRegistryTests : IDisposable
     }
 
     [Fact]
-    public void HighResolution_persists_and_hardware_reset_clears_it()
+    public void A_persisted_legacy_highResolution_false_loads_and_the_patch_field_is_ignored()
     {
-        var record = _registry.Allocate("Screen", Caps(PanelSurfaces.Monitor));
+        var record = System.Text.Json.JsonSerializer.Deserialize(
+            "{\"id\":\"p1\",\"highResolution\":false}",
+            Nexus.Service.Serialization.PersistenceJsonContext.Default.PanelDeviceRecord);
+        Assert.NotNull(record);
+        Assert.DoesNotContain("highResolution", System.Text.Json.JsonSerializer.Serialize(
+            record, Nexus.Service.Serialization.PersistenceJsonContext.Default.PanelDeviceRecord));
 
-        Assert.True(_registry.Patch(record.Id, new PanelDevicePatch { HighResolution = true })!.HighResolution);
-        Assert.True(_registry.Patch(record.Id, new PanelDevicePatch { DisplayName = "Renamed" })!.HighResolution);
+        var allocated = _registry.Allocate("Screen", Caps(PanelSurfaces.Monitor));
+        var patched = _registry.Patch(allocated.Id, new PanelDevicePatch { HighResolution = false, DisplayName = "Renamed" })!;
 
-        Assert.Null(_registry.ResetHardwareSettings(record.Id)!.HighResolution);
+        Assert.Equal("Renamed", patched.DisplayName);
     }
 
     [Fact]
@@ -620,7 +1165,12 @@ public sealed class PanelDeviceRegistryTests : IDisposable
 
         Assert.Equal("small", _registry.Patch(record.Id, new PanelDevicePatch { WidgetSize = "small" })!.WidgetSize);
         Assert.Equal("small", _registry.Patch(record.Id, new PanelDevicePatch { WidgetSize = "huge" })!.WidgetSize);
-        Assert.Equal("small", _registry.Patch(record.Id, new PanelDevicePatch { DisplayName = "Renamed" })!.WidgetSize);
+        Assert.Equal("midlarge", _registry.Patch(record.Id, new PanelDevicePatch { WidgetSize = PanelWidgetSizes.MidLarge })!.WidgetSize);
+        Assert.Equal("medium", _registry.Patch(record.Id, new PanelDevicePatch { WidgetSize = PanelWidgetSizes.Medium })!.WidgetSize);
+        Assert.Equal("compact", _registry.Patch(record.Id, new PanelDevicePatch { WidgetSize = PanelWidgetSizes.Compact })!.WidgetSize);
+        Assert.Equal("compact", _registry.Patch(record.Id, new PanelDevicePatch { WidgetSize = "huge" })!.WidgetSize);
+        Assert.Equal("xsmall", _registry.Patch(record.Id, new PanelDevicePatch { WidgetSize = PanelWidgetSizes.XSmall })!.WidgetSize);
+        Assert.Equal("xsmall", _registry.Patch(record.Id, new PanelDevicePatch { DisplayName = "Renamed" })!.WidgetSize);
         Assert.Equal("large", _registry.Patch(record.Id, new PanelDevicePatch { WidgetSize = "large" })!.WidgetSize);
 
         // A layout choice: the hardware reset leaves the layout, so it leaves the size too.
@@ -768,7 +1318,7 @@ public sealed class PanelDeviceRegistryTests : IDisposable
         var desk = _registry.CreatePreset(record.Id, "Desk", out _)!.ActiveId!;
         var game = _registry.CreatePreset(record.Id, "Game", out _)!.ActiveId!;
         // Edits while Game is loaded belong to Game.
-        _registry.Patch(record.Id, new PanelDevicePatch { Layout = Layout("gallery"), AccentColor = "#ff0000", ThemeMode = "dark", TextColorMode = "custom", TextColor = "#00ff00", Font = "jura" });
+        _registry.Patch(record.Id, new PanelDevicePatch { Layout = Layout("gallery"), AccentColor = "#ff0000", ThemeMode = "dark", TextColorMode = "custom", TextColor = "#00ff00", Font = "jura", Skin = "crt" });
 
         var afterDesk = _registry.ActivatePreset(record.Id, desk);
 
@@ -780,6 +1330,7 @@ public sealed class PanelDeviceRegistryTests : IDisposable
         Assert.Null(live.AccentColor);
         Assert.Null(live.TextColor);
         Assert.Null(live.Font);
+        Assert.Null(live.Skin);
 
         _registry.ActivatePreset(record.Id, game);
         live = _registry.Get(record.Id)!;
@@ -788,6 +1339,73 @@ public sealed class PanelDeviceRegistryTests : IDisposable
         Assert.Equal("dark", live.ThemeMode);
         Assert.Equal("#00ff00", live.TextColor);
         Assert.Equal("jura", live.Font);
+        Assert.Equal("crt", live.Skin);
+    }
+
+    private static List<string> StarterTypes(string surface) =>
+        PanelLayoutDefaults.ForSurface(surface).Pages.SelectMany(p => p.Widgets).Select(w => w.Type).ToList();
+
+    [Fact]
+    public void CreatePreset_Fresh_TakesTheStarterLayoutAndKeepsTheRestOfThePersonalization()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.Q60));
+        _registry.Patch(record.Id, new PanelDevicePatch { Layout = Layout("gallery"), ThemeMode = "light", AccentColor = "#123456" });
+        var desk = _registry.CreatePreset(record.Id, "Desk", out _)!.ActiveId!;
+
+        var created = _registry.CreatePreset(record.Id, "Blank", out var capped, fresh: true)!;
+
+        Assert.False(capped);
+        var live = _registry.Get(record.Id)!;
+        Assert.Equal(StarterTypes(PanelSurfaces.Q60), live.Layout!.Pages.SelectMany(p => p.Widgets).Select(w => w.Type));
+        Assert.Equal("light", live.ThemeMode);
+        Assert.Equal("#123456", live.AccentColor);
+        Assert.Equal(created.ActiveId, _store.Load().PanelDevices[record.Id].ActivePresetId);
+        var presets = _store.Load().PanelDevices[record.Id].Presets!;
+        var stored = presets.Single(p => p.Id == created.ActiveId);
+        Assert.Equal(StarterTypes(PanelSurfaces.Q60), stored.Layout!.Pages.SelectMany(p => p.Widgets).Select(w => w.Type));
+        Assert.Equal("light", stored.ThemeMode);
+        Assert.Equal("gallery", presets.Single(p => p.Id == desk).Layout!.Pages[0].Widgets[0].Type);
+        Assert.Equal(record.DisplayName, live.DisplayName);
+        Assert.Equal(PanelSurfaces.Q60, live.Capabilities!.Surface);
+    }
+
+    [Fact]
+    public void CreatePreset_Fresh_DoesNotLetTheOldLayoutBackIntoTheNewPresetOnSwitchAway()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.Q60));
+        _registry.Patch(record.Id, new PanelDevicePatch { Layout = Layout("gallery") });
+        var desk = _registry.CreatePreset(record.Id, "Desk", out _)!.ActiveId!;
+        var blank = _registry.CreatePreset(record.Id, "Blank", out _, fresh: true)!.ActiveId!;
+
+        _registry.ActivatePreset(record.Id, desk);
+        Assert.Equal("gallery", _registry.Get(record.Id)!.Layout!.Pages[0].Widgets[0].Type);
+        _registry.ActivatePreset(record.Id, blank);
+
+        Assert.Equal(StarterTypes(PanelSurfaces.Q60), _registry.Get(record.Id)!.Layout!.Pages.SelectMany(p => p.Widgets).Select(w => w.Type));
+    }
+
+    [Fact]
+    public void CreatePreset_FreshWithNoActivePreset_SnapshotsTheLiveLayout()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.Q60));
+        _registry.Patch(record.Id, new PanelDevicePatch { Layout = Layout("clock") });
+
+        _registry.CreatePreset(record.Id, "First", out _, fresh: true);
+
+        Assert.Equal("clock", _store.Load().PanelDevices[record.Id].Presets!.Single().Layout!.Pages[0].Widgets[0].Type);
+        Assert.Equal("clock", _registry.Get(record.Id)!.Layout!.Pages[0].Widgets[0].Type);
+    }
+
+    [Fact]
+    public void CreatePreset_WithoutFresh_SnapshotsTheLiveLayout()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.Q60));
+        _registry.Patch(record.Id, new PanelDevicePatch { Layout = Layout("clock") });
+
+        _registry.CreatePreset(record.Id, "Snap", out _);
+
+        Assert.Equal("clock", _store.Load().PanelDevices[record.Id].Presets!.Single().Layout!.Pages[0].Widgets[0].Type);
+        Assert.Equal("clock", _registry.Get(record.Id)!.Layout!.Pages[0].Widgets[0].Type);
     }
 
     [Fact]

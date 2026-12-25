@@ -12,13 +12,18 @@ internal sealed class StubSensorProvider : ISensorProvider
 {
     public int CpuSensorReads { get; private set; }
     public int MemorySensorReads { get; private set; }
+    public int GpuReads { get; private set; }
+    public int MotherboardReads { get; private set; }
+    public int MotherboardCachedReads { get; private set; }
+    public int StorageReads { get; private set; }
     public int ExtrasReads { get; private set; }
 
     public string GetCpuModel() => "test-cpu";
+    public IReadOnlyList<HardwareSensor>? CpuSensors { get; init; }
     public IReadOnlyList<HardwareSensor> GetCpuSensors()
     {
         CpuSensorReads++;
-        return new[]
+        return CpuSensors ?? new[]
         {
             new HardwareSensor
             {
@@ -37,7 +42,11 @@ internal sealed class StubSensorProvider : ISensorProvider
     public List<HardwareComponent> MemoryModules { get; init; } = new();
     public IReadOnlyList<string> GetGpuModels() => Gpus.Select(g => g.Name).ToList();
     public IReadOnlyList<HardwareSensor> GetGpuSensors() => Gpus.SelectMany(g => g.Sensors).ToList();
-    public IReadOnlyList<GpuReadout> GetGpus() => Gpus;
+    public IReadOnlyList<GpuReadout> GetGpus()
+    {
+        GpuReads++;
+        return Gpus;
+    }
     public IReadOnlyList<HardwareSensor> GetMemorySensors()
     {
         MemorySensorReads++;
@@ -56,18 +65,33 @@ internal sealed class StubSensorProvider : ISensorProvider
         };
     }
     public string GetMemoryTotalFormatted() => "16 GB";
-    public IReadOnlyDictionary<string, StorageComponent> GetStorageComponents(bool includeSmart = true) =>
-        new Dictionary<string, StorageComponent>();
+    public Dictionary<string, StorageComponent> StorageComponents { get; init; } = new();
+    public IReadOnlyDictionary<string, StorageComponent> GetStorageComponents(bool includeSmart = true)
+    {
+        StorageReads++;
+        return StorageComponents;
+    }
     public IReadOnlyList<string> GetStoragePartitions() => Array.Empty<string>();
     public IReadOnlyList<StorageDriveInfo> GetStorageInfo() => Array.Empty<StorageDriveInfo>();
     public List<HardwareSensor> MotherboardSensors { get; init; } = new();
     // Fresh instances per call, matching LibreHardwareSensorProvider.
-    public IReadOnlyList<HardwareSensor> GetMotherboardSensors() =>
-        MotherboardSensors.Select(s => s.Clone()).ToList();
+    public IReadOnlyList<HardwareSensor> GetMotherboardSensors()
+    {
+        MotherboardReads++;
+        return MotherboardSensors.Select(s => s.Clone()).ToList();
+    }
+    public IReadOnlyList<HardwareSensor> GetMotherboardSensorsCached()
+    {
+        MotherboardCachedReads++;
+        return MotherboardSensors.Select(s => s.Clone()).ToList();
+    }
     public string GetMotherboardModel() => "test-mobo";
+    /// <summary>When set, returned by <see cref="GetSensorExtras"/> instead of the default battery and memory modules.</summary>
+    public SensorExtras? Extras { get; init; }
     public SensorExtras GetSensorExtras()
     {
         ExtrasReads++;
+        if (Extras is not null) return Extras;
         return new SensorExtras
         {
             Batteries =

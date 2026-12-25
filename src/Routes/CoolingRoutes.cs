@@ -114,6 +114,17 @@ public static class CoolingRoutes
             return error is not null ? Results.Ok(ApiResponse.Fail(error)) : Results.Ok(result);
         });
 
+        // Ends full-speed cooling mode (watchdog latch, trip or escalation). 200 with Error set and no state when nothing is active.
+        app.MapPost("/cooling/guard/restore", (ThermalGuardController guard, FeatureGates gates) =>
+        {
+            if (!gates.Cooling)
+            {
+                return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Cooling });
+            }
+            var (result, error) = guard.RestoreCurves();
+            return error is not null ? Results.Ok(ApiResponse.Fail(error)) : Results.Ok(result);
+        });
+
         app.MapPost("/cooling/curves/lint", (SetCurvesBody body, ThermalGuardController guard) =>
             guard.Lint(body));
 
@@ -266,7 +277,7 @@ public static class CoolingRoutes
             return Results.Ok(ApiResponse.Ok());
         });
 
-        app.MapPost("/cooling/fan/{id}/controlled", (string id, SetFanControlledBody body, IFanControlProvider f, Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub, FeatureGates gates) =>
+        app.MapPost("/cooling/fan/{id}/controlled", (string id, SetFanControlledBody body, IFanControlProvider f, Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub, FeatureGates gates, Nexus.Service.Diagnostics.Alerts.SensorAlertEngine? alerts = null, Nexus.Service.Diagnostics.Cooling.CoolingStallDetector? stalls = null) =>
         {
             if (!gates.Cooling)
             {
@@ -275,24 +286,33 @@ public static class CoolingRoutes
             id = Uri.UnescapeDataString(id);
             // Same guard as /pin: nothing prunes this list, so an id that was
             // never a channel would sit in it with no UI affordance to clear it.
-            if (!f.GetFanChannels().Any(c => c.Id == id))
+            var channel = f.GetFanChannels().FirstOrDefault(c => c.Id == id);
+            if (channel is null)
             {
                 return Results.BadRequest(new ApiResponse { Error = true, Msg = "Unknown fan channel" });
             }
-            // Turning control off is the BIOS release plus a persisted marker:
-            // without the release the fan would hold its last duty forever, and
-            // without the marker the next preset apply would reclaim it. Order
-            // matters - the flag goes on last so the release itself is not
-            // swallowed by the write gate it installs.
-            if (!body.Controlled)
+            var wasControlled = FanControlledState.IsControlled(id, store.Load());
+            FanControlledState.Apply(id, body.Controlled, f, store);
+            if (!string.Equals(channel.Kind, FanKinds.Pump, StringComparison.Ordinal))
             {
-                FanProfiles.DetachFanFromCurves(id, store);
-                f.ReleaseFan(id);
-                store.Update(s => s.Cooling.ManualSpeeds.Remove(id));
+                if (body.Controlled)
+                {
+                    // Only a real off-to-on flip (or the watchlist's own switch) unmutes, so a no-op "controlled" from a
+                    // group action never unmutes fans that were already controlled. The legacy per-fan mute would otherwise keep the watchlist entry off.
+                    if (!wasControlled || body.Unmute)
+                    {
+                        var muted = Nexus.Service.Diagnostics.Alerts.BuiltInSensorRules.FanComponentPrefix + id;
+                        store.Update(s => s.Diagnostics.IgnoredComponents?.RemoveAll(x => x == muted));
+                    }
+                }
+                else
+                {
+                    // Without waiting for the feeder's next pass, so a held stall leaves the health read at once.
+                    stalls?.Forget(id);
+                }
             }
-            FanControlledState.SetControlled(id, body.Controlled, store);
-            var derived = FanProfiles.DerivePresetFromCurves(store, f);
-            store.Update(s => s.Cooling.ActivePreset = derived);
+            // The watchlist's fan entry reads its on/off from this flag, so its topic refires.
+            alerts?.Reconcile();
             PanelTopics.BroadcastCooling(hub);
             return Results.Ok(ApiResponse.Ok());
         });
@@ -303,9 +323,16 @@ public static class CoolingRoutes
             // UI or the device id of one of its group headers, and re-enumerating
             // the hardware to validate a string write buys nothing.
             id = Uri.UnescapeDataString(id);
+            // A wireless chain's name is shared with the lighting list, whose own
+            // older entry for it is dropped so the new name is the one it shows.
+            var chain = Nexus.Service.Lighting.LightingDeviceNames.IsWirelessChainId(id);
             store.Update(s =>
             {
-                if (string.IsNullOrWhiteSpace(body.Name))
+                if (chain)
+                {
+                    Nexus.Service.Lighting.LightingDeviceNames.SetName(s, id, body.Name);
+                }
+                else if (string.IsNullOrWhiteSpace(body.Name))
                 {
                     s.Cooling.FanNames.Remove(id);
                 }
@@ -314,6 +341,10 @@ public static class CoolingRoutes
                     s.Cooling.FanNames[id] = body.Name.Trim();
                 }
             });
+            if (chain)
+            {
+                PanelTopics.BroadcastLighting(hub);
+            }
             PanelTopics.BroadcastCooling(hub);
             return Results.Ok(ApiResponse.Ok());
         });
@@ -451,23 +482,48 @@ public static class CoolingRoutes
             };
         }).AllowPanel();
 
-        app.MapPost("/cooling/presets", (CreateCoolingPresetBody body, IFanControlProvider f, IConfigStore store) =>
+        app.MapPost("/cooling/presets", (CreateCoolingPresetBody body, IFanControlProvider f, IConfigStore store, MultiplexHub hub, FeatureGates gates) =>
         {
             var name = (body.Name ?? "").Trim();
             if (name.Length == 0)
             {
                 return Results.BadRequest(new CreateCoolingPresetResponse { Error = true, Msg = "Preset name required" });
             }
-            if (store.Load().Cooling.Presets.Count >= CoolingPresets.Cap)
+            if (body.Fresh && !gates.Cooling)
+            {
+                return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Cooling });
+            }
+            var cooling = store.Load().Cooling;
+            if (cooling.Presets.Count >= CoolingPresets.Cap)
             {
                 return Results.BadRequest(new CreateCoolingPresetResponse { Error = true, Msg = $"Preset cap of {CoolingPresets.Cap} reached" });
             }
-            var created = CoolingPresets.Capture(Guid.NewGuid().ToString("n"), name, store, f);
+            // With no preset active, fresh would discard the only copy of the live configuration.
+            var fresh = body.Fresh && cooling.Presets.Exists(p => p.Id == cooling.ActivePresetId);
+            var id = Guid.NewGuid().ToString("n");
+            var created = fresh ? CoolingPresets.CreateFresh(id, name) : CoolingPresets.Capture(id, name, store);
             store.Update(s =>
             {
+                if (fresh && s.Cooling.Presets.Find(p => p.Id == s.Cooling.ActivePresetId) is { } outgoing)
+                {
+                    CoolingPresets.CaptureInto(outgoing, s.Cooling);
+                }
                 s.Cooling.Presets.Add(created);
-                s.Cooling.ActivePresetId = created.Id;
+                // Fresh leaves the active id to Activate, which sets it once the defaults are applied.
+                if (!fresh)
+                {
+                    s.Cooling.ActivePresetId = created.Id;
+                }
             });
+            if (fresh)
+            {
+                // The live fans still follow the old configuration; replay the defaults so the active preset matches them.
+                if (!CoolingPresets.Activate(created.Id, store, f))
+                {
+                    return Results.NotFound(new ApiResponse { Error = true, Msg = "Preset not found" });
+                }
+                PanelTopics.BroadcastCooling(hub);
+            }
             return Results.Ok(new CreateCoolingPresetResponse { Preset = ToPresetDto(created), ActiveId = created.Id });
         }).AllowPanel();
 
@@ -477,20 +533,19 @@ public static class CoolingRoutes
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
 
-        app.MapPut("/cooling/presets/{id}", (string id, UpdateCoolingPresetBody body, IFanControlProvider f, IConfigStore store) =>
+        app.MapPut("/cooling/presets/{id}", (string id, UpdateCoolingPresetBody body, IConfigStore store) =>
         {
             if (store.Load().Cooling.Presets.Find(p => p.Id == id) is null)
             {
                 return Results.NotFound(new ApiResponse { Error = true, Msg = "Preset not found" });
             }
-            var fanIds = body.SaveCurrent ? CoolingPresets.FanIds(f) : null;
             store.Update(s =>
             {
                 var preset = s.Cooling.Presets.Find(p => p.Id == id);
                 if (preset is null) return;
                 var name = (body.Name ?? "").Trim();
                 if (name.Length > 0) preset.Name = name;
-                if (fanIds is not null) CoolingPresets.CaptureInto(preset, s.Cooling, fanIds);
+                if (body.SaveCurrent) CoolingPresets.CaptureInto(preset, s.Cooling);
             });
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
@@ -520,6 +575,88 @@ public static class CoolingRoutes
             PanelTopics.BroadcastCooling(hub);
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
+
+        app.MapGet("/cooling/presets/{id}/export", (string id, IConfigStore store) =>
+        {
+            var cooling = store.Load().Cooling;
+            var preset = cooling.Presets.Find(p => p.Id == id);
+            if (preset is null)
+            {
+                return Results.NotFound(ApiResponse.Fail("Preset not found"));
+            }
+            var snapshot = preset;
+            if (cooling.ActivePresetId == id)
+            {
+                snapshot = new Nexus.Service.Persistence.CoolingPreset { Id = preset.Id, Name = preset.Name };
+                CoolingPresets.CaptureInto(snapshot, cooling);
+            }
+            var bytes = Nexus.Service.Profiles.PresetPackage.WriteCooling(snapshot, cooling.Curves);
+            var fileName = Nexus.Service.Profiles.PresetPackage.SafeExportFileName(snapshot.Name) + ".nexus-preset";
+            return Results.File(bytes, "application/zip", fileName);
+        }).LocalhostOnly();
+
+        app.MapPost("/cooling/presets/import", async (HttpContext ctx, IFanControlProvider f, IConfigStore store, MultiplexHub hub, FeatureGates gates) =>
+        {
+            if (store.Load().Cooling.Presets.Count >= CoolingPresets.Cap)
+            {
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
+            }
+            using var body = await Nexus.Service.Profiles.PresetPackage.ReadRequestBodyAsync(ctx);
+            if (body is null)
+            {
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.InvalidFile));
+            }
+            var read = Nexus.Service.Profiles.PresetPackage.Read(body, Nexus.Service.Profiles.PresetPackageKind.Cooling);
+            if (!read.Ok)
+            {
+                return Results.BadRequest(ApiResponse.Fail(read.ErrorCode!));
+            }
+
+            var capped = false;
+            Nexus.Service.Persistence.CoolingPreset? created = null;
+            store.Update(s =>
+            {
+                if (s.Cooling.Presets.Count >= CoolingPresets.Cap)
+                {
+                    capped = true;
+                    return;
+                }
+                if (s.Cooling.Presets.Find(p => p.Id == s.Cooling.ActivePresetId) is { } outgoing)
+                {
+                    CoolingPresets.CaptureInto(outgoing, s.Cooling);
+                }
+                if (read.Manifest!.CoolingCurves is not null)
+                {
+                    var existingIds = new HashSet<string>(s.Cooling.Curves.Select(c => c.Id), StringComparer.Ordinal);
+                    foreach (var curve in read.Manifest.CoolingCurves)
+                    {
+                        if (!string.IsNullOrWhiteSpace(curve.Id) && existingIds.Add(curve.Id))
+                        {
+                            s.Cooling.Curves.Add(curve);
+                        }
+                    }
+                }
+                var uniqueName = Nexus.Service.Profiles.PresetPackage.DedupeName(
+                    read.Manifest.Name,
+                    s.Cooling.Presets.Select(p => p.Name),
+                    maxLength: 20);
+                var incoming = read.Manifest.Cooling!;
+                incoming.Id = Guid.NewGuid().ToString("n");
+                incoming.Name = uniqueName;
+                created = incoming;
+                s.Cooling.Presets.Add(created);
+            });
+            if (capped || created is null)
+            {
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
+            }
+            if (gates.Cooling)
+            {
+                CoolingPresets.Activate(created.Id, store, f);
+                PanelTopics.BroadcastCooling(hub);
+            }
+            return Results.Ok(new CreateCoolingPresetResponse { Preset = ToPresetDto(created), ActiveId = store.Load().Cooling.ActivePresetId ?? created.Id });
+        }).LocalhostOnly();
 
         // Calibration - fire-and-forget, poll status
         app.MapPost("/cooling/calibrate", (StartCalibrationBody body, IFanControlProvider f, CalibrationRunner runner, FeatureGates gates) =>

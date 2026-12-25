@@ -78,6 +78,149 @@ public sealed class LayoutPresetRoutesTests : IClassFixture<StubDeviceHostFactor
         Assert.True(stored.Lighting.LayoutPresets[0].Layouts.ContainsKey("dev-1"));
     }
 
+    private void SeedCustomLook()
+    {
+        Store.Update(s =>
+        {
+            s.Lighting.DeviceLayouts["dev-1"] = new DeviceLayout { X = 5, Y = 10, W = 80, H = 40 };
+            s.Lighting.SceneView.Enabled = true;
+            s.Lighting.Sync = "static";
+            s.Lighting.Animate.Effect = "wave";
+            s.Lighting.DevicePins["dev-1"] = new DevicePin();
+            s.Devices.LightingDevicePrefs["dev-1"] = new LightingDevicePreference { Brightness = 30 };
+            s.Devices.DisabledLightingDevices = new List<string> { "dev-2" };
+            s.FeaturesOnboardingCompleted = true;
+            s.Features.Lighting = true;
+        });
+    }
+
+    private void SeedActivePreset()
+    {
+        Store.Update(s =>
+        {
+            s.Lighting.LayoutPresets.Add(new LayoutPreset { Id = "old", Name = "Old" });
+            s.Lighting.ActiveLayoutPresetId = "old";
+        });
+    }
+
+    [Fact]
+    public async Task Create_fresh_resets_looks_to_install_defaults_and_keeps_placement()
+    {
+        SeedCustomLook();
+        SeedActivePreset();
+        var defaults = Nexus.Service.Defaults.InstallDefaults.Lighting;
+
+        var res = await _client.PostAsync(
+            "/devices/lighting-devices/layout-presets",
+            Json("""{"name":"Clean","fresh":true}"""));
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var stored = Store.Load();
+        var preset = Assert.Single(stored.Lighting.LayoutPresets, p => p.Id != "old");
+        Assert.Equal(defaults.Sync, preset.Look!.Sync);
+        Assert.Equal(defaults.Animate.Effect, preset.Look.AnimateEffect);
+        Assert.Empty(preset.DevicePins!);
+        Assert.Empty(preset.DevicePrefs!);
+        // Placement and power lists are carried over.
+        Assert.Equal(5, preset.Layouts["dev-1"].X);
+        Assert.True(preset.SceneView!.Enabled);
+        Assert.Equal(new[] { "dev-2" }, preset.DisabledDevices);
+        // The preset was applied to the live state.
+        Assert.Equal(preset.Id, stored.Lighting.ActiveLayoutPresetId);
+        Assert.Equal(defaults.Sync, stored.Lighting.Sync);
+        Assert.Empty(stored.Lighting.DevicePins);
+        Assert.Empty(stored.Devices.LightingDevicePrefs);
+        Assert.Equal(5, stored.Lighting.DeviceLayouts["dev-1"].X);
+        // The outgoing preset kept the unsaved pins and prefs.
+        var old = stored.Lighting.LayoutPresets.Single(p => p.Id == "old");
+        Assert.Contains("dev-1", old.DevicePins!.Keys);
+        Assert.Equal(30, old.DevicePrefs!["dev-1"].Brightness);
+    }
+
+    [Fact]
+    public async Task Create_fresh_selects_slot_zero_of_the_default_effect()
+    {
+        SeedCustomLook();
+        SeedActivePreset();
+        var effect = Nexus.Service.Defaults.InstallDefaults.Lighting.Animate.Effect;
+        Store.Update(s => s.Lighting.Animate.Templates[effect] = new AnimateEffectTemplates { Selected = 2 });
+
+        await _client.PostAsync("/devices/lighting-devices/layout-presets", Json("""{"name":"Clean","fresh":true}"""));
+
+        var stored = Store.Load();
+        var preset = Assert.Single(stored.Lighting.LayoutPresets, p => p.Id != "old");
+        Assert.Equal(0, preset.Look!.AnimateSlot);
+        Assert.Equal(0, stored.Lighting.Animate.Templates[effect].Selected);
+    }
+
+    [Fact]
+    public async Task Create_fresh_keeps_the_color_order_of_each_device()
+    {
+        SeedCustomLook();
+        SeedActivePreset();
+        Store.Update(s => s.Devices.LightingDevicePrefs["dev-1"].ColorOrder = "GRB");
+
+        await _client.PostAsync("/devices/lighting-devices/layout-presets", Json("""{"name":"Clean","fresh":true}"""));
+
+        var stored = Store.Load();
+        var preset = Assert.Single(stored.Lighting.LayoutPresets, p => p.Id != "old");
+        Assert.Equal("GRB", preset.DevicePrefs!["dev-1"].ColorOrder);
+        Assert.Equal(100, preset.DevicePrefs["dev-1"].Brightness);
+        Assert.Equal("GRB", stored.Devices.LightingDevicePrefs["dev-1"].ColorOrder);
+    }
+
+    [Fact]
+    public async Task Create_fresh_without_an_active_preset_snapshots_the_live_state()
+    {
+        SeedCustomLook();
+
+        var res = await _client.PostAsync("/devices/lighting-devices/layout-presets", Json("""{"name":"First","fresh":true}"""));
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var stored = Store.Load();
+        var preset = Assert.Single(stored.Lighting.LayoutPresets);
+        Assert.Equal("static", preset.Look!.Sync);
+        Assert.Contains("dev-1", preset.DevicePins!.Keys);
+        Assert.Equal(preset.Id, stored.Lighting.ActiveLayoutPresetId);
+        Assert.Equal("static", stored.Lighting.Sync);
+        Assert.Contains("dev-1", stored.Lighting.DevicePins.Keys);
+    }
+
+    [Fact]
+    public async Task Create_fresh_with_lighting_gate_off_returns_409_and_creates_nothing()
+    {
+        SeedCustomLook();
+        SeedActivePreset();
+        Store.Update(s => s.Features.Lighting = false);
+
+        var res = await _client.PostAsync("/devices/lighting-devices/layout-presets", Json("""{"name":"Clean","fresh":true}"""));
+
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        var stored = Store.Load();
+        Assert.Single(stored.Lighting.LayoutPresets);
+        Assert.Equal("old", stored.Lighting.ActiveLayoutPresetId);
+        Assert.Equal("static", stored.Lighting.Sync);
+    }
+
+    [Theory]
+    [InlineData("""{"name":"Snap"}""")]
+    [InlineData("""{"name":"Snap","fresh":false}""")]
+    public async Task Create_without_fresh_snapshots_the_live_looks(string json)
+    {
+        SeedCustomLook();
+
+        var res = await _client.PostAsync("/devices/lighting-devices/layout-presets", Json(json));
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var stored = Store.Load();
+        var preset = Assert.Single(stored.Lighting.LayoutPresets);
+        Assert.Equal("static", preset.Look!.Sync);
+        Assert.Equal("wave", preset.Look.AnimateEffect);
+        Assert.Contains("dev-1", preset.DevicePins!.Keys);
+        Assert.Equal(30, preset.DevicePrefs!["dev-1"].Brightness);
+        Assert.Equal("static", stored.Lighting.Sync);
+    }
+
     [Fact]
     public async Task Create_cap_returns_400_when_at_10_presets()
     {
@@ -718,6 +861,62 @@ public sealed class LayoutPresetRoutesTests : IClassFixture<StubDeviceHostFactor
         Assert.Equal(0.25f, preset.DevicePrefs["dev-a"].Hue);
     }
 
+    private sealed class BrightnessRecorder : ILightingDeviceProvider
+    {
+        private readonly ILightingDeviceProvider _inner;
+        public readonly List<(string Id, int Brightness)> Calls = new();
+        public BrightnessRecorder(ILightingDeviceProvider inner) => _inner = inner;
+        public bool IsConnected => _inner.IsConnected;
+        public Nexus.Service.Models.Devices.GetLightingDevicesResponse GetAll() => _inner.GetAll();
+        public void SetDisabled(IReadOnlyList<string> ids) => _inner.SetDisabled(ids);
+        public void SetPower(string id, bool on) => _inner.SetPower(id, on);
+        public void SetBrightness(string id, int brightness) { Calls.Add((id, brightness)); _inner.SetBrightness(id, brightness); }
+        public void SetHue(string id, float hue) => _inner.SetHue(id, hue);
+        public void SetSaturation(string id, float saturation) => _inner.SetSaturation(id, saturation);
+        public void SetZoneLedCount(string id, int count) => _inner.SetZoneLedCount(id, count);
+        public void Identify(string id, int durationMs) => _inner.Identify(id, durationMs);
+    }
+
+    [Fact]
+    public async Task The_keeb_brightness_is_captured_into_the_preset_and_set_back_once_on_activate()
+    {
+        var recorder = (BrightnessRecorder?)null;
+        using var factory = _factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<ILightingDeviceProvider>();
+            services.AddSingleton<ILightingDeviceProvider>(sp =>
+                recorder = new BrightnessRecorder(new StubDeviceProvider(sp.GetRequiredService<IConfigStore>())));
+        }));
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", factory.Services.GetRequiredService<TokenService>().Token);
+        var store = factory.Services.GetRequiredService<IConfigStore>();
+        store.Update(s =>
+        {
+            s.Keeb.FirmwareLighting.Brightness = 35;
+            s.Devices.LightingDevicePrefs["keeb:K1:keys"] = new LightingDevicePreference { Brightness = 100 };
+            s.Devices.LightingDevicePrefs["keeb:K1:underglow"] = new LightingDevicePreference { Brightness = 100 };
+        });
+
+        var createRes = await client.PostAsync(
+            "/devices/lighting-devices/layout-presets",
+            Json("""{"name":"Dim keys"}"""));
+        Assert.Equal(HttpStatusCode.OK, createRes.StatusCode);
+        using var createDoc = JsonDocument.Parse(await createRes.Content.ReadAsStringAsync());
+        var id = createDoc.RootElement.GetProperty("preset").GetProperty("id").GetString()!;
+
+        var preset = store.Load().Lighting.LayoutPresets[0];
+        Assert.Equal(35, preset.DevicePrefs!["keeb:K1:keys"].Brightness);
+        Assert.Equal(35, preset.DevicePrefs["keeb:K1:underglow"].Brightness);
+
+        recorder!.Calls.Clear();
+        var activate = await client.PostAsync(
+            $"/devices/lighting-devices/layout-presets/{id}/activate", Json("{}"));
+        Assert.Equal(HttpStatusCode.OK, activate.StatusCode);
+
+        Assert.Equal(new[] { ("keeb:K1:keys", 35) }, recorder.Calls.ToArray());
+    }
+
     // Colour tuning rides on the same per-device preference the preset copies.
     // The first cut of the copy dropped the trim fields, so saving a trim wrote
     // a neutral copy into the active preset and the next activate reverted it.
@@ -726,7 +925,7 @@ public sealed class LayoutPresetRoutesTests : IClassFixture<StubDeviceHostFactor
     {
         var write = await _client.PostAsync(
             "/devices/lighting-devices/color-adjust",
-            Json("""{"ids":["dev-a"],"red":1.3,"green":0.9,"blue":0.75,"temperature":0.4,"saturation":1.25}"""));
+            Json("""{"ids":["dev-a"],"red":1.3,"green":0.9,"blue":0.75,"temperature":0.4,"saturation":1.25,"colorOrder":"GRB"}"""));
         Assert.Equal(HttpStatusCode.OK, write.StatusCode);
 
         var createRes = await _client.PostAsync(
@@ -752,6 +951,30 @@ public sealed class LayoutPresetRoutesTests : IClassFixture<StubDeviceHostFactor
         Assert.Equal(0.75f, pref.AdjustBlue);
         Assert.Equal(0.4f, pref.AdjustTemperature);
         Assert.Equal(1.25f, pref.AdjustSaturation);
+        Assert.Equal("GRB", pref.ColorOrder);
+    }
+
+    [Fact]
+    public async Task Color_order_rejects_an_invalid_value_and_stores_rgb_as_null()
+    {
+        var bad = await _client.PostAsync(
+            "/devices/lighting-devices/color-adjust",
+            Json("""{"ids":["dev-a"],"colorOrder":"XYZ"}"""));
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+
+        var set = await _client.PostAsync(
+            "/devices/lighting-devices/color-adjust",
+            Json("""{"ids":["dev-a"],"colorOrder":"BGR"}"""));
+        Assert.Equal(HttpStatusCode.OK, set.StatusCode);
+        var get = await _client.GetStringAsync("/devices/lighting-devices/color-adjust");
+        using var doc = JsonDocument.Parse(get);
+        Assert.Equal("BGR", doc.RootElement.GetProperty("adjustments").GetProperty("dev-a").GetProperty("colorOrder").GetString());
+
+        var reset = await _client.PostAsync(
+            "/devices/lighting-devices/color-adjust",
+            Json("""{"ids":["dev-a"],"colorOrder":"RGB"}"""));
+        Assert.Equal(HttpStatusCode.OK, reset.StatusCode);
+        Assert.Null(Store.Load().Devices.LightingDevicePrefs["dev-a"].ColorOrder);
     }
 
     // A partial body leaves the fields it omits alone. Without this a drag on

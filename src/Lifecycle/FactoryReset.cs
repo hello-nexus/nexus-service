@@ -40,7 +40,7 @@ internal static class FactoryReset
     public const string RestartFlag = "--restart-finalize";
 
     // A data tree to wipe, plus the names of any immediate children to skip.
-    private sealed record Root(string Path, string[] Preserve);
+    private sealed record Root(string Path, string[] Preserve, bool PerUser = false);
 
     /// Entries under %ProgramData%\Nexus a wipe leaves alone: the kernel driver,
     /// and the remembered render GPU (see Roots).
@@ -68,7 +68,7 @@ internal static class FactoryReset
             // ai-history binary stores), devices/ (device media + records),
             // media/ (lighting content), drivers/, firmware,
             // logs (nexus-service/overlay/tray/helper/volume/gpu/pawnio),
-            // https cert, ffmpeg-pids, DesktopWebView2, openrgb-config. Whole-tree
+            // https cert, ffmpeg-pids, openrgb-config, the legacy DesktopWebView2. Whole-tree
             // wipe, so the grouped subdirs need no per-name upkeep here.
             // Preserve PawnIO\ (kernel driver) and gpu-render-state (which card
             // yields a working GL context - a hardware fact, not user data; a
@@ -78,7 +78,8 @@ internal static class FactoryReset
             // Per-user data the daemon can't reach via GetFolderPath: it runs as
             // LocalSystem, so LocalApplicationData resolves to the SYSTEM profile.
             // dashboard-bounds.json (written by the user-session overlay) lands in
-            // a real user's Local\Nexus; current SDK-app installs go to
+            // a real user's Local\Nexus, as does the per-user DesktopWebView2
+            // profile (localStorage, cached auth token); current SDK-app installs go to
             // %ProgramData%\Nexus\apps (wiped above), but older installs may
             // linger in a profile's Roaming\Nexus. WindowsUserProfiles() returns
             // BOTH every C:\Users\* profile AND the system profile, so each one's
@@ -86,9 +87,9 @@ internal static class FactoryReset
             // gets wiped.
             foreach (var profile in WindowsUserProfiles())
             {
-                roots.Add(new Root(System.IO.Path.Combine(profile, "AppData", "Local", "Nexus"), Array.Empty<string>()));
-                roots.Add(new Root(System.IO.Path.Combine(profile, "AppData", "Roaming", "Nexus"), Array.Empty<string>()));
-                roots.Add(new Root(System.IO.Path.Combine(profile, "AppData", "LocalLow", "Nexus"), Array.Empty<string>()));
+                roots.Add(new Root(System.IO.Path.Combine(profile, "AppData", "Local", "Nexus"), Array.Empty<string>(), PerUser: true));
+                roots.Add(new Root(System.IO.Path.Combine(profile, "AppData", "Roaming", "Nexus"), Array.Empty<string>(), PerUser: true));
+                roots.Add(new Root(System.IO.Path.Combine(profile, "AppData", "LocalLow", "Nexus"), Array.Empty<string>(), PerUser: true));
             }
         }
         else if (OperatingSystem.IsMacOS())
@@ -129,7 +130,7 @@ internal static class FactoryReset
 
     // Every user profile on the machine (C:\Users\* plus the LocalSystem
     // profile), so the LocalSystem finalizer can wipe per-user AppData\Nexus.
-    private static IEnumerable<string> WindowsUserProfiles()
+    internal static IEnumerable<string> WindowsUserProfiles()
     {
         var profiles = new List<string>();
         var systemDrive = Environment.GetEnvironmentVariable("SystemDrive") ?? "C:";
@@ -157,11 +158,11 @@ internal static class FactoryReset
     /// this process: two live finalizers are both same-path kill targets of
     /// each other's macOS survivor sweep, and a near-simultaneous mutual
     /// SIGKILL would leave nothing to run RestartService.
-    public static bool Begin(bool wipe = true)
+    public static bool Begin(bool wipe = true, string? reopenRoute = null)
     {
         if (Interlocked.Exchange(ref _finalizerClaimed, 1) != 0)
         {
-            Console.Error.WriteLine("[factory-reset] finalizer already claimed; ignoring repeat request");
+            Nexus.Service.Platform.ServiceLog.Warn("[factory-reset] finalizer already claimed; ignoring repeat request");
             return false;
         }
 #if WINDOWS
@@ -185,10 +186,14 @@ internal static class FactoryReset
         };
         psi.ArgumentList.Add(wipe ? FinalizeFlag : RestartFlag);
         psi.ArgumentList.Add(Environment.ProcessId.ToString());
+        if (ReopenRoute.Validate(reopenRoute) is { } route)
+        {
+            psi.ArgumentList.Add(route);
+        }
         try
         {
             Process.Start(psi);
-            Console.Error.WriteLine("[factory-reset] finalizer spawned");
+            Nexus.Service.Platform.ServiceLog.Info("[factory-reset] finalizer spawned");
             return true;
         }
         catch (Exception ex)
@@ -218,8 +223,7 @@ internal static class FactoryReset
     /// --restart-finalize). The restart variant skips the data wipe.
     public static int Finalize(string[] args)
     {
-        var wipe = args.Length > 0 && args[0] == FinalizeFlag;
-        var parentPid = args.Length > 1 && int.TryParse(args[1], out var p) ? p : 0;
+        var (wipe, parentPid, reopenRoute) = ParseFinalizeArgs(args);
 #if !WINDOWS
         // Leave the service's session/process group before anything else, so
         // tearing the service down can't take this finalizer with it mid-wipe:
@@ -230,99 +234,232 @@ internal static class FactoryReset
 #endif
         Console.Error.WriteLine($"[factory-reset] finalize: waiting for pid {parentPid} to exit");
 #if MACOS
-        // On the wipe path the parent frequently survives StopApplication (the
-        // NSApplication shell stays resident) and the kill below handles it, so
-        // a long wait only stalls the reset. The restart-only path has no kill
-        // backstop; it keeps the full grace.
-        WaitForProcessExit(parentPid, wipe ? TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(30));
+        // The parent frequently survives StopApplication (the NSApplication shell stays resident) and the
+        // kill below handles it, so a long wait only stalls the relaunch.
+        WaitForProcessExit(parentPid, TimeSpan.FromSeconds(5));
+#elif WINDOWS
+        EnsureParentGone(parentPid, ParentExitGrace, ParentExitAfterKill, OpenProcess, IsOurImage, Console.Error.WriteLine);
 #else
         WaitForProcessExit(parentPid, TimeSpan.FromSeconds(30));
 #endif
 
-        // macOS only: launchd would relaunch the service the instant it exits
-        // (KeepAlive=true), and that new instance could flush its in-memory
-        // (old) settings back to disk after we delete. bootout tears the agent
-        // down AND waits for the process to exit, so nothing can resurrect the
-        // config mid-wipe. No-op when the service was started manually (dev).
+        // macOS only: launchd relaunches the service when it exits with a non-zero
+        // status (and, on installs not yet migrated to the crash-only plist, on any
+        // exit), and that new instance could flush its in-memory
+        // (old) settings back to disk after we delete, or steal the
+        // single-instance handshake from the relaunch below. bootout tears the
+        // agent down AND waits for the process to exit; the survivor kill is
+        // the backstop for an instance that outlived StopApplication. The OTA
+        // swap (UnixUpdateApplier.FinalizeMacSwap) runs the same two steps.
+        // No-op when the service was started manually (dev).
 #if MACOS
-        if (wipe)
-        {
-            BootoutMacAgent();
-            // The macOS counterpart of the Windows taskkill below: an instance
-            // that survived StopApplication would flush its in-memory settings
-            // over the wiped data dir and steal the single-instance handshake
-            // from the relaunch.
-            KillOtherInstancesOfThisBinary();
-        }
+        BootoutMacAgent();
+        KillOtherInstancesOfThisBinary();
 #endif
 
 #if WINDOWS
-        // A wipe deletes %ProgramData%\Nexus\DesktopWebView2 /
-        // \DashboardEdge (the dashboard's WebView2/Edge profiles, holding
-        // localStorage's cached auth token) out from under the overlay and
-        // helper if either is still running - they survive a plain service
-        // stop/start, so a cold reopen needs them gone first: kill them
-        // before the wipe so nothing holds the profile dirs open, and so the
-        // next boot's UserHelperBootstrapper.EnsureLaunched spawn is not
-        // blocked by the still-running helper's Local\NexusHelper mutex.
-        // Excludes this finalizer's own pid - it also runs as Nexus.exe - and
-        // another product's Nexus.exe, so the kill goes by pid, not image name.
-        if (wipe)
-        {
-            ShellExecutor.RunExit("taskkill.exe", ShellExecutor.DefaultTimeoutMs,
-                "/F", "/T", "/IM", "nexus-overlay.exe");
-            // Never let the sweep abort Finalize: a throw here would skip the
-            // wipe and the service restart below.
-            try
-            {
-                var taskkillArgs = new List<string> { "/F" };
-                foreach (var sibling in OwnNexusExe.Siblings(OwnNexusExe.Known()))
-                {
-                    taskkillArgs.Add("/PID");
-                    taskkillArgs.Add(sibling.Id.ToString());
-                    sibling.Dispose();
-                }
-                if (taskkillArgs.Count > 1)
-                {
-                    ShellExecutor.RunExit("taskkill.exe", ShellExecutor.DefaultTimeoutMs, taskkillArgs.ToArray());
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"[factory-reset] Nexus.exe sweep failed: {ex.Message}");
-            }
-        }
+        // The user-session helper/tray and the overlay survive a plain service stop/start. The OTA install
+        // kills them before it swaps files, and the next boot's UserHelperBootstrapper.EnsureLaunched spawns
+        // fresh ones; a restart does the same so it is the same full shutdown and start. A wipe also needs
+        // them gone first, since they hold the %LocalAppData%\Nexus WebView2 profile dirs it deletes.
+        SweepUserSessionProcesses();
 #endif
 
         if (wipe)
         {
-            DeleteRoots();
+            // Nothing in the wipe may skip RestartService below, or the service stays down until reboot.
+            try { DeleteRoots(); }
+            catch (Exception ex) { Console.Error.WriteLine($"[factory-reset] wipe aborted: {ex.Message}"); }
         }
 #if WINDOWS
-        // The reopen flag lives under %ProgramData%\Nexus, so it must be
-        // written after the wipe or DeleteRoots would remove it immediately.
-        // WindowsUserHelper.Run checks for it on every helper startup - the
-        // fresh helper EnsureLaunched spawns after RestartService below picks
-        // it up and reopens a cold dashboard once the overlay it also starts
-        // is ready.
-        if (wipe)
+        // The reopen flag lives under %ProgramData%\Nexus, so it must be written after the wipe or
+        // DeleteRoots would remove it immediately. WindowsUserHelper.Run checks for it on every helper
+        // startup - the fresh helper EnsureLaunched spawns after RestartService below picks it up and
+        // reopens a cold dashboard once the overlay it also starts is ready. The OTA install uses the
+        // same flag.
+        try { DashboardReopenFlag.Write(reopenRoute); }
+        catch (Exception ex) { Console.Error.WriteLine($"[factory-reset] reopen flag failed: {ex.Message}"); }
+#endif
+#if MACOS
+        if (reopenRoute is not null)
         {
-            DashboardReopenFlag.Write();
+            ReopenRoute.WriteFile(reopenRoute);
         }
 #endif
         RestartService();
-#if WINDOWS
-        // A plain restart (e.g. applying the render-GPU choice) was triggered
-        // from the open dashboard, but the overlay idle-exits across the restart,
-        // so the window would not come back on its own. Re-show it; the web
-        // auto-reconnects to the service while it finishes booting.
-        if (!wipe)
-        {
-            try { UserHelperBootstrapper.LaunchOpenApp(); } catch { }
-        }
-#endif
         return 0;
     }
+
+#if WINDOWS
+    /// <summary>Kills the overlay and every other own Nexus.exe (helper, tray), by pid so another product's Nexus.exe survives.</summary>
+    private static void SweepUserSessionProcesses()
+    {
+        ShellExecutor.RunExit("taskkill.exe", ShellExecutor.DefaultTimeoutMs,
+            "/F", "/T", "/IM", "nexus-overlay.exe");
+        // Never let the sweep abort Finalize: a throw here would skip the wipe and the service restart.
+        try
+        {
+            var pids = new List<int>();
+            foreach (var sibling in OwnNexusExe.Siblings(OwnNexusExe.Known()))
+            {
+                pids.Add(sibling.Id);
+                sibling.Dispose();
+            }
+            var args = SiblingKillArgs(pids);
+            if (args.Length > 1)
+            {
+                ShellExecutor.RunExit("taskkill.exe", ShellExecutor.DefaultTimeoutMs, args);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[factory-reset] Nexus.exe sweep failed: {ex.Message}");
+        }
+    }
+#endif
+
+    /// <summary>taskkill arguments forcing exactly <paramref name="pids"/>; excludes this finalizer's own pid, which also runs as Nexus.exe.</summary>
+    internal static string[] SiblingKillArgs(IEnumerable<int> pids)
+    {
+        var args = new List<string> { "/F" };
+        foreach (var pid in pids)
+        {
+            if (pid == Environment.ProcessId)
+            {
+                continue;
+            }
+            args.Add("/PID");
+            args.Add(pid.ToString());
+        }
+        return args.ToArray();
+    }
+
+    /// <summary>Finalizer argv: flag, parent pid, optional reopen route (re-validated here).</summary>
+    internal static (bool Wipe, int ParentPid, string? ReopenRoute) ParseFinalizeArgs(string[] args) => (
+        args.Length > 0 && args[0] == FinalizeFlag,
+        args.Length > 1 && int.TryParse(args[1], out var p) ? p : 0,
+        args.Length > 2 ? ReopenRoute.Validate(args[2]) : null);
+
+    /// <summary>A process the finalizer waits on, so the wait and the force-kill are testable.</summary>
+    internal interface IWaitableProcess : IDisposable
+    {
+        bool WaitForExit(TimeSpan timeout);
+
+        void Kill();
+    }
+
+    private sealed class RealProcess : IWaitableProcess
+    {
+        private readonly Process _process;
+
+        internal RealProcess(Process process) => _process = process;
+
+        public bool WaitForExit(TimeSpan timeout) => _process.WaitForExit((int)timeout.TotalMilliseconds);
+
+        public void Kill() => _process.Kill();
+
+        public void Dispose() => _process.Dispose();
+    }
+
+    /// <summary>True only when the process's image path is read and equals this process's own; an unreadable path is not ours.</summary>
+    internal static bool IsOurImage(int pid)
+    {
+        try
+        {
+            return string.Equals(OwnNexusExe.ImagePathOf(pid), Environment.ProcessPath, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static IWaitableProcess? OpenProcess(int pid)
+    {
+        try { return new RealProcess(Process.GetProcessById(pid)); }
+        catch (ArgumentException) { return null; }
+    }
+
+    /// <summary>Longest the finalizer waits for the stopping service to exit by itself before it force-kills it.</summary>
+    internal static readonly TimeSpan ParentExitGrace = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long a force-killed parent gets to be reaped before the restart goes ahead anyway.</summary>
+    internal static readonly TimeSpan ParentExitAfterKill = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// Waits for the old service process to exit and force-kills it if it will not, so a process stuck in a driver call
+    /// cannot keep the service down. Returns true when the process is gone. Every step is logged.
+    /// </summary>
+    internal static bool EnsureParentGone(int pid, TimeSpan grace, TimeSpan afterKill, Func<int, IWaitableProcess?> open, Func<int, bool> isOurImage, Action<string> log)
+    {
+        if (pid <= 0)
+        {
+            return true;
+        }
+        IWaitableProcess? process;
+        try { process = open(pid); }
+        catch (Exception ex)
+        {
+            log($"[factory-reset] could not open pid {pid}: {ex.Message}");
+            return false;
+        }
+        if (process is null)
+        {
+            log($"[factory-reset] pid {pid} already gone");
+            return true;
+        }
+        using (process)
+        {
+            try
+            {
+                if (process.WaitForExit(grace))
+                {
+                    log($"[factory-reset] pid {pid} exited");
+                    return true;
+                }
+                // The pid could have been reused by an unrelated process, so only an image that is positively ours is killed.
+                if (!isOurImage(pid))
+                {
+                    log($"[factory-reset] pid {pid} still running after {grace.TotalSeconds:F0}s but its image is not this service; not killing it");
+                    return false;
+                }
+                log($"[factory-reset] pid {pid} still running after {grace.TotalSeconds:F0}s; force-killing it");
+                process.Kill();
+                var reaped = process.WaitForExit(afterKill);
+                log(reaped ? $"[factory-reset] pid {pid} killed" : $"[factory-reset] pid {pid} survived the kill for {afterKill.TotalSeconds:F0}s; continuing");
+                return reaped;
+            }
+            catch (Exception ex)
+            {
+                log($"[factory-reset] wait or kill of pid {pid} failed: {ex.Message}");
+                return false;
+            }
+        }
+    }
+
+    /// <summary>Runs <paramref name="start"/> until it succeeds or the attempts run out; the early failures are SCM still leaving STOP_PENDING. Returns the attempt that succeeded, or 0.</summary>
+    internal static int StartWithRetries(Func<int> start, int attempts, Action pause, Action<string> log)
+    {
+        for (var i = 1; i <= attempts; i++)
+        {
+            var code = start();
+            if (code == 0)
+            {
+                log($"[factory-reset] sc start succeeded on attempt {i}");
+                return i;
+            }
+            if (i == 1 || i % 10 == 0)
+            {
+                log($"[factory-reset] sc start attempt {i} exited {code}; retrying");
+            }
+            pause();
+        }
+        log($"[factory-reset] sc start failed after {attempts} attempts");
+        return 0;
+    }
+
+    /// <summary>Attempts the Windows restart makes at half a second each, long enough to cover SCM finishing a slow stop.</summary>
+    internal const int StartAttempts = 60;
 
     internal static void WaitForProcessExit(int pid, TimeSpan timeout)
     {
@@ -351,6 +488,17 @@ internal static class FactoryReset
         foreach (var root in Roots())
         {
             if (!Directory.Exists(root.Path)) continue;
+            if (root.PerUser)
+            {
+                // The finalizer runs as SYSTEM on folders a user controls: a junction in the way would
+                // redirect the delete, so such roots are skipped (static junctions only; see UserDataSafety).
+                // IsSafeUserTree never throws, so one hostile root cannot abort the sweep.
+                if (!UserDataSafety.IsSafeUserTree(root.Path))
+                {
+                    Console.Error.WriteLine($"[factory-reset] skipping {root.Path}: unreadable or behind a reparse point");
+                    continue;
+                }
+            }
             DeleteSettingsFiles(root.Path);
             try
             {
@@ -428,18 +576,13 @@ internal static class FactoryReset
     {
 #if WINDOWS
         // SCM owns the daemon. StopApplication left it STOPPED - a clean stop,
-        // not a failure, so the sc.exe recovery policy didn't fire. Start it
+        // not a failure (HostFaultTracker latches on stopping), so the sc.exe recovery policy didn't fire. Start it
         // again, retrying while SCM transitions out of STOP_PENDING.
-        for (var i = 0; i < 10; i++)
-        {
-            if (ShellExecutor.RunExit("sc.exe", ShellExecutor.DefaultTimeoutMs,
-                    "start", WindowsServiceInstaller.ServiceName) == 0)
-            {
-                return;
-            }
-            System.Threading.Thread.Sleep(500);
-        }
-        Console.Error.WriteLine("[factory-reset] sc start failed after retries");
+        StartWithRetries(
+            () => ShellExecutor.RunExit("sc.exe", ShellExecutor.DefaultTimeoutMs, "start", WindowsServiceInstaller.ServiceName),
+            StartAttempts,
+            () => System.Threading.Thread.Sleep(500),
+            Console.Error.WriteLine);
 #elif MACOS
         var uid = ShellExecutor.Run("/usr/bin/id", "-u").Trim();
         if (uid.Length > 0 && ShellExecutor.RunExit("/bin/launchctl", ShellExecutor.DefaultTimeoutMs,

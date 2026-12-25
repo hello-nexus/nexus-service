@@ -11,6 +11,7 @@ using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Lighting.Zones;
 using Nexus.Service.Peripherals.LianLi;
 using Nexus.Service.Persistence;
+using Nexus.Service.Platform;
 using RgbColor = Nexus.Service.Peripherals.Hyte.Np50.RgbColor;
 
 namespace Nexus.Service.Lighting;
@@ -59,11 +60,25 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
         }
     }
 
+    // The SL V2 ignores a command that follows the previous one too closely, so its hub spaces every write itself
+    // (fan control and the poll share the wire). 5 ms is the spacing a customer hub stopped dropping commits at.
+    // Custom streaming is left unspaced to keep its frame rate.
+    internal int FirmwareWriteGapMs { get; set; } = 5;
+
+    private void ApplyWriteGap(in LianLiFanProfile profile, bool custom)
+    {
+        var gap = profile.Family == LianLiFanFamily.SlV2 && !custom ? FirmwareWriteGapMs : 0;
+        if (_hub.MinWriteGapMs == gap) return;
+        _hub.MinWriteGapMs = gap;
+        ServiceLog.Info($"[lianli-lighting-writer] hub write gap set to {gap} ms");
+    }
+
     // Hub writes are synchronous HidD_SetFeature, each taking LianLiHub._lock that
     // fan control also takes, so a rejected commit backs off rather than
     // re-acquiring it once per channel write every tick against a silent hub.
     private const int RetryBaseMs = 1000;
     private const int RetryMaxMs = 30_000;
+    private const int BackoffReportMs = 1000;
 
     [DllImport("winmm.dll")] private static extern uint timeBeginPeriod(uint period);
     [DllImport("winmm.dll")] private static extern uint timeEndPeriod(uint period);
@@ -84,6 +99,14 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
     // Signature currently being attempted, so a retry is told apart from a settings change.
     private int? _pendingFirmwareSig;
 
+    /// <summary>Where this writer reports hub rejections.</summary>
+    internal LightingWriteHealth Health { get; set; } = LightingWriteHealth.Shared;
+
+    private long _lastBackoffReportMs = long.MinValue / 2;
+
+    // Set by a tick that reaches a command still waiting on a retry it will make.
+    private bool _retryPending;
+
     // Independent windows: a hub that rejects its attach commands must not gate
     // custom-mode streaming, which does not depend on them landing.
     private readonly RetryWindow _initRetry = new();
@@ -103,7 +126,26 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
     private long _argbReleasedAtMs;
     private int _argbRecommitsDone = ArgbReleaseRecommitMs.Length;
 
+    // SL V2 only: a port misses an apply that lands right after a latch, so changes are held until still, applies keep apart, each is repeated once.
+    internal int SlV2SettleMs { get; set; } = 150;
+    internal int SlV2RepeatMs { get; set; } = 500;
+    private int _debounceSig;
+    private long _debounceSinceMs = long.MinValue;
+    private long _quietUntilMs;
+    private long _repeatAtMs;
+    private bool _repeating;
+
+    // SL V2 only. A hub just powered on takes seconds to answer, and a commit sent before that is lost without any error,
+    // so an apply made before the hub's first answer is repeated once it has answered, or when it never does.
+    private const long ReadyGiveUpMs = 30_000;
+    private long _readyWaitSinceMs;
+    private bool _appliedBeforeReady;
+    private bool _reappliedForReady;
+
     private bool _customMergeCleared;
+    // The hub may be playing a merged effect; one without a merge-off command exits it by per-port commits. Unknown state counts as merged.
+    private bool _mergeMaybeActive;
+    private readonly RetryWindow _mergeExitRetry = new();
     private int _resumeEpochSeen;
     private long _lastCustomFrameMs = long.MinValue / 2;
 
@@ -193,6 +235,13 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
 
     internal void Tick()
     {
+        _retryPending = false;
+        TickCore();
+        ReportStillRejecting();
+    }
+
+    private void TickCore()
+    {
         if (!_gates.Lighting) return;
         if (!_hub.IsConnected)
         {
@@ -214,6 +263,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
         var ls = LianLiHubSet.LightingOf(settings.Devices, _hub.DeviceId);
         var fans = LianLiHubSet.FansOf(settings.Devices, _hub.DeviceId);
         var profile = _hub.Profile;
+        ApplyWriteGap(profile, ls.Mode == "custom");
         var argbSync = profile.PlaysArgbInput(ls.ArgbSync);
         if (_argbSyncSent != argbSync && !_argbSyncRetry.BackingOff(NowMs()))
         {
@@ -224,6 +274,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
                 // Leaving ARGB sync, the release left every channel black: re-commit.
                 _lastFirmwareSig = null;
                 _customMergeCleared = false;
+                _mergeExitRetry.Reset();
                 if (!argbSync)
                 {
                     _argbReleasedAtMs = NowMs();
@@ -235,6 +286,10 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
                 NoteFailure(_argbSyncRetry, "ARGB sync");
             }
         }
+        if (_argbSyncSent != argbSync && _argbSyncRetry.Streak > 0)
+        {
+            _retryPending = true;
+        }
         if (!argbSync && _argbRecommitsDone < ArgbReleaseRecommitMs.Length)
         {
             var sinceRelease = NowMs() - _argbReleasedAtMs;
@@ -244,6 +299,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
                 _argbRecommitsDone++;
                 _lastFirmwareSig = null;
                 _customMergeCleared = false;
+                _mergeExitRetry.Reset();
             }
         }
         if (argbSync)
@@ -259,7 +315,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
         var devices = _engine.Devices;
         if (devices.Length == 0) return;
 
-        var globalBrightness = MasterBrightness.Effective(settings.Lighting);
+        var globalBrightness = MasterBrightness.Resolve(settings);
 
         // A rejected init is retried on its own window but never aborts the tick:
         // pre-retry this was fire-and-forget, and custom mode streams without it.
@@ -269,12 +325,21 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
             {
                 NoteSuccess(_initRetry, "hub init");
                 _hubInitialised = true;
+                if (profile.Family == LianLiFanFamily.SlV2)
+                {
+                    ServiceLog.Info($"[lianli-lighting-writer] attach state: mode={ls.Mode} merge={ls.Merge} argbSyncSetting={ls.ArgbSync} argbSyncSentToHub={_argbSyncSent} (the hub's own sync state is never read) fans={fans.Port0Fans},{fans.Port1Fans},{fans.Port2Fans},{fans.Port3Fans}");
+                }
             }
             else
             {
                 NoteFailure(_initRetry, "hub init");
             }
         }
+        if (!_hubInitialised && _initRetry.Streak > 0)
+        {
+            _retryPending = true;
+        }
+        ReapplyWhenHubAnswers(profile);
         var comp = LianLiZoneSupport.ReadComposition(settings, _hub.DeviceId);
         var composed = LianLiZoneSupport.Compose(_hub.DeviceId, profile, comp, fans);
 
@@ -292,12 +357,39 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
             // and its backoff with it so a stale deadline cannot gate that switch.
             _lastFirmwareSig = null;
             _pendingFirmwareSig = null;
+            _repeatAtMs = 0;
+            _debounceSinceMs = long.MinValue;
             _commitRetry.Reset();
             // A merged firmware effect outlives per-channel custom commits too.
-            if (!_customMergeCleared && profile.SupportsMerge && _hub.SendStopMerge())
+            if (!_customMergeCleared && profile.ExplicitMergeControl && _hub.SendStopMerge())
             {
                 Thread.Sleep(MergeOffSettleMs);
                 _customMergeCleared = true;
+            }
+            else if (_mergeMaybeActive && !profile.ExplicitMergeControl)
+            {
+                if (_mergeExitRetry.BackingOff(NowMs()))
+                {
+                    _retryPending = true;
+                }
+                else
+                {
+                    var zones = new List<IReadOnlyList<ResolvedZone>>(composed.Count);
+                    foreach (var device in composed)
+                    {
+                        zones.Add(ZoneResolution.Resolve(device.Structure, settings));
+                    }
+                    if (ExitMergeByPortCommits(profile, ParkMask(composed, zones, settings.Devices.UncontrolledLightingDevices, profile, groupless: false), latch: true))
+                    {
+                        NoteSuccess(_mergeExitRetry, "merge exit");
+                        _mergeMaybeActive = false;
+                    }
+                    else
+                    {
+                        NoteFailure(_mergeExitRetry, "merge exit");
+                        _retryPending = true;
+                    }
+                }
             }
             TickCustom(settings, devices, globalBrightness, composed, profile);
             return;
@@ -328,10 +420,31 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
         // One merged animation cannot honour per-port control, so any excluded port keeps the per-port commit.
         var merged = ls.Merge && mode.MergesOn(profile) && !(ls.InnerRing is not null && ls.OuterRing is not null)
             && !AnyDeviceExcluded(composed, settings);
-        var sig = ComputeFirmwareSig(ls, merged, globalBrightness, composed, profile, settings.Devices.DisabledLightingDevices, uncontrolled, _firmwareZonesByDevice);
+        var sig = ComputeFirmwareSig(ls, merged, globalBrightness, composed, profile, settings.Devices.DisabledLightingDevices, uncontrolled, _firmwareZonesByDevice, settings.Devices.LightingDevicePrefs);
+        var settling = profile.Family == LianLiFanFamily.SlV2 && SlV2SettleMs > 0;
+        if (settling && _repeatAtMs != 0 && _lastFirmwareSig.HasValue && sig == _lastFirmwareSig.Value
+            && NowMs() >= _repeatAtMs && NowMs() >= _quietUntilMs)
+        {
+            _repeatAtMs = 0;
+            _repeating = true;
+            _lastFirmwareSig = null;
+        }
         if (_lastFirmwareSig.HasValue && sig == _lastFirmwareSig.Value)
         {
+            _debounceSinceMs = long.MinValue;
             return;
+        }
+        if (settling && !_repeating)
+        {
+            if (_debounceSig != sig || _debounceSinceMs == long.MinValue)
+            {
+                _debounceSig = sig;
+                _debounceSinceMs = NowMs();
+            }
+            if (NowMs() - _debounceSinceMs < SlV2SettleMs || NowMs() < _quietUntilMs)
+            {
+                return;
+            }
         }
 
         if (_pendingFirmwareSig != sig)
@@ -342,21 +455,65 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
         }
         else if (_commitRetry.BackingOff(NowMs()))
         {
+            _retryPending = true;
             return;
         }
 
+        if (merged)
+        {
+            _mergeMaybeActive = true;
+        }
+        if (profile.Family == LianLiFanFamily.SlV2)
+        {
+            _hub.Trace.BeginApply($"mode={mode.Key} merged={merged} repeat={_repeating} mergeMaybeActive={_mergeMaybeActive}");
+        }
         var committed = merged
-            ? CommitMergedMode(ls, mode, globalBrightness, composed, profile, settings.Devices.DisabledLightingDevices, fans)
-            : CommitFirmwareMode(ls, mode, globalBrightness, composed, profile, settings.Devices.DisabledLightingDevices, uncontrolled, _firmwareZonesByDevice);
+            ? CommitMergedMode(ls, mode, globalBrightness, composed, profile, settings.Devices.DisabledLightingDevices, fans, settings.Devices.LightingDevicePrefs)
+            : CommitFirmwareMode(ls, mode, globalBrightness, composed, profile, settings.Devices.DisabledLightingDevices, uncontrolled, _firmwareZonesByDevice, settings.Devices.LightingDevicePrefs);
         if (committed)
         {
             NoteSuccess(_commitRetry, "firmware commit");
             _lastFirmwareSig = sig;
+            if (profile.Family == LianLiFanFamily.SlV2 && !_reappliedForReady && !_hub.State.FirmwareAnswered)
+            {
+                if (!_appliedBeforeReady)
+                {
+                    _readyWaitSinceMs = NowMs();
+                }
+                _appliedBeforeReady = true;
+            }
+            if (settling)
+            {
+                _quietUntilMs = NowMs() + SlV2SettleMs;
+                _repeatAtMs = _repeating || merged ? 0 : NowMs() + SlV2RepeatMs;
+                _debounceSinceMs = long.MinValue;
+            }
         }
         else
         {
             NoteFailure(_commitRetry, "firmware commit");
         }
+        _repeating = false;
+    }
+
+    private void ReapplyWhenHubAnswers(in LianLiFanProfile profile)
+    {
+        if (!_appliedBeforeReady || profile.Family != LianLiFanFamily.SlV2)
+        {
+            return;
+        }
+        var answered = _hub.State.FirmwareAnswered;
+        if (!answered && NowMs() - _readyWaitSinceMs < ReadyGiveUpMs)
+        {
+            return;
+        }
+        _appliedBeforeReady = false;
+        _reappliedForReady = true;
+        _lastFirmwareSig = null;
+        _customMergeCleared = false;
+        _mergeMaybeActive = profile.SupportsMerge && !profile.ExplicitMergeControl;
+        _mergeExitRetry.Reset();
+        ServiceLog.Info($"[lianli-lighting-writer] re-applying: the last apply was made before the hub answered (answered now: {answered})");
     }
 
     // The hub loses commanded LED state on USB re-enumeration and across sleep,
@@ -365,6 +522,12 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
     // re-asserts for the same reason.
     private void ForgetHubState()
     {
+        _appliedBeforeReady = false;
+        _reappliedForReady = false;
+        _repeatAtMs = 0;
+        _repeating = false;
+        _quietUntilMs = 0;
+        _debounceSinceMs = long.MinValue;
         _lastFirmwareSig = null;
         _pendingFirmwareSig = null;
         _hubInitialised = false;
@@ -372,6 +535,8 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
         _argbRecommitsDone = ArgbReleaseRecommitMs.Length;
         _argbSyncRetry.Reset();
         _customMergeCleared = false;
+        _mergeMaybeActive = false;
+        _mergeExitRetry.Reset();
         _initRetry.Reset();
         _commitRetry.Reset();
     }
@@ -407,6 +572,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
     private void NoteFailure(RetryWindow window, string what)
     {
         window.Fail(NowMs());
+        Health.NoteFailure(_hub.DeviceId, _hub.DeviceId);
         if (window.Streak == 1)
         {
             Console.Error.WriteLine(
@@ -414,8 +580,25 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
         }
     }
 
+    /// <summary>The retry backoff outlasts the tracker's quiet limit, so a command still waiting on a retry is re-reported at a fixed interval until a write lands or the command is no longer wanted.</summary>
+    private void ReportStillRejecting()
+    {
+        if (!_retryPending)
+        {
+            return;
+        }
+        var now = NowMs();
+        if (now - _lastBackoffReportMs < BackoffReportMs)
+        {
+            return;
+        }
+        _lastBackoffReportMs = now;
+        Health.NoteFailure(_hub.DeviceId, _hub.DeviceId);
+    }
+
     private void NoteSuccess(RetryWindow window, string what)
     {
+        Health.NoteSuccess(_hub.DeviceId, _hub.DeviceId);
         if (window.Streak > 0)
         {
             Console.WriteLine(
@@ -427,6 +610,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
     /// <summary>Attach-time commands; returns false on the first rejected write so the caller retries the whole sequence.</summary>
     private bool InitialiseHub(in LianLiFanProfile profile, LianLiSettings fans)
     {
+        _mergeMaybeActive = profile.SupportsMerge && !profile.ExplicitMergeControl;
         if (profile.ClearMergeOnAttach)
         {
             if (!_hub.SendStopMerge()) return false;
@@ -444,7 +628,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
     private void TickCustom(
         NexusSettings settings,
         DeviceFrame[] devices,
-        float globalBrightness,
+        MasterLevel globalBrightness,
         List<ComposedDevice> composed,
         in LianLiFanProfile profile)
     {
@@ -465,7 +649,12 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
         if (paced)
         {
             var nowMs = NowMs();
-            if (nowMs - _lastCustomFrameMs < SlInfinityFrameIntervalMs(ports) - PacingSlackMs) return;
+            if (nowMs - _lastCustomFrameMs < SlInfinityFrameIntervalMs(ports) - PacingSlackMs)
+            {
+                // No frame goes out on a paced tick, so the last one stays on show.
+                HoldLive(_engine.Live, _customZones, uncontrolled);
+                return;
+            }
             _lastCustomFrameMs = nowMs;
         }
 
@@ -482,7 +671,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
             }
             SegmentFrameComposer.EnsureBuffers(structure, ref _segmentBuffers);
             SegmentFrameComposer.Compose(
-                structure, zones, devices, disabled, uncontrolled, prefs, globalBrightness, 1.0, nowTicks, _identify, _segmentBuffers);
+                structure, zones, devices, disabled, uncontrolled, prefs, globalBrightness, 1.0, nowTicks, _identify, _segmentBuffers, _engine.Live);
 
             for (var seg = 0; seg < structure.Segments.Count; seg++)
             {
@@ -521,22 +710,45 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
         }
     }
 
+    // A group handed back to firmware shows nothing; the rest keep their last frame on show.
+    internal static void HoldLive(LiveLedSink live, IReadOnlyList<IReadOnlyList<ResolvedZone>> groups, IReadOnlyList<string> uncontrolled)
+    {
+        foreach (var held in groups)
+        {
+            if (ZoneResolution.IsFullyUncontrolled(held, uncontrolled))
+            {
+                live.ReportNoneZones(held);
+            }
+            else
+            {
+                live.TouchZones(held);
+            }
+        }
+    }
+
     /// <summary>Commits the firmware animation on every controlled channel; returns false on the first rejected write, leaving the signature unlatched so the next attempt re-sends every channel.</summary>
     private bool CommitFirmwareMode(
         LianLiLightingSettings ls,
         LianLiModeInfo mode,
-        float globalBrightness,
+        MasterLevel globalBrightness,
         List<ComposedDevice> composed,
         in LianLiFanProfile profile,
         IReadOnlyList<string> disabled,
         IReadOnlyList<string> uncontrolled,
-        List<IReadOnlyList<ResolvedZone>> zonesByDevice)
+        List<IReadOnlyList<ResolvedZone>> zonesByDevice,
+        Dictionary<string, LightingDevicePreference> prefs)
     {
         // Per-channel commits do not exit a merged effect; only merge-off does (the identity merge order does not).
-        if (profile.SupportsMerge)
+        if (profile.ExplicitMergeControl)
         {
             if (!_hub.SendStopMerge()) return false;
             Thread.Sleep(MergeOffSettleMs);
+        }
+        else if (_mergeMaybeActive)
+        {
+            // The commits below end the merge on every port they reach; park ports with no fan group. An uncontrolled port is never written.
+            var park = ParkMask(composed, zonesByDevice, uncontrolled, profile, groupless: true);
+            if (!ExitMergeByPortCommits(profile, park, latch: false)) return false;
         }
 
         for (var i = 0; i < composed.Count; i++)
@@ -561,10 +773,14 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
                     var ledsPerFan = profile.LedsPerFanForChannel(ch);
                     var effectByte = effect.Mode.EffectByte;
                     var perFan = effectByte is LianLiProtocol.EffectStatic or LianLiProtocol.EffectBreathing;
-                    var byteCount = FillPaletteBuffer(_channelBuf, effect.Mode, effect.Colors, numFans, ledsPerFan, perFan, profile.PaletteSlotsPerFan);
+                    var byteCount = FillPaletteBuffer(_channelBuf, effect.Mode, effect.Colors, numFans, ledsPerFan, perFan, profile.PaletteSlotsPerFan, OrderForSegment(prefs, zonesByDevice[i], seg));
                     var speedByte = LianLiLightingModes.SpeedCodes[Math.Clamp(effect.Speed, 0, 4)];
                     var dirByte = LianLiLightingModes.DirectionByte(effect.Direction);
                     var brightnessByte = DeviceBrightnessByte(device, effect.Brightness, globalBrightness, disabled);
+                    if (profile.ScalesStaticColors && effectByte == LianLiProtocol.EffectStatic)
+                    {
+                        ScaleByBrightness(_channelBuf.AsSpan(0, byteCount), brightnessByte);
+                    }
                     if (profile.StartActionPerFrame)
                     {
                         if (!_hub.SendStartAction(ch / profile.ChannelsPerPort, numFans)) return false;
@@ -583,23 +799,70 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
         // apply, after every port, exactly as L-Connect does.
         if (!_hub.SendFrameSync()) return false;
         Settle();
+        _mergeMaybeActive = false;
+        _mergeExitRetry.Reset();
         return true;
+    }
+
+    /// <summary>Darkens ports with a zeroed color buffer and a Static commit, the only way off a merged effect on a hub without a merge-off command; Static ignores the brightness byte.</summary>
+    private bool ExitMergeByPortCommits(in LianLiFanProfile profile, bool[]? parkPort, bool latch)
+    {
+        for (var p = 0; p < LianLiProtocol.PortCount; p++)
+        {
+            if (parkPort is not null && !parkPort[p]) continue;
+            var ch = p * profile.ChannelsPerPort;
+            Array.Clear(_channelBuf);
+            if (!_hub.SendColorData(ch, _channelBuf.AsSpan(0, profile.MaxFans * profile.LedsPerFanForChannel(ch) * 3))) return false;
+            Settle();
+            if (!_hub.SendModeCommit(ch, LianLiProtocol.EffectStatic, LianLiProtocol.SpeedDefault, LianLiProtocol.DirectionDefault, LianLiLightingModes.BrightnessCodes[0])) return false;
+            Settle();
+        }
+        if (!latch) return true;
+        if (!_hub.SendFrameSync()) return false;
+        Settle();
+        return true;
+    }
+
+    /// <summary>Ports to darken on a merge exit: those with no fan group, or those with a controlled one. A fully uncontrolled port is never in the mask.</summary>
+    private static bool[] ParkMask(List<ComposedDevice> composed, List<IReadOnlyList<ResolvedZone>> zonesByDevice, IReadOnlyList<string> uncontrolled, in LianLiFanProfile profile, bool groupless)
+    {
+        var carried = new bool[LianLiProtocol.PortCount];
+        var controlled = new bool[LianLiProtocol.PortCount];
+        for (var i = 0; i < composed.Count; i++)
+        {
+            var free = !ZoneResolution.IsFullyUncontrolled(zonesByDevice[i], uncontrolled);
+            foreach (var channels in composed[i].SegmentChannels)
+            {
+                foreach (var ch in channels)
+                {
+                    carried[ch / profile.ChannelsPerPort] = true;
+                    controlled[ch / profile.ChannelsPerPort] |= free;
+                }
+            }
+        }
+        var mask = new bool[LianLiProtocol.PortCount];
+        for (var p = 0; p < mask.Length; p++)
+        {
+            mask[p] = groupless ? !carried[p] : controlled[p];
+        }
+        return mask;
     }
 
     /// <summary>
     /// One animation across every port. Firmware sequence: port order, each
-    /// port's fan count, every channel but 0 parked dark, then the palette and
-    /// merged effect on channel 0, with no frame sync after. Returns false on
+    /// port's fan count, other channels parked dark where the firmware needs it,
+    /// then the palette and merged effect on channel 0, with no frame sync after. Returns false on
     /// the first rejected write.
     /// </summary>
     private bool CommitMergedMode(
         LianLiLightingSettings ls,
         LianLiModeInfo mode,
-        float globalBrightness,
+        MasterLevel globalBrightness,
         List<ComposedDevice> composed,
         in LianLiFanProfile profile,
         IReadOnlyList<string> disabled,
-        LianLiSettings fans)
+        LianLiSettings fans,
+        Dictionary<string, LightingDevicePreference> prefs)
     {
         if (composed.Count == 0) return true;
         var anchor = composed[0];
@@ -623,13 +886,13 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
             if (!_hub.SetQuantity(p, LianLiZoneSupport.ClampFans(fans.GetFans(p), profile))) return false;
             Settle();
         }
-        for (var ch = LianLiProtocol.PortCount * profile.ChannelsPerPort - 1; ch >= 1; ch--)
+        for (var ch = LianLiProtocol.PortCount * profile.ChannelsPerPort - 1; profile.ExplicitMergeControl && ch >= 1; ch--)
         {
             var off = LianLiLightingModes.BrightnessCodes[0];
             if (!_hub.SendModeCommit(ch, LianLiProtocol.EffectMergeIdle, LianLiProtocol.SpeedDefault, LianLiProtocol.DirectionDefault, off)) return false;
             Settle();
         }
-        var paletteBytes = FillPaletteBuffer(_channelBuf, mode, ls.Colors, profile.MaxFans, profile.LedsPerFanForChannel(0), perFan: false, profile.PaletteSlotsPerFan);
+        var paletteBytes = FillPaletteBuffer(_channelBuf, mode, ls.Colors, profile.MaxFans, profile.LedsPerFanForChannel(0), perFan: false, profile.PaletteSlotsPerFan, FirstOrderOfAll(prefs, _firmwareZonesByDevice));
         if (!_hub.SendColorData(0, _channelBuf.AsSpan(0, paletteBytes))) return false;
         Settle();
         if (!_hub.SendModeCommit(0, mode.MergedEffectByte, speedByte, dirByte, brightnessByte)) return false;
@@ -676,13 +939,23 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
         return Math.Clamp(fans, 1, profile.MaxFans);
     }
 
+    internal static void ScaleByBrightness(Span<byte> colors, byte brightnessByte)
+    {
+        var step = Array.IndexOf(LianLiLightingModes.BrightnessCodes, brightnessByte);
+        var factor = step < 0 ? 1.0 : step / (double)(LianLiLightingModes.BrightnessCodes.Length - 1);
+        for (var i = 0; i < colors.Length; i++)
+        {
+            colors[i] = (byte)Math.Floor(colors[i] * factor);
+        }
+    }
+
     private static byte DeviceBrightnessByte(
         ComposedDevice device,
         int brightness,
-        float globalBrightness,
+        MasterLevel globalBrightness,
         IReadOnlyList<string> disabled)
     {
-        if (globalBrightness <= 0f)
+        if (globalBrightness.Level <= 0f)
         {
             return LianLiLightingModes.BrightnessCodes[0];
         }
@@ -690,7 +963,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
         {
             return LianLiLightingModes.BrightnessCodes[0];
         }
-        var idx = (int)Math.Round(Math.Min((double)brightness, globalBrightness * 4.0));
+        var idx = (int)Math.Round(globalBrightness.CombineSteps(brightness, 4.0));
         return LianLiLightingModes.BrightnessCodes[Math.Clamp(idx, 0, 4)];
     }
 
@@ -709,12 +982,61 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
         return false;
     }
 
+    // Cards and prefs are keyed by zone id, so the order of a segment is the
+    // first non-RGB order of the zones whose slices cover it (custom partitions and split rings
+    // both have zone ids that differ from the device id).
+    internal static string? OrderForSegment(Dictionary<string, LightingDevicePreference> prefs, IReadOnlyList<ResolvedZone> zones, int segment)
+    {
+        foreach (var zone in zones)
+        {
+            foreach (var slice in zone.Slices)
+            {
+                if (slice.Segment == segment)
+                {
+                    var order = DeviceColorAdjust.OrderOf(prefs, zone.Id);
+                    if (DeviceColorAdjust.NormalizeOrder(order) is not (null or "RGB"))
+                    {
+                        return order;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /// <summary>The first non-RGB order across every member device, for the one merged animation.</summary>
+    internal static string? FirstOrderOfAll(Dictionary<string, LightingDevicePreference> prefs, List<IReadOnlyList<ResolvedZone>> zonesByDevice)
+    {
+        foreach (var zones in zonesByDevice)
+        {
+            if (FirstOrder(prefs, zones) is { } order)
+            {
+                return order;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>The first non-RGB order among a device's zones, for a look that cannot split per zone.</summary>
+    internal static string? FirstOrder(Dictionary<string, LightingDevicePreference> prefs, IReadOnlyList<ResolvedZone> zones)
+    {
+        foreach (var zone in zones)
+        {
+            var order = DeviceColorAdjust.OrderOf(prefs, zone.Id);
+            if (DeviceColorAdjust.NormalizeOrder(order) is not (null or "RGB"))
+            {
+                return order;
+            }
+        }
+        return null;
+    }
+
     // perFan: colour i fills fan i's whole ring (cycling when fewer colours than
     // fans). Otherwise each fan carries the palette in its own run of slots,
     // missing colours black. No user colours means the mode's defaults. Input
     // colours are RGB; SendColorData applies the R,B,G wire swap. Returns the
     // bytes filled.
-    private static int FillPaletteBuffer(byte[] buf, LianLiModeInfo mode, IReadOnlyList<string> colors, int numFans, int ledsPerFan, bool perFan, int slotsPerFan)
+    private static int FillPaletteBuffer(byte[] buf, LianLiModeInfo mode, IReadOnlyList<string> colors, int numFans, int ledsPerFan, bool perFan, int slotsPerFan, string? order)
     {
         Array.Clear(buf);
         var corners = mode.CornerPalette;
@@ -737,6 +1059,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
                 for (var led = 0; led < ledsPerFan; led++)
                 {
                     var (r, g, b) = ParseHexColor(source[led * CornersPerFan / ledsPerFan % count]);
+                    DeviceColorAdjust.ReorderChannels(order, ref r, ref g, ref b);
                     Put(buf, fanIdx * ledsPerFan + led, r, g, b);
                 }
                 continue;
@@ -744,6 +1067,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
             if (perFan)
             {
                 var (r, g, b) = ParseHexColor(source[fanIdx % count]);
+                DeviceColorAdjust.ReorderChannels(order, ref r, ref g, ref b);
                 for (var led = 0; led < ledsPerFan; led++)
                 {
                     Put(buf, fanIdx * ledsPerFan + led, r, g, b);
@@ -753,6 +1077,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
             for (var j = 0; j < slotsPerFan && j < count; j++)
             {
                 var (r, g, b) = ParseHexColor(source[j]);
+                DeviceColorAdjust.ReorderChannels(order, ref r, ref g, ref b);
                 Put(buf, fanIdx * slotsPerFan + j, r, g, b);
             }
         }
@@ -828,12 +1153,13 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
     private static int ComputeFirmwareSig(
         LianLiLightingSettings ls,
         bool merged,
-        float globalBrightness,
+        MasterLevel globalBrightness,
         List<ComposedDevice> composed,
         in LianLiFanProfile profile,
         IReadOnlyList<string> disabled,
         IReadOnlyList<string> uncontrolled,
-        List<IReadOnlyList<ResolvedZone>> zonesByDevice)
+        List<IReadOnlyList<ResolvedZone>> zonesByDevice,
+        Dictionary<string, LightingDevicePreference> prefs)
     {
         var hc = new HashCode();
         hc.Add(ls.Mode);
@@ -863,6 +1189,7 @@ public sealed class LianLiLightingFrameWriter : IHostedService, IDisposable
             hc.Add(DeviceBrightnessByte(device, ls.Brightness, globalBrightness, disabled));
             for (var seg = 0; seg < device.SegmentChannels.Count; seg++)
             {
+                hc.Add(OrderForSegment(prefs, zonesByDevice[i], seg));
                 foreach (var ch in device.SegmentChannels[seg])
                 {
                     hc.Add(ch);

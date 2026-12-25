@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Nexus.Service.Devices;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Lighting.Mappings;
@@ -73,11 +74,65 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
     /// </summary>
     public void OnHubStateUpdated()
     {
+        MigrateFlexZones();
+        MigrateLancool217();
         var sig = BuildSignature();
         if (sig == _lastSignature) return;
         _lastSignature = sig;
         WireNewStrimers();
         try { DevicesChanged?.Invoke(); } catch { /* swallow subscriber failures */ }
+    }
+
+    // First sight of a bound SL-INF Flex chain moves its saved zone data to the real zones.
+    private void MigrateFlexZones()
+    {
+        List<string>? pending = null;
+        var done = _store.Load().Devices.LianLiWireless.FlexZonesMigrated;
+        foreach (var fan in _hub.State.Fans)
+        {
+            if (fan.BoundToUs && !fan.Stale && fan.FanCount > 0 && FlexFamilyOf(fan) == FlexFamily.SlInfFlex
+                && !done.Contains(fan.Mac, StringComparer.OrdinalIgnoreCase))
+            {
+                (pending ??= new()).Add(fan.Mac);
+            }
+        }
+        if (pending is null) return;
+        _store.Update(s =>
+        {
+            foreach (var mac in pending)
+            {
+                if (Slv3FlexZoneMigration.Apply(s, mac))
+                {
+                    ServiceLog.Info($"[lianli-wireless] {mac}: saved zone data moved to Center/Inner/Outer");
+                }
+            }
+        });
+    }
+
+    // First sight of a bound LANCOOL 217 chain clears what the old two-ring fan build saved for it.
+    private void MigrateLancool217()
+    {
+        List<string>? pending = null;
+        var done = _store.Load().Devices.LianLiWireless.Lancool217Migrated;
+        foreach (var fan in _hub.State.Fans)
+        {
+            if (fan.BoundToUs && !fan.Stale && Slv3Protocol.IsLancool217DevType((byte)fan.DevType)
+                && !done.Contains(fan.Mac, StringComparer.OrdinalIgnoreCase))
+            {
+                (pending ??= new()).Add(fan.Mac);
+            }
+        }
+        if (pending is null) return;
+        _store.Update(s =>
+        {
+            foreach (var mac in pending)
+            {
+                if (Slv3Lancool217Migration.Apply(s, mac))
+                {
+                    ServiceLog.Info($"[lianli-wireless] {mac}: saved two-ring state cleared for the LANCOOL 217 device");
+                }
+            }
+        });
     }
 
     // First sight of a bound Strimer wires its catalog product to the cable:
@@ -129,11 +184,16 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
     {
         if (!_hub.IsConnected) return "disconnected";
         var sb = new System.Text.StringBuilder("connected");
-        var chains = _store.Load().Devices.LianLiWireless.Chains;
+        var settings = _store.Load();
+        var chains = settings.Devices.LianLiWireless.Chains;
         foreach (var fan in _hub.State.Fans)
         {
             if (!fan.BoundToUs) continue;
             var argb = PlaysMotherboardArgb(fan, chains) ? ":argb" : "";
+            if (FlexFamilyOf(fan) == FlexFamily.TlFlex && settings.Devices.FlexUnits.TryGetValue(fan.Mac, out var flexLook) && flexLook.UpDownSwap)
+            {
+                argb += ":swap";
+            }
             // FanType is part of the signature because the family sets the LED
             // count: a chain first seen with a starved beacon (fans_type all 0,
             // Unknown family) rebuilds once the real subtype arrives. DevType
@@ -158,7 +218,7 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
             var reason = playsArgb ? LightingDevice.ReasonArgbInput : null;
             foreach (var structure in BuildStructures(playsArgb))
             {
-                var iconType = IsStrimerStructure(structure) ? "ledstrip" : IsHydroShiftStructure(structure) ? "cooler" : "fan";
+                var iconType = IsStrimerStructure(structure) || IsLancool217Structure(structure) ? "ledstrip" : IsHydroShiftStructure(structure) ? "cooler" : "fan";
                 foreach (var zone in ZoneResolution.Resolve(structure, settings))
                 {
                     resp.Devices.Add(BuildCard(structure, zone, slot++, settings, iconType, reason));
@@ -372,16 +432,14 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
     private List<DeviceStructure> BuildStructures(bool playsArgb)
     {
         var structures = new List<DeviceStructure>();
-        var chains = _store.Load().Devices.LianLiWireless.Chains;
+        var settings = _store.Load();
+        var chains = settings.Devices.LianLiWireless.Chains;
         foreach (var fan in _hub.State.Fans)
         {
-            if (!fan.BoundToUs) continue;
-            // A chain playing its motherboard ARGB input is not engine driven.
-            if (PlaysMotherboardArgb(fan, chains) != playsArgb) continue;
+            if (ExclusionReason(fan, chains, playsArgb) is not null) continue;
             if (Slv3Protocol.IsStrimerDevType((byte)fan.DevType))
             {
-                var ledCount = StrimerLedCountFor((byte)fan.DevType);
-                if (ledCount > 0) structures.Add(BuildStrimerStructure(fan, ledCount));
+                structures.Add(BuildStrimerStructure(fan, StrimerLedCountFor((byte)fan.DevType)));
                 continue;
             }
             if (Slv3Protocol.IsHydroShiftDevType((byte)fan.DevType))
@@ -389,10 +447,28 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
                 structures.Add(BuildHydroShiftStructure(fan));
                 continue;
             }
-            if (fan.FanCount <= 0) continue;
-            structures.Add(BuildStructure(fan));
+            if (Slv3Protocol.IsLancool217DevType((byte)fan.DevType))
+            {
+                structures.Add(BuildLancool217Structure(fan));
+                continue;
+            }
+            structures.Add(BuildStructure(fan, settings.Devices.FlexUnits.TryGetValue(fan.Mac, out var look) && look.UpDownSwap));
         }
         return structures;
+    }
+
+    /// <summary>The single filter behind <see cref="BuildStructures()"/>: why a chain gets no structure, or null when it gets one.</summary>
+    internal static string? ExclusionReason(Slv3FanInfo fan, IReadOnlyDictionary<string, LianLiWirelessChainLighting> chains, bool playsArgb = false)
+    {
+        if (!fan.BoundToUs) return "BoundToUs=false";
+        // A chain playing its motherboard ARGB input is not engine driven.
+        if (PlaysMotherboardArgb(fan, chains) != playsArgb) return playsArgb ? "not on its motherboard ARGB input" : "on its motherboard ARGB input";
+        if (Slv3Protocol.IsStrimerDevType((byte)fan.DevType))
+        {
+            return StrimerLedCountFor((byte)fan.DevType) > 0 ? null : "strimer LED count unknown";
+        }
+        if (Slv3Protocol.IsHydroShiftDevType((byte)fan.DevType) || Slv3Protocol.IsLancool217DevType((byte)fan.DevType)) return null;
+        return fan.FanCount <= 0 ? "FanCount<=0" : null;
     }
 
     // Community mappings pool and auto-apply by card DeviceKey, which the
@@ -439,9 +515,48 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
     internal static bool IsHydroShiftStructure(DeviceStructure structure) =>
         string.Equals(structure.DeviceKey, HydroShiftDeviceKey, StringComparison.Ordinal);
 
-    /// <summary>True when the structure's one segment is the chain's wire buffer as-is: a Strimer cable or a HydroShift II.</summary>
+    private static readonly string Lancool217DeviceKey =
+        DeviceKeyComputer.ForFirstParty(Slv3Protocol.TxVendorId, Slv3Protocol.TxProductId, "wireless-lancool-217");
+
+    internal static bool IsLancool217Structure(DeviceStructure structure) =>
+        string.Equals(structure.DeviceKey, Lancool217DeviceKey, StringComparison.Ordinal);
+
+    /// <summary>True when the structure's one segment is the chain's wire buffer as-is: a Strimer cable, a HydroShift II or a LANCOOL 217.</summary>
     internal static bool IsSingleSegmentStructure(DeviceStructure structure) =>
-        IsStrimerStructure(structure) || IsHydroShiftStructure(structure);
+        IsStrimerStructure(structure) || IsHydroShiftStructure(structure) || IsLancool217Structure(structure);
+
+    private static DeviceStructure BuildLancool217Structure(Slv3FanInfo fan)
+    {
+        const string model = "LANCOOL 217";
+        const int ledCount = Slv3Protocol.Lancool217Leds;
+        var deviceId = DeviceIdFor(fan.Mac);
+        var structure = new DeviceStructure
+        {
+            DeviceId = deviceId,
+            Name = "Lian Li Wireless",
+            DeviceKey = Lancool217DeviceKey,
+        };
+        structure.Segments.Add(new StructureSegment
+        {
+            Index = 0,
+            Name = model,
+            LedCount = ledCount,
+            FrameLedCount = ledCount,
+            Resizable = false,
+            MaxLedCount = ledCount,
+            ZoneType = "linear",
+        });
+        structure.DefaultZones.Add(new DefaultZoneDef
+        {
+            Id = $"{deviceId}:lancool217",
+            Name = $"Lian Li Wireless - {model}",
+            RawName = model,
+            DeviceKey = Lancool217DeviceKey,
+            LegacyZoneIndex = -1,
+            Slices = { new ZoneSlice { Segment = 0, Start = 0, Count = ledCount } },
+        });
+        return structure;
+    }
 
     // The AIO's RGB frame is the pump head, then each fan wired to the AIO,
     // HydroShiftPumpLeds apiece (lian-li-linux rgb_zone_led_counts): one fixed
@@ -557,8 +672,80 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
     private static int LedsPerFan(Slv3FanInfo fan) =>
         Slv3Protocol.LedsPerFanFor(Slv3Protocol.ClassifyFanFamily((byte)fan.FanType));
 
-    private static DeviceStructure BuildStructure(Slv3FanInfo fan)
+    /// <summary>The Flex family of a chain, or null for any other fan.</summary>
+    internal static FlexFamily? FlexFamilyOf(Slv3FanInfo fan) => Slv3Protocol.ClassifyFanFamily((byte)fan.FanType) switch
     {
+        Slv3FanFamily.TlFlex => FlexFamily.TlFlex,
+        Slv3FanFamily.SlInfFlex => FlexFamily.SlInfFlex,
+        _ => null,
+    };
+
+    /// <summary>Zones of a Flex chain in segment order: the zone id suffix, the wired-Flex zone key and its label. TL keeps the inner and outer ids.</summary>
+    internal static (string Suffix, string Key, string Label)[] FlexZonesOf(FlexFamily family)
+    {
+        var keys = FlexLightingDeviceProvider.ZonesOf(family);
+        var zones = new (string, string, string)[keys.Count];
+        for (var i = 0; i < zones.Length; i++)
+        {
+            var suffix = family == FlexFamily.TlFlex ? (i == 0 ? "inner" : "outer") : keys[i];
+            zones[i] = (suffix, keys[i], FlexLightingDeviceProvider.ZoneLabel(keys[i]));
+        }
+        return zones;
+    }
+
+    /// <summary>Fans in a chain from its first segment's size; the segment layout depends on the family.</summary>
+    internal static int FanCountOf(DeviceStructure structure, Slv3FanInfo fan)
+    {
+        if (FlexFamilyOf(fan) is { } flex)
+        {
+            var first = FlexZonesOf(flex)[0];
+            var per = FlexProtocol.ZoneWireIndexes(flex, first.Key).Count;
+            return per > 0 ? structure.Segments[InnerSegment].LedCount / per : 0;
+        }
+        return structure.Segments[InnerSegment].LedCount / RingLedsFor(fan);
+    }
+
+    private static DeviceStructure BuildFlexStructure(Slv3FanInfo fan, FlexFamily flex, bool swap)
+    {
+        var deviceId = DeviceIdFor(fan.Mac);
+        var deviceKey = DeviceKeyComputer.ForFirstParty(Slv3Protocol.TxVendorId, Slv3Protocol.TxProductId, "wireless-fan");
+        var structure = new DeviceStructure { DeviceId = deviceId, Name = "Lian Li Wireless Fan", DeviceKey = deviceKey };
+        var zones = FlexZonesOf(flex);
+        for (var i = 0; i < zones.Length; i++)
+        {
+            var (suffix, key, label) = zones[i];
+            var total = FlexProtocol.ZoneWireIndexes(flex, key).Count * fan.FanCount;
+            var (u, v) = FlexFanLayout.ZonePositions(flex, key, fan.FanCount, swap);
+            structure.Segments.Add(new StructureSegment
+            {
+                Index = i,
+                Name = label,
+                LedCount = total,
+                FrameLedCount = total,
+                Resizable = false,
+                ZoneType = "linear",
+                DefaultU = u,
+                DefaultV = v,
+            });
+            structure.DefaultZones.Add(new DefaultZoneDef
+            {
+                Id = $"{deviceId}:{suffix}",
+                Name = $"Lian Li Wireless - {label}",
+                RawName = label,
+                DeviceKey = DeviceKeyComputer.ForFirstParty(Slv3Protocol.TxVendorId, Slv3Protocol.TxProductId, $"wireless-fan-{suffix}"),
+                LegacyZoneIndex = -1,
+                Slices = { new ZoneSlice { Segment = i, Start = 0, Count = total } },
+            });
+        }
+        return structure;
+    }
+
+    private static DeviceStructure BuildStructure(Slv3FanInfo fan, bool swap = false)
+    {
+        if (FlexFamilyOf(fan) is { } flexFamily)
+        {
+            return BuildFlexStructure(fan, flexFamily, swap && flexFamily == FlexFamily.TlFlex);
+        }
         var deviceId = DeviceIdFor(fan.Mac);
         var deviceKey = DeviceKeyComputer.ForFirstParty(Slv3Protocol.TxVendorId, Slv3Protocol.TxProductId, "wireless-fan");
         var ledsPerRing = RingLedsFor(fan);
@@ -569,12 +756,6 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
         var edgeBars = family is Slv3FanFamily.Slv3Led or Slv3FanFamily.Slv3Lcd && ledsPerRing == EdgeBarLeds + EdgeLineLeds;
         var (innerU, innerV) = edgeBars ? BuildEdgeBarUV(fan.FanCount, top: true) : BuildFanRingUV(fan.FanCount, InnerRadius, ledsPerRing);
         var (outerU, outerV) = edgeBars ? BuildEdgeBarUV(fan.FanCount, top: false) : BuildFanRingUV(fan.FanCount, OuterRadius, outerPerRing);
-        if (family is Slv3FanFamily.TlFlex or Slv3FanFamily.SlInfFlex)
-        {
-            var flex = family == Slv3FanFamily.TlFlex ? FlexFamily.TlFlex : FlexFamily.SlInfFlex;
-            (innerU, innerV) = FlexFanLayout.Positions(flex, fan.FanCount, 0, ledsPerRing);
-            (outerU, outerV) = FlexFanLayout.Positions(flex, fan.FanCount, ledsPerRing, outerPerRing);
-        }
         var innerName = edgeBars ? "Top" : "Inner Ring";
         var outerName = edgeBars ? "Bottom" : "Outer Ring";
 

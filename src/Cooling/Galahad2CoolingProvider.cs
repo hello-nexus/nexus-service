@@ -23,6 +23,9 @@ public sealed class Galahad2CoolingProvider : IFanControlProvider, ICoolingProvi
     // Tracks which channels are under software control; duties live in the hub snapshot.
     private bool _fanSw;
     private bool _pumpSw;
+    // A release leaves the last duty on the cooler, so anything ever written needs a safe duty at stop.
+    private bool _fanWritten;
+    private bool _pumpWritten;
 
     public Galahad2CoolingProvider(Galahad2Hub hub)
     {
@@ -141,6 +144,29 @@ public sealed class Galahad2CoolingProvider : IFanControlProvider, ICoolingProvi
         }
     }
 
+    public void HandBackForShutdown(TimeSpan budget)
+    {
+        bool fan;
+        bool pump;
+        lock (_ctrlLock)
+        {
+            fan = _fanWritten;
+            pump = _pumpWritten;
+        }
+        if (!_hub.IsConnected)
+        {
+            return;
+        }
+        if (pump && !_hub.SetPump(ShutdownHandBack.SafePumpDuty))
+        {
+            ServiceLog.Warn("[lianli-aio-cooling] shutdown pump hand-back returned false");
+        }
+        if (fan && !_hub.SetFan(ShutdownHandBack.SafeFanDuty))
+        {
+            ServiceLog.Warn("[lianli-aio-cooling] shutdown fan hand-back returned false");
+        }
+    }
+
     // Pump duty ramps to 0 during calibration, which would stop coolant flow.
     // Neither channel is calibrated; return empty.
     public Task<IReadOnlyList<FanCalibration>> CalibrateAsync(
@@ -232,6 +258,7 @@ public sealed class Galahad2CoolingProvider : IFanControlProvider, ICoolingProvi
         lock (_ctrlLock)
         {
             _fanSw = true;
+            _fanWritten = true;
         }
         if (!_hub.SetFan(duty))
         {
@@ -249,6 +276,7 @@ public sealed class Galahad2CoolingProvider : IFanControlProvider, ICoolingProvi
         lock (_ctrlLock)
         {
             _pumpSw = true;
+            _pumpWritten = true;
         }
         if (!_hub.SetPump(duty))
         {

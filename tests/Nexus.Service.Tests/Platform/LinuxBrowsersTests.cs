@@ -25,7 +25,7 @@ public class LinuxBrowsersTests
         Assert.Equal("/snap/bin/brave", candidates[1]);
     }
 
-    [Fact]
+    [NonWindowsFact]
     public void Candidates_SweepsEveryNameInEveryDirectory()
     {
         var candidates = LinuxBrowsers.Candidates(Curated, Dirs, Names);
@@ -66,7 +66,7 @@ public class LinuxBrowsersTests
     }
 
     // Bazzite ships Firefox as a system flatpak, Ubuntu as a snap, Debian as firefox-esr.
-    [Fact]
+    [NonWindowsFact]
     public void FirefoxFamily_ProbesFlatpakPackageAndSnap()
     {
         var family = LinuxBrowsers.FirefoxFamily();
@@ -75,5 +75,26 @@ public class LinuxBrowsersTests
         Assert.Contains("/usr/bin/firefox-esr", family);
         Assert.Contains("/snap/bin/firefox", family);
         Assert.DoesNotContain(family, p => LinuxBrowsers.ChromiumFamily().Contains(p));
+    }
+
+    [NonWindowsFact]
+    public void FirefoxFamily_ProbesForksAfterEveryRealFirefoxPath()
+    {
+        var family = LinuxBrowsers.FirefoxFamily();
+        var lastFirefox = Array.FindLastIndex(family, p => System.IO.Path.GetFileName(p) is "firefox" or "firefox-esr" or "org.mozilla.firefox");
+        foreach (var fork in LinuxBrowsers.FirefoxForkNames.Concat(LinuxBrowsers.FirefoxForkFlatpakIds))
+        {
+            var first = Array.FindIndex(family, p => System.IO.Path.GetFileName(p) == fork);
+            Assert.True(first > lastFirefox, fork);
+        }
+    }
+
+    [NonWindowsFact]
+    public void FirefoxFamily_ForksNeverOverlapChromium()
+    {
+        var chromium = LinuxBrowsers.ChromiumFamily();
+        var family = LinuxBrowsers.FirefoxFamily();
+        Assert.DoesNotContain(family, p => chromium.Contains(p));
+        Assert.Equal(family.Length, family.Distinct(StringComparer.Ordinal).Count());
     }
 }

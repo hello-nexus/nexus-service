@@ -78,7 +78,7 @@ internal sealed class AutoRestoreOnStart : BackgroundService
             // The startup-delay window holds the open itself back, so the cap
             // has to clear it or the restore runs against an unenumerated LHM
             // and detaches every motherboard fan.
-            await PawnIoBootGate.WaitForLhmOpenAsync(LhmOpenWait + StartupDelayGate.Configured);
+            await PawnIoBootGate.WaitForLhmOpenAsync(LhmOpenWait + StartupDelayGate.Default.Configured);
             if (stoppingToken.IsCancellationRequested) return;
         }
 
@@ -95,6 +95,7 @@ internal sealed class AutoRestoreOnStart : BackgroundService
 
     private bool RestoreCooling()
     {
+        using var cause = CoolingChangeCause.Begin(CoolingChangeCause.StartupRestore);
         // Blank install: create Silent/Balanced/Turbo/Max so all four are present
         // the first time the cooling page loads. No-op once any curve exists.
         var seeded = FanProfiles.SeedDefaultPresetCurves(_fans, _store);
@@ -211,6 +212,10 @@ internal sealed class AutoRestoreOnStart : BackgroundService
                     saved = Nexus.Service.Lighting.AnimateTemplateDefaults.ResolveSelected(s.Animate.Templates, effect)
                         ?? new AnimateEffectState();
                 }
+                else
+                {
+                    saved = Nexus.Service.Lighting.AnimateTemplateDefaults.WithPresetParams(saved, Nexus.Service.Lighting.AnimateTemplateDefaults.ResolveSelected(s.Animate.Templates, effect));
+                }
                 _lighting.StartAnimate(new AnimateHeadlessStart
                 {
                     Effect = effect,
@@ -222,6 +227,7 @@ internal sealed class AutoRestoreOnStart : BackgroundService
                     Contrast = saved.Contrast,
                     Params = AnimateParamsToList(saved.Params),
                     Sensors = saved.Sensors,
+                    Simple = s.Animate.Simple,
                 });
                 Console.WriteLine($"[auto-restore] lighting: animate/{effect}");
                 return true;

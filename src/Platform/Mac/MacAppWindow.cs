@@ -35,7 +35,10 @@ internal static class MacAppWindow
     // Layout constants mirrored from nexus-web's TopBar.module.scss, used by
     // IsTopBarButtonColumn to carve the control columns out of the drag strip.
     // Keep in lockstep with the CSS.
-    private const double TopBarSearchPillWidth = 460;   // --search-w
+    private const double TopBarSearchPillMinWidth = 460;  // --search-w clamp floor
+    private const double TopBarSearchPillMaxWidth = 660;  // --search-w clamp ceiling
+    private const double TopBarSearchPillGrowFrom = 1000; // width where --search-w starts growing
+    private const double TopBarSearchPillGrowSlope = 0.5; // --search-w growth factor per px of window width
     private const double TopBarLeftPad = 8;             // .topBar padding-left (0.5rem)
     private const double TopBarRightPad = 8;            // .topBar padding-right (0.5rem)
     private const double TopBarIconButton = 32;         // .iconButton width
@@ -111,6 +114,32 @@ internal static class MacAppWindow
         }
     }
 
+    /// <summary>Port a window created by <see cref="ToggleOrFocus"/> loads from; set once at startup.</summary>
+    public static int ServicePort { get; set; } = Nexus.Service.Platform.ServiceLaunchIntent.DefaultServicePort;
+
+    /// <summary>
+    /// Hides the dashboard window when it is the frontmost window of the active
+    /// app, otherwise opens it on the stored route (a minimized window is
+    /// restored) and brings it to the front. Safe to call from any thread -
+    /// dispatches onto main.
+    /// </summary>
+    public static void ToggleOrFocus()
+    {
+        if (!IsSupported) return;
+
+        try
+        {
+            EnsureClassRegistered();
+            IntPtr selPerform = SelRegister("performSelectorOnMainThread:withObject:waitUntilDone:");
+            IntPtr selToggle = SelRegister("toggleOrFocus:");
+            MsgSend_Perform(_targetObj, selPerform, selToggle, IntPtr.Zero, false);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[mac-app-window] ToggleOrFocus failed: {ex.Message}");
+        }
+    }
+
     private static unsafe void EnsureClassRegistered()
     {
         lock (_classRegistrationSync)
@@ -139,6 +168,7 @@ internal static class MacAppWindow
             else
             {
                 AddMethod(targetClass, "openOrFocus:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&OpenOrFocusImpl, "v@:@");
+                AddMethod(targetClass, "toggleOrFocus:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&ToggleOrFocusImpl, "v@:@");
                 AddMethod(targetClass, "windowWillClose:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&WindowWillCloseImpl, "v@:@");
                 AddMethod(targetClass, "windowDidResize:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&WindowDidResizeImpl, "v@:@");
                 // WKScriptMessageHandler callback for the page's request-system-accent.
@@ -155,6 +185,16 @@ internal static class MacAppWindow
                 // must be invoked exactly once; omitting the call permanently
                 // wedges the input element in WKWebView.
                 AddMethod(targetClass, "webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&RunOpenPanelImpl, "v@:@@@@?");
+                // WKNavigationDelegate + WKDownloadDelegate: without a navigation
+                // delegate WKWebView never starts a download for <a download>
+                // blob links, so Save screenshot / exports silently do nothing.
+                AddMethod(targetClass, "webView:decidePolicyForNavigationAction:decisionHandler:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&DecidePolicyForActionImpl, "v@:@@@?");
+                AddMethod(targetClass, "webView:decidePolicyForNavigationResponse:decisionHandler:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&DecidePolicyForResponseImpl, "v@:@@@?");
+                AddMethod(targetClass, "webView:navigationAction:didBecomeDownload:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&DidBecomeDownloadImpl, "v@:@@@");
+                AddMethod(targetClass, "webView:navigationResponse:didBecomeDownload:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&DidBecomeDownloadImpl, "v@:@@@");
+                AddMethod(targetClass, "download:decideDestinationUsingResponse:suggestedFilename:completionHandler:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&DownloadDecideDestinationImpl, "v@:@@@@?");
+                AddMethod(targetClass, "downloadDidFinish:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&DownloadDidFinishImpl, "v@:@");
+                AddMethod(targetClass, "download:didFailWithError:resumeData:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&DownloadDidFailImpl, "v@:@@@");
                 objc_registerClassPair(targetClass);
             }
 
@@ -213,6 +253,44 @@ internal static class MacAppWindow
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[mac-app-window] OpenOrFocusImpl failed: {ex.Message}");
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void ToggleOrFocusImpl(IntPtr self, IntPtr cmd, IntPtr arg)
+    {
+        try
+        {
+            if (_window == IntPtr.Zero)
+            {
+                // Its own URL: a pending OpenOrFocus deep link is not this call's to consume or replace.
+                CreateWindowOnMain();
+                NavigateToOnMain(Nexus.Service.Routes.SessionRoutes.LastRouteUrl(ServicePort));
+                BringToFrontOnMain();
+                return;
+            }
+
+            IntPtr nsApp = MsgSend(ClassGet("NSApplication"), SelRegister("sharedApplication"));
+            bool frontmost = MsgSend_RetBool(_window, SelRegister("isVisible"))
+                && !MsgSend_RetBool(_window, SelRegister("isMiniaturized"))
+                && MsgSend_RetBool(_window, SelRegister("isKeyWindow"))
+                && MsgSend_RetBool(nsApp, SelRegister("isActive"));
+            if (frontmost)
+            {
+                // orderOut keeps the page alive, so the next toggle shows it as it was.
+                MsgSend(_window, SelRegister("orderOut:"), IntPtr.Zero);
+                RestoreAccessoryPolicyOnMain();
+                return;
+            }
+            if (MsgSend_RetBool(_window, SelRegister("isMiniaturized")))
+            {
+                MsgSend(_window, SelRegister("deminiaturize:"), IntPtr.Zero);
+            }
+            BringToFrontOnMain();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[mac-app-window] ToggleOrFocusImpl failed: {ex.Message}");
         }
     }
 
@@ -405,16 +483,145 @@ internal static class MacAppWindow
         }
     }
 
-    // Invoke a WKWebView-supplied completion block with an NSArray* (or nil).
+    private const long WKPolicyAllow = 1;
+    private const long WKPolicyDownload = 2;
+
+    // The decision handler must be invoked exactly once per call.
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void DecidePolicyForActionImpl(IntPtr self, IntPtr cmd, IntPtr webView, IntPtr navigationAction, IntPtr decisionHandler)
+    {
+        long policy = WKPolicyAllow;
+        try
+        {
+            IntPtr sel = SelRegister("shouldPerformDownload");
+            if (navigationAction != IntPtr.Zero
+                && MsgSendPtr_RetBool(navigationAction, SelRegister("respondsToSelector:"), sel)
+                && MsgSend_RetBool(navigationAction, sel))
+            {
+                policy = WKPolicyDownload;
+            }
+        }
+        catch { }
+        InvokeCompletionHandler(decisionHandler, (IntPtr)policy);
+    }
+
+    // Main-frame content the web view cannot render becomes a download; subframes
+    // keep the default so an embedded page never opens a save panel unasked.
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void DecidePolicyForResponseImpl(IntPtr self, IntPtr cmd, IntPtr webView, IntPtr navigationResponse, IntPtr decisionHandler)
+    {
+        long policy = WKPolicyAllow;
+        try
+        {
+            if (navigationResponse != IntPtr.Zero
+                && MsgSend_RetBool(navigationResponse, SelRegister("isForMainFrame"))
+                && !MsgSend_RetBool(navigationResponse, SelRegister("canShowMIMEType")))
+            {
+                policy = WKPolicyDownload;
+            }
+        }
+        catch { }
+        InvokeCompletionHandler(decisionHandler, (IntPtr)policy);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void DidBecomeDownloadImpl(IntPtr self, IntPtr cmd, IntPtr webView, IntPtr navigationItem, IntPtr download)
+    {
+        try
+        {
+            if (download != IntPtr.Zero) MsgSend(download, SelRegister("setDelegate:"), _targetObj);
+        }
+        catch { }
+    }
+
+    // A nil URL cancels; WebKit writes a temp file beside the target, renamed over it only on finish.
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void DownloadDecideDestinationImpl(IntPtr self, IntPtr cmd, IntPtr download, IntPtr response, IntPtr suggestedFilename, IntPtr completionHandler)
+    {
+        IntPtr destination = IntPtr.Zero;
+        try
+        {
+            IntPtr panel = MsgSend(ClassGet("NSSavePanel"), SelRegister("savePanel"));
+            if (panel != IntPtr.Zero)
+            {
+                MsgSend(panel, SelRegister("setNameFieldStringValue:"), suggestedFilename);
+                IntPtr fm = MsgSend(ClassGet("NSFileManager"), SelRegister("defaultManager"));
+                const long NSDownloadsDirectory = 15;
+                const long NSUserDomainMask = 1;
+                IntPtr dirs = MsgSend(fm, SelRegister("URLsForDirectory:inDomains:"), (IntPtr)NSDownloadsDirectory, (IntPtr)NSUserDomainMask);
+                IntPtr downloads = dirs == IntPtr.Zero ? IntPtr.Zero : MsgSend(dirs, SelRegister("firstObject"));
+                if (downloads != IntPtr.Zero) MsgSend(panel, SelRegister("setDirectoryURL:"), downloads);
+
+                const long NSModalResponseOK = 1;
+                if ((long)MsgSend(panel, SelRegister("runModal")) == NSModalResponseOK)
+                {
+                    IntPtr url = MsgSend(panel, SelRegister("URL"));
+                    string? finalPath = url == IntPtr.Zero ? null : NsStringToString(MsgSend(url, SelRegister("path")));
+                    string? dir = finalPath == null ? null : Path.GetDirectoryName(finalPath);
+                    if (finalPath != null && dir != null)
+                    {
+                        string tempPath = Path.Combine(dir, ".nexus-" + Guid.NewGuid().ToString("N")[..12] + ".download");
+                        destination = MsgSend(ClassGet("NSURL"), SelRegister("fileURLWithPath:"), NsString(tempPath));
+                        if (destination != IntPtr.Zero) _downloadDestinations[download] = (tempPath, finalPath);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            destination = IntPtr.Zero;
+            _downloadDestinations.Remove(download);
+        }
+        InvokeCompletionHandler(completionHandler, destination);
+    }
+
+    // Touched on the main thread only (WebKit delegate callbacks).
+    private static readonly Dictionary<IntPtr, (string Temp, string Final)> _downloadDestinations = new();
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void DownloadDidFinishImpl(IntPtr self, IntPtr cmd, IntPtr download)
+    {
+        if (!_downloadDestinations.Remove(download, out var paths)) return;
+        try
+        {
+            File.Move(paths.Temp, paths.Final, overwrite: true);
+        }
+        catch
+        {
+            TryDelete(paths.Temp);
+            return;
+        }
+        try
+        {
+            IntPtr url = MsgSend(ClassGet("NSURL"), SelRegister("fileURLWithPath:"), NsString(paths.Final));
+            IntPtr urls = url == IntPtr.Zero ? IntPtr.Zero : MsgSend(ClassGet("NSArray"), SelRegister("arrayWithObject:"), url);
+            IntPtr ws = MsgSend(ClassGet("NSWorkspace"), SelRegister("sharedWorkspace"));
+            if (ws != IntPtr.Zero && urls != IntPtr.Zero) MsgSend(ws, SelRegister("activateFileViewerSelectingURLs:"), urls);
+        }
+        catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void DownloadDidFailImpl(IntPtr self, IntPtr cmd, IntPtr download, IntPtr error, IntPtr resumeData)
+    {
+        if (_downloadDestinations.Remove(download, out var paths)) TryDelete(paths.Temp);
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); } catch { }
+    }
+
+    // Invoke a WebKit-supplied block that takes one pointer-sized argument (nil allowed).
     // arm64 Objective-C block layout: isa (8) + flags (4) + reserved (4) +
     // invoke ptr (8) starting at offset 16.
-    private static unsafe void InvokeCompletionHandler(IntPtr block, IntPtr nsArray)
+    private static unsafe void InvokeCompletionHandler(IntPtr block, IntPtr arg)
     {
         if (block == IntPtr.Zero) return;
         IntPtr invokePtr = *(IntPtr*)(block + 16);
         if (invokePtr == IntPtr.Zero) return;
         var fn = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)invokePtr;
-        fn(block, nsArray);
+        fn(block, arg);
     }
 
     // Push the three system traffic-light buttons in from the top-left corner by
@@ -519,6 +726,13 @@ internal static class MacAppWindow
     // without an NSWindow.
     internal static bool IsTopBarButtonColumn(double x, double w)
     {
+        // --search-w: the floor until the grow-from width, then at the slope
+        // factor per px of window width up to the ceiling. The formula must match
+        // TopBar.module.scss. The web view fills the bar, so 100vw is w.
+        double pillWidth = Math.Clamp(
+            TopBarSearchPillMinWidth + (w - TopBarSearchPillGrowFrom) * TopBarSearchPillGrowSlope,
+            TopBarSearchPillMinWidth,
+            TopBarSearchPillMaxWidth);
         const double m = 4; // safety margin around each column
         double center = w / 2.0;
 
@@ -531,19 +745,19 @@ internal static class MacAppWindow
         if (x >= clusterL - m && x <= clusterL + clusterW + m) return true;
 
         // History arrows: TopBarArrowsGroup wide, a gap left of the pill's left edge.
-        double pillLeft = center - TopBarSearchPillWidth / 2.0;
+        double pillLeft = center - pillWidth / 2.0;
         double arrowsR = pillLeft - TopBarPillGap;
         if (x >= arrowsR - TopBarArrowsGroup - m && x <= arrowsR + m) return true;
 
         // Search pill: centered, and now interactive (a click opens search). It
         // must fall through to the WKWebView rather than start a window drag, so
         // carve its full width out of the strip.
-        if (x >= pillLeft - m && x <= pillLeft + TopBarSearchPillWidth + m) return true;
+        if (x >= pillLeft - m && x <= pillLeft + pillWidth + m) return true;
 
         // Page-settings cluster (.pageSettings): the gear alone, mirror of the
         // history arrows, a gap right of the pill. Only Monitoring registers a
         // settings action, so the cluster is absent on every other page.
-        double pillRight = center + TopBarSearchPillWidth / 2.0;
+        double pillRight = center + pillWidth / 2.0;
         double gearL = pillRight + TopBarPillGap;
         if (x >= gearL - m && x <= gearL + TopBarGearButton + m) return true;
 
@@ -641,6 +855,7 @@ internal static class MacAppWindow
         // view has no tabs/sub-windows). _targetObj implements the WKUIDelegate
         // createWebView callback.
         MsgSend(webView, SelRegister("setUIDelegate:"), _targetObj);
+        MsgSend(webView, SelRegister("setNavigationDelegate:"), _targetObj);
 
         EnableWebInspector(webView);
 

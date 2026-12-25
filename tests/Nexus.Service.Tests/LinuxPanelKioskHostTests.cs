@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Nexus.Service.Platform.Linux;
+using Nexus.Service.Platform.Linux.DBus;
 using Xunit;
 
 namespace Nexus.Service.Tests;
@@ -91,7 +92,7 @@ public class LinuxPanelKioskHostTests
 
     // The root daemon adopts the session user's HOME after start, so a value
     // cached at type-init would send every kiosk profile to /root.
-    [Fact]
+    [NonWindowsFact]
     public void ProfileDir_ReadsHomeAtCallTime()
     {
         var prev = Environment.GetEnvironmentVariable("HOME");
@@ -202,8 +203,8 @@ public class LinuxPanelKioskHostTests
         var args = LinuxPanelKioskHost.FirefoxKioskArgs("http://localhost:9400/panel?token=t", "/p", isY70: true);
 
         Assert.Equal(new[] { "--new-instance", "--profile", "/p" }, args.GetRange(0, 3));
-        Assert.Contains($"--name={LinuxKWinPanelPlacement.FirefoxClass}", args);
-        Assert.Contains($"--class={LinuxKWinPanelPlacement.FirefoxClass}", args);
+        Assert.Contains($"--name={LinuxKWinPanelPlacement.PanelClass}", args);
+        Assert.Contains($"--class={LinuxKWinPanelPlacement.PanelClass}", args);
         Assert.Equal("--kiosk", args[^2]);
         Assert.Equal("http://localhost:9400/panel?token=t", args[^1]);
     }
@@ -214,7 +215,30 @@ public class LinuxPanelKioskHostTests
     {
         var args = LinuxPanelKioskHost.FirefoxKioskArgs("u", "/p", isY70: false);
 
-        Assert.DoesNotContain(args, a => a.Contains(LinuxKWinPanelPlacement.FirefoxClass, StringComparison.Ordinal));
+        Assert.DoesNotContain(args, a => a.Contains(LinuxKWinPanelPlacement.PanelClass, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ChromiumKioskArgs_Y70GetsTheClassTheKWinScriptAndHyprlandMatch()
+    {
+        var url = LinuxPanelKioskHost.KioskUrl(9400, "y70", "tok");
+        var args = LinuxPanelKioskHost.ChromiumKioskArgs(url, "/p", "wayland", isY70: true, placeOnOutput: null);
+
+        Assert.Contains($"--class={LinuxKWinPanelPlacement.PanelClass}", args);
+        Assert.Contains("--ozone-platform=wayland", args);
+        Assert.Contains("--app=http://localhost:9400/panel?surface=y70&token=tok", args);
+        Assert.Contains("--user-data-dir=/p", args);
+        Assert.True(args.IndexOf("--app=" + url) < args.IndexOf("--kiosk"));
+    }
+
+    [Fact]
+    public void ChromiumKioskArgs_MonitorKioskCarriesNoY70Class()
+    {
+        var args = LinuxPanelKioskHost.ChromiumKioskArgs("u", "/p", null, isY70: false, placeOnOutput: a => a.Add("--window-position=0,0"));
+
+        Assert.DoesNotContain(args, a => a.StartsWith("--class=", StringComparison.Ordinal));
+        Assert.DoesNotContain(args, a => a.StartsWith("--ozone-platform", StringComparison.Ordinal));
+        Assert.Contains("--window-position=0,0", args);
     }
 
     [Fact]
@@ -271,7 +295,7 @@ public class LinuxPanelKioskHostTests
         var script = LinuxKWinPanelPlacement.Script("DP-1");
 
         Assert.Contains("const TARGET_OUTPUT = \"DP-1\";", script);
-        Assert.Contains($"const FIREFOX_CLASS = \"{LinuxKWinPanelPlacement.FirefoxClass}\";", script);
+        Assert.Contains($"const PANEL_CLASS = \"{LinuxKWinPanelPlacement.PanelClass}\";", script);
         Assert.Contains("const CHROMIUM_SUFFIX = \"-localhost__panel-Default\";", script);
         Assert.DoesNotContain("__", script.Replace("localhost__panel", "", StringComparison.Ordinal));
     }
@@ -294,5 +318,119 @@ public class LinuxPanelKioskHostTests
             LinuxBrowsers.FlatpakAppId("/var/lib/flatpak/exports/bin/com.brave.Browser"));
         Assert.Null(LinuxBrowsers.FlatpakAppId("/usr/bin/chromium"));
         Assert.Null(LinuxBrowsers.FlatpakAppId("/snap/bin/chromium"));
+    }
+
+    [Theory]
+    [InlineData("org.kde.KWin", "", ":1.42", true)]
+    [InlineData("org.kde.KWin", ":1.5", ":1.42", true)]
+    [InlineData("org.kde.KWin", ":1.5", "", false)]
+    [InlineData("org.kde.Other", "", ":1.42", false)]
+    public void KWinAppeared_OnlyWhenKWinGainsOwner(string name, string oldOwner, string newOwner, bool expected)
+    {
+        var w = new DBusWriter();
+        w.WriteString(name);
+        w.WriteString(oldOwner);
+        w.WriteString(newOwner);
+        Assert.Equal(expected, LinuxKWinPanelPlacement.KWinAppeared(w.ToArray()));
+    }
+
+    [Fact]
+    public void KWinAppeared_MalformedBodyIsFalse()
+    {
+        Assert.False(LinuxKWinPanelPlacement.KWinAppeared(Array.Empty<byte>()));
+    }
+
+    [Theory]
+    [InlineData(false, null, "DP-1", false, true)]
+    [InlineData(true, "DP-1", "DP-1", false, false)]
+    [InlineData(true, "DP-1", "DP-2", false, true)]
+    [InlineData(true, "DP-1", "DP-1", true, true)]
+    public void NeedsLoad_ReloadsOnFailureConnectorChangeOrForce(bool loaded, string? loadedConnector, string wanted, bool force, bool expected)
+    {
+        Assert.Equal(expected, LinuxKWinPanelPlacement.NeedsLoad(loaded, loadedConnector, wanted, force));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task BusChangeGate_WakesWaiterAndNeverMissesEarlierChange()
+    {
+        var gate = new LinuxKWinPanelPlacement.BusChangeGate();
+        var seen = gate.Version;
+        gate.Signal(busChanged: true);
+        Assert.True(gate.WaitAfterAsync(seen).IsCompletedSuccessfully);
+
+        var current = gate.Version;
+        var pending = gate.WaitAfterAsync(current);
+        Assert.False(pending.IsCompleted);
+        gate.Signal(busChanged: true);
+        await pending.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public void BusChangeGate_SpawnSignalWakesButKeepsGeneration()
+    {
+        var gate = new LinuxKWinPanelPlacement.BusChangeGate();
+        var generation = gate.Generation;
+        var seen = gate.Version;
+        gate.Signal(busChanged: false);
+        Assert.NotEqual(seen, gate.Version);
+        Assert.Equal(generation, gate.Generation);
+        gate.Signal(busChanged: true);
+        Assert.NotEqual(generation, gate.Generation);
+    }
+
+    [Fact]
+    public void ReadReport_ReturnsTheString_AndNullForAMalformedBody()
+    {
+        var w = new DBusWriter();
+        w.WriteString("class=nexus-panel-y70 from=HDMI-A-1 target=DP-1");
+        Assert.Equal("class=nexus-panel-y70 from=HDMI-A-1 target=DP-1", LinuxKWinPanelPlacement.ReadReport(w.ToArray()));
+        Assert.Null(LinuxKWinPanelPlacement.ReadReport(Array.Empty<byte>()));
+    }
+
+    [Fact]
+    public void Script_ReportsToTheServiceNameTheHostOwns()
+    {
+        var script = LinuxKWinPanelPlacement.Script("DP-1");
+        Assert.Contains("callDBus(\"org.nexus.PanelPlacement\", \"/PanelPlacement\", \"org.nexus.PanelPlacement\", \"Report\"", script);
+        Assert.Contains("const TARGET_OUTPUT = \"DP-1\";", script);
+    }
+
+    [Fact]
+    public void Metadata_ParsesAndIsEnabledByDefault_SoScriptingStartKeepsTheScriptLoaded()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(LinuxKWinPanelPlacement.MetadataJson);
+        var plugin = doc.RootElement.GetProperty("KPlugin");
+        Assert.True(plugin.GetProperty("EnabledByDefault").GetBoolean());
+        Assert.Equal("nexus-panel-y70", plugin.GetProperty("Id").GetString());
+    }
+
+    [Fact]
+    public void SanitizeReport_DropsControlCharactersAndCapsLength()
+    {
+        Assert.Equal("class=x from=A", LinuxKWinPanelPlacement.SanitizeReport("class=x\r\n from=A\u001b"));
+        Assert.Equal(200, LinuxKWinPanelPlacement.SanitizeReport(new string('a', 5000)).Length);
+        Assert.Equal("ab", LinuxKWinPanelPlacement.SanitizeReport("a\u202Eb\u200B"));
+        var split = LinuxKWinPanelPlacement.SanitizeReport(new string('a', 199) + "\U0001F600");
+        Assert.Equal(199, split.Length);
+        Assert.False(char.IsHighSurrogate(split[^1]));
+    }
+
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    [InlineData(7, true)]
+    public void IsLoadedScriptId_RejectsKWinsFailureCode(int id, bool expected)
+    {
+        Assert.Equal(expected, LinuxKWinPanelPlacement.IsLoadedScriptId(id));
+    }
+
+    [Fact]
+    public void Script_ReportsNoWindowTitleAndDedupesPerWindow()
+    {
+        var script = LinuxKWinPanelPlacement.Script("DP-1");
+        Assert.DoesNotContain("caption=", script);
+        Assert.DoesNotContain("w.caption +", script);
+        Assert.Contains("text !== last", script);
+        Assert.Contains("\"unmatched \" + describe(w)", script);
     }
 }

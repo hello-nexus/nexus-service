@@ -112,6 +112,62 @@ public sealed class AppDataRoutesIntegrationTests : IClassFixture<AppDataRoutesF
     }
 
     [Fact]
+    public async Task Get_never_serves_a_document_while_the_library_belongs_to_another_account()
+    {
+        var client = AuthedClient();
+        var settings = _factory.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+        var path = Path.Combine(_factory.DataRoot, "profiles", _factory.ActiveProfile, AppDataRoutesFactory.AppId, "notes-pending.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, """{"revision":5,"updatedAt":"t","data":{"note":"private to the previous account"}}""");
+        HttpResponseMessage hidden, write, notInstalled;
+        try
+        {
+            settings.Update(s =>
+            {
+                s.Auth ??= new Nexus.Service.Persistence.AuthSettings();
+                s.Auth.LibraryOwnerAccountId = "acct-b";
+                s.Auth.ActiveCloudAccountId = "acct-a";
+            });
+
+            hidden = await client.GetAsync($"/apps-api/data/{AppDataRoutesFactory.AppId}/notes-pending");
+            notInstalled = await client.GetAsync("/apps-api/data/com.not.installed/notes-pending");
+            write = await client.PutAsJsonAsync($"/apps-api/data/{AppDataRoutesFactory.AppId}/notes-pending",
+                new { baseRevision = 0, data = new { note = "a fresh start" } });
+        }
+        finally
+        {
+            settings.Update(s =>
+            {
+                s.Auth!.LibraryOwnerAccountId = null;
+                s.Auth.ActiveCloudAccountId = null;
+            });
+        }
+
+        // Not a 200 with revision 0: that is the empty document a widget starts over on. 409 is retried by the SDK.
+        Assert.Equal(HttpStatusCode.Conflict, hidden.StatusCode);
+        var body = await hidden.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("library_decision_pending", body.GetProperty("msg").GetString());
+        Assert.False(body.TryGetProperty("data", out _));
+        Assert.False(body.TryGetProperty("revision", out _));
+        Assert.Equal(HttpStatusCode.Conflict, write.StatusCode);
+        // Not retried by the SDK, so an app that is not installed is still told so while the library is hidden.
+        Assert.Equal(HttpStatusCode.NotFound, notInstalled.StatusCode);
+
+        // Answered: the retried read gets the stored save, and a write based on nothing is refused with it.
+        var visible = await client.GetFromJsonAsync<JsonElement>($"/apps-api/data/{AppDataRoutesFactory.AppId}/notes-pending");
+        Assert.Equal(5, visible.GetProperty("revision").GetInt32());
+        HttpResponseMessage stale;
+        do
+        {
+            stale = await client.PutAsJsonAsync($"/apps-api/data/{AppDataRoutesFactory.AppId}/notes-pending",
+                new { baseRevision = 0, data = new { note = "a fresh start" } });
+        } while (stale.StatusCode == HttpStatusCode.TooManyRequests && await Task.Delay(1100).ContinueWith(_ => true));
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Equal(5, (await stale.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("revision").GetInt32());
+        Assert.Contains("private to the previous account", File.ReadAllText(path));
+    }
+
+    [Fact]
     public async Task Get_on_an_absent_document_returns_revision_zero()
     {
         var client = AuthedClient();
@@ -152,6 +208,33 @@ public sealed class AppDataRoutesIntegrationTests : IClassFixture<AppDataRoutesF
         var res = await client.PutAsJsonAsync($"/apps-api/data/{AppDataRoutesFactory.AppId}/blocked-io", new { baseRevision = 0, data = 2 });
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_save_that_cannot_be_opened_answers_503_to_get_and_put_and_stays_as_it_is()
+    {
+        var client = AuthedClient();
+        var path = Path.Combine(_factory.DataRoot, "profiles", _factory.ActiveProfile, AppDataRoutesFactory.AppId, "locked-save.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        const string before = """{"revision":4,"updatedAt":"t","data":{"fish":3}}""";
+        File.WriteAllText(path, before);
+
+        HttpResponseMessage get, write;
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            get = await client.GetAsync($"/apps-api/data/{AppDataRoutesFactory.AppId}/locked-save");
+            // Other tests share the app's write budget; a 429 is retried after its window.
+            do
+            {
+                write = await client.PutAsJsonAsync($"/apps-api/data/{AppDataRoutesFactory.AppId}/locked-save",
+                    new { baseRevision = 0, data = new { fish = 1 } });
+            } while (write.StatusCode == HttpStatusCode.TooManyRequests && await Task.Delay(1100).ContinueWith(_ => true));
+        }
+
+        // 503 is what the widget SDK retries without starting over; a 200 with revision 0 would start a new game.
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, get.StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, write.StatusCode);
+        Assert.Equal(before, File.ReadAllText(path));
     }
 
     [Fact]

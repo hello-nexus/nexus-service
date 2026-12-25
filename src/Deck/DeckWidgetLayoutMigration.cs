@@ -23,7 +23,9 @@ internal static class DeckWidgetLayoutMigration
         MigrateLayout(doc, doc.Panel.DashboardLayout, "Desktop");
         foreach (var record in doc.PanelDevices.Values)
         {
-            MigrateLayout(doc, record.Layout, string.IsNullOrEmpty(record.DisplayName) ? "Panel" : record.DisplayName);
+            var panelName = string.IsNullOrEmpty(record.DisplayName) ? "Panel" : record.DisplayName;
+            MigrateLayout(doc, record.Layout, panelName);
+            MigrateLayout(doc, record.PortraitLayout, panelName);
         }
     }
 
@@ -33,43 +35,40 @@ internal static class DeckWidgetLayoutMigration
         {
             return;
         }
-        foreach (var page in layout.Pages)
+        foreach (var widget in layout.AllWidgets())
         {
-            foreach (var widget in page.Widgets)
+            if (!string.Equals(widget.Type, DeckLayoutPolicy.DeckWidgetType, StringComparison.Ordinal))
             {
-                if (!string.Equals(widget.Type, DeckLayoutPolicy.DeckWidgetType, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-                var config = DeckLayoutPolicy.ReadDeckConfig(widget);
-                if (config is null || !DeckConfigNavigation.HasContent(config))
-                {
-                    widget.Config?.Remove(DeckConfigKey);
-                    if (widget.Config is { Count: 0 })
-                    {
-                        widget.Config = null;
-                    }
-                    continue;
-                }
-
-                var grid = DeckConfigNavigation.InnerGridForSize(widget.Size);
-                var preset = new DeckPreset
-                {
-                    Id = DeckModesMigration.NewPresetId(),
-                    Name = UniqueSuffixedName(doc.StreamDeck.Presets, $"{panelName} deck"),
-                    Cols = grid.Cols,
-                    Rows = grid.Rows,
-                    Deck = config,
-                };
-                doc.StreamDeck.Presets.Add(preset);
-                doc.StreamDeck.Instances[DeckInstanceResolver.WidgetInstanceId(widget.Id)] =
-                    new DeckInstance { Mode = "custom", ActivePresetId = preset.Id };
-
-                widget.Config!.Remove(DeckConfigKey);
-                if (widget.Config.Count == 0)
+                continue;
+            }
+            var config = DeckLayoutPolicy.ReadDeckConfig(widget);
+            if (config is null || !DeckConfigNavigation.HasContent(config))
+            {
+                widget.Config?.Remove(DeckConfigKey);
+                if (widget.Config is { Count: 0 })
                 {
                     widget.Config = null;
                 }
+                continue;
+            }
+
+            var grid = DeckConfigNavigation.InnerGridForSize(widget.Size);
+            var preset = new DeckPreset
+            {
+                Id = DeckModesMigration.NewPresetId(),
+                Name = UniqueSuffixedName(doc.StreamDeck.Presets, $"{panelName} deck"),
+                Cols = grid.Cols,
+                Rows = grid.Rows,
+                Deck = config,
+            };
+            doc.StreamDeck.Presets.Add(preset);
+            doc.StreamDeck.Instances[DeckInstanceResolver.WidgetInstanceId(widget.Id)] =
+                new DeckInstance { Mode = "custom", ActivePresetId = preset.Id };
+
+            widget.Config!.Remove(DeckConfigKey);
+            if (widget.Config.Count == 0)
+            {
+                widget.Config = null;
             }
         }
     }

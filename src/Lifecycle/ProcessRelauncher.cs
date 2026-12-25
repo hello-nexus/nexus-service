@@ -65,7 +65,7 @@ public static class ProcessRelauncher
 
         try
         {
-            var proc = Process.Start(psi);
+            var proc = Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
             if (proc is null)
             {
                 return RelaunchResult.Failed;

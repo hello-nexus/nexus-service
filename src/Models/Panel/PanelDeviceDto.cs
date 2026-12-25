@@ -3,9 +3,26 @@ using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Models.Panel;
 
+/// <summary>Accent, font and background mode remembered for one skin.</summary>
+public sealed class PanelSkinOverride
+{
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    public string? Accent { get; set; }
+    public string? Font { get; set; }
+    /// <summary>"solid", "shader", "media" or "skin"; null = the skin's default.</summary>
+    public string? BackgroundMode { get; set; }
+    /// <summary>Shader effect key; only kept with BackgroundMode "shader".</summary>
+    public string? BackgroundEffect { get; set; }
+}
+
 /// <summary>One colour stop of a panel's gauge gradient.</summary>
 public sealed class PanelGaugeGradientStop
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Position along the gauge scale, 0 (empty) to 1 (full).</summary>
     public double At { get; set; }
     /// <summary>#rrggbb, or the literal <c>accent</c> for a stop that follows the panel accent.</summary>
@@ -19,8 +36,14 @@ public sealed class PanelGaugeGradientStop
 /// across reconnects. If the device clears its storage, it shows up as a
 /// new record.
 /// </summary>
-public sealed class PanelDeviceRecord : IPanelPersonalization
+public sealed class PanelDeviceRecord : IPanelPersonalization, System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    /// <summary>Keys this build retired; a file that still carries one is not kept as unknown.</summary>
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => UnknownFields.Drop(ExtensionData, "highResolution", "backgroundEffectState", "backgroundEnabled", "backgroundFrost", "skinAccent", "skinFont", "skinMode", "skinVariant", "widgetBlur", "maxFps");
+
     public string Id { get; set; } = "";
     public string DisplayName { get; set; } = "";
     public PanelLayoutDto? Layout { get; set; }
@@ -86,7 +109,9 @@ public sealed class PanelDeviceRecord : IPanelPersonalization
     public List<PanelGaugeGradientStop>? GaugeGradient { get; set; }
     public double? WidgetOpacity { get; set; }
     public bool? WidgetLabels { get; set; }
-    /// <summary>Percent 0-100. Null is unset; the client applies its own default.</summary>
+    /// <summary>Grow a round single-widget panel's tile to the display's sides. Null = off; ignored elsewhere.</summary>
+    public bool? FitToSpace { get; set; }
+    /// <summary>Percent 0-200. Null is unset; the client applies its own default.</summary>
     public double? WidgetPadding { get; set; }
     /// <summary>Widget text colour: "adaptive" (light or dark per widget from its backdrop), "theme", or "custom". Null is unset; the client applies its own default.</summary>
     public string? TextColorMode { get; set; }
@@ -94,6 +119,10 @@ public sealed class PanelDeviceRecord : IPanelPersonalization
     public string? TextColor { get; set; }
     /// <summary>Font id for every widget on this panel. Null follows the app font; a patch of "" clears it.</summary>
     public string? Font { get; set; }
+    /// <summary>Skin id (lowercase slug). Null is no skin; a patch of "" clears it.</summary>
+    public string? Skin { get; set; }
+    /// <summary>Accent and font remembered per skin id. Null or absent entries follow the skin default; a patch replaces the whole map and an empty object clears it.</summary>
+    public Dictionary<string, PanelSkinOverride>? SkinOverrides { get; set; }
     public bool? ThemeSyncWithDesktop { get; set; }
     public bool? AccentSyncWithDesktop { get; set; }
     public long FirstSeenAt { get; set; }
@@ -138,11 +167,68 @@ public sealed class PanelDeviceRecord : IPanelPersonalization
     /// kiosk uses the global Y70.KeepCursorOff.
     /// </summary>
     public bool? KeepCursorOff { get; set; }
-    /// <summary>Turn the pushed frame 180 degrees; a cooler LCD's pump head rotates with the
-    /// tubing. Applied in the transport, not the renderer. Pushed-frame panels only; null = off.</summary>
+    /// <summary>
+    /// Per-panel "keep the panel above other windows": the overlay hosts this
+    /// kiosk topmost or as a normal window. Display-bound records only; null =
+    /// default (true). The Y70 kiosk uses the global Panel.AlwaysOnTop.
+    /// </summary>
+    public bool? AlwaysOnTop { get; set; }
+    /// <summary>Empty space passes input through to the desktop. Honored only while <see cref="Backdrop"/> is "desktop"
+    /// on a display-bound record; null = false.</summary>
+    public bool? ClickThrough { get; set; }
+    /// <summary>The panel's widgets cannot be moved or resized while true. Display-bound records only; null = unlocked.
+    /// Per-widget locks stay stored but the panel lock is what the page honors.</summary>
+    public bool? WidgetsLocked { get; set; }
+    /// <summary>Manual Restricted mode for this panel, set from the dashboard. Applies to every panel kind; the page ORs it with the system/session state. Null = off; kept null rather than false so default records serialize without the key and profile payload hashes do not move.</summary>
+    public bool? RestrictedMode { get; set; }
+    /// <summary>Short-axis cell count of the page grid, even and within <see cref="Nexus.Service.Panel.PanelDeviceRegistry.MinGridSlots"/> to <see cref="Nexus.Service.Panel.PanelDeviceRegistry.MaxGridSlots"/>. Overrides the count <see cref="WidgetSize"/>
+    /// would derive; null = derive from <see cref="WidgetSize"/>.</summary>
+    public int? GridSlots { get; set; }
+    /// <summary>
+    /// Storage slot for the layout of a glass mounted at 90 or 270 whose render size swaps (a non-square pushed-frame
+    /// panel). <see cref="Layout"/>, <see cref="WidgetSize"/> and <see cref="GridSlots"/> stay the 0/180 slot, byte for
+    /// byte what earlier builds stored. Persisted only: a response clone carries the slot for the record's current
+    /// rotation in <see cref="Layout"/> and leaves these null.
+    /// </summary>
+    public PanelLayoutDto? PortraitLayout { get; set; }
+    /// <summary>The 90/270 slot's <see cref="WidgetSize"/>; persisted only, see <see cref="PortraitLayout"/>.</summary>
+    public string? PortraitWidgetSize { get; set; }
+    /// <summary>The 90/270 slot's <see cref="GridSlots"/>; persisted only, see <see cref="PortraitLayout"/>.</summary>
+    public int? PortraitGridSlots { get; set; }
+    /// <summary>
+    /// Persisted only. Set on a record whose glass has its own portrait mode (the 8.8 inch strip) once its layout is
+    /// stored per orientation, so the schema 32 migration never copies a layout it has already placed.
+    /// </summary>
+    public bool? LayoutSlots { get; set; }
+    /// <summary>
+    /// Response-only: the size in CSS pixels this panel renders at for its current rotation, on glass that takes
+    /// quarter turns. A non-square pushed-frame panel swaps width and height at 90 and 270 while
+    /// <see cref="PanelDeviceCapabilities.CssWidth"/> and CssHeight keep the glass's native size. Null where the
+    /// glass takes no quarter turn; read the capabilities then. Never persisted.
+    /// </summary>
+    public int? RenderWidth { get; set; }
+    /// <summary>Response-only, see <see cref="RenderWidth"/>.</summary>
+    public int? RenderHeight { get; set; }
+    /// <summary>Downgrade guard. When non-null it replaces <see cref="Enabled"/> (see <see cref="Nexus.Service.Panel.PanelHosting"/>)
+    /// and <see cref="Enabled"/> is stored false, so a build that predates it hosts no kiosk for this record. Persisted only.</summary>
+    public bool? Hosted { get; set; }
+    /// <summary>Legacy desktop widgets waiting for the panel's own web client to place them on the grid
+    /// (planDesktopImport), which then clears it through <see cref="PanelDevicePatch.ClearDesktopImport"/>.</summary>
+    public DesktopImportDto? DesktopImport { get; set; }
+    /// <summary>How the glass is mounted: clockwise degrees, one of 0/90/180/270, within
+    /// <see cref="SupportedRotations"/>. A cooler LCD's pump head rotates with the tubing. Applied
+    /// by the transport (the panel's own firmware turn where it has one), not the renderer, so the
+    /// editor and previews stay upright. Null = 0. Responses always carry a number.</summary>
+    public int? Rotation { get; set; }
+    /// <summary>
+    /// Response-only: the rotations this glass takes, from its surface and size. Never persisted
+    /// (null on stored records).
+    /// </summary>
+    public IReadOnlyList<int>? SupportedRotations { get; set; }
+    /// <summary>Read from settings written by a build that predates <see cref="Rotation"/>, then
+    /// folded into it by PanelRotationMigration and written no more. Never present in a response.</summary>
     public bool? Flip180 { get; set; }
-    /// <summary>Mirror the pushed frame horizontally; with <see cref="Flip180"/> that is a
-    /// vertical flip. Null = off.</summary>
+    /// <summary>Mirror the pushed frame horizontally before it is rotated. Null = off.</summary>
     public bool? Mirror { get; set; }
     /// <summary>Backlight percent 0-100 for a cooler LCD whose panel takes a brightness
     /// command. Null = the panel's default. Ignored by surfaces that cannot dim.</summary>
@@ -157,15 +243,15 @@ public sealed class PanelDeviceRecord : IPanelPersonalization
     /// <summary>Windows drives this glass as a secondary monitor instead of Nexus content.
     /// Pushed-frame panels whose capabilities carry SupportsSecondaryMonitor; null = off.</summary>
     public bool? SecondaryMonitor { get; set; }
-    /// <summary>The glass is mounted on its short side, so the panel renders tall. Panels whose
-    /// capabilities carry SupportsPortrait; null = landscape.</summary>
+    /// <summary>Legacy, as <see cref="Flip180"/>: the strip's portrait mode is now <see cref="Rotation"/> of 90 or 270.</summary>
     public bool? Portrait { get; set; }
-    /// <summary>Render at the glass's native resolution instead of a lower one. Panels whose
-    /// capabilities carry SupportsRenderScale; null = lower (high performance).</summary>
-    public bool? HighResolution { get; set; }
-    /// <summary>"large" (fewer, bigger widgets) or "small" (a denser grid); null = the panel's
+    /// <summary>Frame rate cap for this device: a streamed display's session rate and secondary-monitor pacing, or how often a display-bound panel page draws. Null = the device's own rate.</summary>
+    public int? FpsCap { get; set; }
+    /// <summary>"large", "midlarge", "medium", "small", "compact" or "xsmall"; null = the panel's
     /// default. Which panels offer it, and what each value lays out, is decided by the web.</summary>
     public string? WidgetSize { get; set; }
+    /// <summary>The window size the kiosk on a display-bound record measured, reported by the kiosk itself. Kept apart from <see cref="Capabilities"/>, which the topology sync rebuilds from OS facts.</summary>
+    public KioskViewportDto? KioskViewport { get; set; }
     /// <summary>Profile files only: hash of the monitor fingerprint this record was saved from (see <see cref="Nexus.Service.Persistence.PanelProfileData"/>). Never set on a live record.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? FingerprintKey { get; set; }
@@ -206,10 +292,15 @@ public sealed class PanelDeviceRecord : IPanelPersonalization
     public bool? Streamed { get; set; }
     /// <summary>
     /// Route-computed on GET /panel/devices while <see cref="SecondaryMonitor"/> is on and a
-    /// stream session owns the record: starting, active, driver-missing or failed. Never
+    /// stream session owns the record: starting, active, driver-missing, in-use or failed. Never
     /// persisted (null on stored records).
     /// </summary>
     public string? SecondaryMonitorState { get; set; }
+    /// <summary>
+    /// Route-computed alongside <see cref="SecondaryMonitorState"/> "in-use": the display name of
+    /// the device that holds the one virtual monitor. Never persisted.
+    /// </summary>
+    public string? SecondaryMonitorHolder { get; set; }
     /// <summary>
     /// Saved personalization snapshots for this panel, at most
     /// <see cref="Nexus.Service.Panel.PanelPresets.Cap"/>. Persisted only:
@@ -235,6 +326,8 @@ public sealed class PanelDeviceRecord : IPanelPersonalization
 /// </summary>
 public interface IPanelPersonalization
 {
+    /// <summary>Fields a newer build wrote that this one does not know. A look copy merges them between two presets only: a record's may be hardware-bound and never travels in a look.</summary>
+    System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
     PanelLayoutDto? Layout { get; set; }
     string? ThemeMode { get; set; }
     string? AccentColor { get; set; }
@@ -260,13 +353,23 @@ public interface IPanelPersonalization
     double? WidgetOpacity { get; set; }
     bool? WidgetLabels { get; set; }
     double? WidgetPadding { get; set; }
+    bool? FitToSpace { get; set; }
     string? TextColorMode { get; set; }
     string? TextColor { get; set; }
     string? Font { get; set; }
+    string? Skin { get; set; }
+    Dictionary<string, PanelSkinOverride>? SkinOverrides { get; set; }
     bool? ThemeSyncWithDesktop { get; set; }
     bool? AccentSyncWithDesktop { get; set; }
     /// <summary>Travels with <see cref="Layout"/>: the web re-plans and saves both together.</summary>
     string? WidgetSize { get; set; }
+    int? GridSlots { get; set; }
+    /// <summary>The layout for a glass turned a quarter whose render size swaps; <see cref="Layout"/> is the other slot.</summary>
+    PanelLayoutDto? PortraitLayout { get; set; }
+    string? PortraitWidgetSize { get; set; }
+    int? PortraitGridSlots { get; set; }
+    /// <summary>The 8.8 inch strip's layout in this payload is stored per orientation; absent on one an older build saved.</summary>
+    bool? LayoutSlots { get; set; }
 }
 
 /// <summary>
@@ -276,6 +379,9 @@ public interface IPanelPersonalization
 /// </summary>
 public sealed class PanelPreset : IAppBoundPreset, IPanelPersonalization
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     /// <summary>Apps that load this preset while they hold focus. An app
@@ -306,12 +412,20 @@ public sealed class PanelPreset : IAppBoundPreset, IPanelPersonalization
     public double? WidgetOpacity { get; set; }
     public bool? WidgetLabels { get; set; }
     public double? WidgetPadding { get; set; }
+    public bool? FitToSpace { get; set; }
     public string? TextColorMode { get; set; }
     public string? TextColor { get; set; }
     public string? Font { get; set; }
+    public string? Skin { get; set; }
+    public Dictionary<string, PanelSkinOverride>? SkinOverrides { get; set; }
     public bool? ThemeSyncWithDesktop { get; set; }
     public bool? AccentSyncWithDesktop { get; set; }
     public string? WidgetSize { get; set; }
+    public int? GridSlots { get; set; }
+    public PanelLayoutDto? PortraitLayout { get; set; }
+    public string? PortraitWidgetSize { get; set; }
+    public int? PortraitGridSlots { get; set; }
+    public bool? LayoutSlots { get; set; }
 
     IReadOnlyList<PresetAppBinding>? IAppBoundPreset.Apps => Apps;
 }
@@ -334,6 +448,17 @@ public sealed class PanelPresetsResponse
 public sealed class PanelPresetNameBody
 {
     public string Name { get; set; } = "";
+    /// <summary>Create the preset with the clean-install starter layout instead of snapshotting the live one. Only the create routes read it.</summary>
+    public bool Fresh { get; set; }
+}
+
+/// <summary>POST /panel/devices/{id}/page body: switch active page by stable id or step next/prev.</summary>
+public sealed class PanelPageSwitchBody
+{
+    /// <summary>goto | next | prev.</summary>
+    public string Op { get; set; } = "goto";
+    /// <summary>Stable PanelPage.id for op "goto".</summary>
+    public string? PageId { get; set; }
 }
 
 /// <summary>
@@ -344,8 +469,13 @@ public sealed class PanelPresetNameBody
 /// from its own viewport on first connect; widget filtering and size
 /// constraints continue to switch on it unchanged.
 /// </summary>
-public sealed class PanelDeviceCapabilities
+public sealed class PanelDeviceCapabilities : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "dock", "supportsRenderScale");
+
     public string? Surface { get; set; }
     public string? Grid { get; set; }
     public bool? Touch { get; set; }
@@ -369,10 +499,8 @@ public sealed class PanelDeviceCapabilities
     public bool? SupportsBrightness { get; set; }
     /// <summary>The service can turn this panel into a Windows secondary monitor.</summary>
     public bool? SupportsSecondaryMonitor { get; set; }
-    /// <summary>The glass can be mounted either way up and the record's Portrait picks the render shape.</summary>
+    /// <summary>The glass can be mounted either way up and the record's Rotation of 90 or 270 picks the tall render shape.</summary>
     public bool? SupportsPortrait { get; set; }
-    /// <summary>The stream can render below native and scale back up, so the record's HighResolution applies.</summary>
-    public bool? SupportsRenderScale { get; set; }
 }
 
 /// <summary>
@@ -383,6 +511,9 @@ public sealed class PanelDeviceCapabilities
 /// </summary>
 public sealed class XeneonEdgeSettingsDto
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int? Brightness { get; set; }
     public int? Backlight { get; set; }
     public int? Contrast { get; set; }
@@ -433,9 +564,14 @@ public sealed class PanelDevicePatch
     public double? WidgetOpacity { get; set; }
     public bool? WidgetLabels { get; set; }
     public double? WidgetPadding { get; set; }
+    public bool? FitToSpace { get; set; }
     public string? TextColorMode { get; set; }
     public string? TextColor { get; set; }
     public string? Font { get; set; }
+    /// <summary>Skin id (lowercase slug). Null is no skin; a patch of "" clears it.</summary>
+    public string? Skin { get; set; }
+    /// <summary>Accent and font remembered per skin id. Null or absent entries follow the skin default; a patch replaces the whole map and an empty object clears it.</summary>
+    public Dictionary<string, PanelSkinOverride>? SkinOverrides { get; set; }
     public bool? ThemeSyncWithDesktop { get; set; }
     public bool? AccentSyncWithDesktop { get; set; }
     /// <summary>Display-bound records only; ignored for other panels.</summary>
@@ -444,11 +580,23 @@ public sealed class PanelDevicePatch
     public bool? AutoOrient { get; set; }
     /// <summary>Display-bound records only; ignored for other panels.</summary>
     public bool? KeepCursorOff { get; set; }
-    /// <summary>Turn the pushed frame 180 degrees; a cooler LCD's pump head rotates with the
-    /// tubing. Applied in the transport, not the renderer. Pushed-frame panels only; null = off.</summary>
+    /// <summary>Display-bound records only; ignored for other panels.</summary>
+    public bool? AlwaysOnTop { get; set; }
+    /// <summary>Display-bound records only; ignored for other panels.</summary>
+    public bool? ClickThrough { get; set; }
+    /// <summary>Display-bound records only; ignored for other panels.</summary>
+    public bool? WidgetsLocked { get; set; }
+    /// <summary>Any panel kind. Desktop token only: PanelRoutes rejects it from panel sessions.</summary>
+    public bool? RestrictedMode { get; set; }
+    /// <summary>Even and within the registry's grid slot bounds; anything else is ignored.</summary>
+    public int? GridSlots { get; set; }
+    /// <summary>True drops the record's pending <see cref="PanelDeviceRecord.DesktopImport"/>; sent with the planned Layout and GridSlots.</summary>
+    public bool? ClearDesktopImport { get; set; }
+    /// <summary>Clockwise degrees, 0/90/180/270; anything outside the record's SupportedRotations is rejected with a 400. Null = leave it.</summary>
+    public int? Rotation { get; set; }
+    /// <summary>Legacy alias kept for one release: true is rotation 180, false is 0 (keeping a portrait turn). Ignored when <see cref="Rotation"/> is sent.</summary>
     public bool? Flip180 { get; set; }
-    /// <summary>Mirror the pushed frame horizontally; with <see cref="Flip180"/> that is a
-    /// vertical flip. Null = off.</summary>
+    /// <summary>Mirror the pushed frame horizontally before it is rotated. Null = off.</summary>
     public bool? Mirror { get; set; }
     /// <summary>Backlight percent 0-100 for a cooler LCD whose panel takes a brightness
     /// command. Null = the panel's default. Ignored by surfaces that cannot dim.</summary>
@@ -459,16 +607,45 @@ public sealed class PanelDevicePatch
     /// <summary>Windows drives this glass as a secondary monitor instead of Nexus content.
     /// Pushed-frame panels whose capabilities carry SupportsSecondaryMonitor; null = off.</summary>
     public bool? SecondaryMonitor { get; set; }
-    /// <summary>The glass is mounted on its short side, so the panel renders tall. Panels whose
-    /// capabilities carry SupportsPortrait; null = landscape.</summary>
+    /// <summary>Legacy alias kept for one release: true is rotation 90 (270 with a half turn already set) on panels whose capabilities carry SupportsPortrait. Ignored when <see cref="Rotation"/> is sent.</summary>
     public bool? Portrait { get; set; }
-    /// <summary>Render at the glass's native resolution instead of a lower one. Panels whose
-    /// capabilities carry SupportsRenderScale; null = lower (high performance).</summary>
+    /// <summary>Ignored: every streamed panel renders at native resolution.</summary>
     public bool? HighResolution { get; set; }
-    /// <summary>"large" (fewer, bigger widgets) or "small" (a denser grid); null = the panel's
-    /// default. Which panels offer it, and what each value lays out, is decided by the web.</summary>
+    /// <summary>Frame rate cap in fps, clamped to PanelDeviceRegistry.MaxFpsCap; 0 or less clears it (the device's own rate). Null = leave it.</summary>
+    public int? FpsCap { get; set; }
+    /// <summary>"large", "midlarge", "medium", "small", "compact" or "xsmall"; anything else is ignored. Null = leave it.</summary>
     public string? WidgetSize { get; set; }
+    /// <summary>Kiosk-measured window size; applied to display-bound records only.</summary>
+    public KioskViewportDto? KioskViewport { get; set; }
     public PanelDeviceCapabilities? Capabilities { get; set; }
+}
+
+/// <summary>CSS-px size of the kiosk window and its device pixel ratio.</summary>
+public sealed class KioskViewportDto
+{
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    public int CssWidth { get; set; }
+    public int CssHeight { get; set; }
+    public double Dpr { get; set; } = 1;
+}
+
+/// <summary>
+/// Legacy desktop widgets handed to a panel record for placement. <see cref="CellPx"/> is the legacy cell
+/// edge in <see cref="CellUnits"/> ("device" px on Windows, "css" px on macOS); <see cref="Merge"/> means
+/// the record already had a layout, so the planner keeps its grid and adds to it.
+/// </summary>
+public sealed class DesktopImportDto
+{
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    public int Version { get; set; } = 1;
+    public double CellPx { get; set; }
+    public string CellUnits { get; set; } = "device";
+    public bool Merge { get; set; }
+    public List<LegacyOverlayWidget> Widgets { get; set; } = new();
 }
 
 public sealed class PanelDeviceListResponse

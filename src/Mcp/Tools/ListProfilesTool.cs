@@ -2,6 +2,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Cloud;
 using Nexus.Service.Models.Mcp;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
@@ -12,8 +13,13 @@ namespace Nexus.Service.Mcp.Tools;
 public sealed class ListProfilesTool : IMcpTool
 {
     private readonly ProfileManager _profiles;
+    private readonly IConfigStore _store;
 
-    public ListProfilesTool(ProfileManager profiles) => _profiles = profiles;
+    public ListProfilesTool(ProfileManager profiles, IConfigStore store)
+    {
+        _profiles = profiles;
+        _store = store;
+    }
 
     public string Name => "list_profiles";
     public string Title => "List Profiles";
@@ -29,6 +35,10 @@ public sealed class ListProfilesTool : IMcpTool
 
     public Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
     {
+        if (CloudLibraryOwnership.IsHidden(_store))
+        {
+            return Task.FromResult(McpToolExecutionResult.Error("The profiles on this PC belong to another account; the signed-in account has to decide what to do with them in the app first."));
+        }
         var manifest = _profiles.GetManifest();
         var result = new McpProfileListResult
         {

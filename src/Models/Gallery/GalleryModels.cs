@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace Nexus.Service.Models.Gallery;
 
@@ -25,6 +26,13 @@ public sealed class GallerySource
     /// files stay on disk untouched; restoring clears this list.
     /// </summary>
     public List<string> Excluded { get; set; } = new();
+    /// <summary>
+    /// OS user identity (Windows SID or Unix UID) that registered this source.
+    /// Null for legacy sources persisted before H4; those read under the active
+    /// interactive user's rights rather than SYSTEM or root.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OwnerUserId { get; set; }
 }
 
 /// <summary>
@@ -46,11 +54,45 @@ public sealed class GalleryPlaylist
     public List<string> ExcludedIds { get; set; } = new();
 }
 
+/// <summary>Values for <see cref="GallerySort.By"/>.</summary>
+public static class GallerySortKeys
+{
+    /// <summary>Natural order of the item's display name.</summary>
+    public const string Name = "name";
+    /// <summary>The file's last-write time.</summary>
+    public const string Modified = "modified";
+    /// <summary>When the item's source (file, or the folder holding it) was added.</summary>
+    public const string Added = "added";
+}
+
+/// <summary>Values for <see cref="GallerySort.Direction"/>.</summary>
+public static class GallerySortDirections
+{
+    public const string Asc = "asc";
+    public const string Desc = "desc";
+}
+
+/// <summary>One per system: orders the item list every surface reads.</summary>
+public sealed class GallerySort
+{
+    public string By { get; set; } = GallerySortKeys.Name;
+    public string Direction { get; set; } = GallerySortDirections.Asc;
+}
+
+public sealed class GallerySortMutationResponse
+{
+    public GallerySort? Sort { get; set; }
+    public bool Error { get; set; }
+    public string Msg { get; set; } = "";
+}
+
 /// <summary>Persistence shape of gallery/sources.json.</summary>
 public sealed class GallerySourcesFile
 {
     public List<GallerySource> Sources { get; set; } = new();
     public List<GalleryPlaylist> Playlists { get; set; } = new();
+    /// <summary>Absent from files written before the sort setting existed.</summary>
+    public GallerySort? Sort { get; set; }
 }
 
 public sealed class GallerySourcesResponse
@@ -115,12 +157,17 @@ public sealed class GalleryItem
 public sealed class GalleryItemsResponse
 {
     public List<GalleryItem> Items { get; set; } = new();
+    /// <summary>True when the global item cap dropped media; omitted otherwise.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Truncated { get; set; }
     /// <summary>
     /// Carried with the items (not on a route of its own) so every panel
     /// surface, including a relayed phone, resolves a widget's playlist from
     /// the one read it already makes.
     /// </summary>
     public List<GalleryPlaylist> Playlists { get; set; } = new();
+    /// <summary>The order <see cref="Items"/> is already in.</summary>
+    public GallerySort Sort { get; set; } = new();
 }
 
 /// <summary>Create (name only) or update body. A null field is left as is.</summary>
@@ -137,14 +184,13 @@ public static class GalleryPlaylistUseSurfaces
 {
     public const string Dashboard = "dashboard";
     public const string Panel = "panel";
-    public const string Desktop = "desktop";
 }
 
 /// <summary>Gallery widgets on one surface that play a playlist.</summary>
 public sealed class GalleryPlaylistUse
 {
     public string Surface { get; set; } = "";
-    /// <summary>The panel device's name; empty for the dashboard and desktop widgets.</summary>
+    /// <summary>The panel device's name; empty for the dashboard.</summary>
     public string Name { get; set; } = "";
     public int Count { get; set; }
 }

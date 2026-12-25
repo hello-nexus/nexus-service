@@ -1,6 +1,9 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using Nexus.Service.Lighting;
 using Nexus.Service.Peripherals.LianLiWireless;
 using Nexus.Service.Persistence;
@@ -45,6 +48,19 @@ public class Slv3LcdHubTests
         Assert.True(ok);
         var transport = Assert.Single(factory.Opened.Values);
         Assert.Equal(new byte[] { 1, 2, 3 }, Assert.Single(transport.PushedImages));
+    }
+
+    [Fact]
+    public void A_failing_ack_read_waits_longer_each_time_up_to_a_second()
+    {
+        var waits = new List<int>();
+        var ms = 0;
+        for (var i = 0; i < 10; i++)
+        {
+            ms = Slv3LcdDrainBackoff.Next(ms);
+            waits.Add(ms);
+        }
+        Assert.Equal(new[] { 10, 20, 40, 80, 160, 320, 640, 1000, 1000, 1000 }, waits);
     }
 
     [Fact]
@@ -347,6 +363,280 @@ public class Slv3LcdHubTests
         Assert.Equal(new byte[] { 0, 65 }, factory2.Opened["SER1"].Brightness);
     }
 
+    // ---- Concurrency during reconnect/open ---------------------------------
+
+    [Fact]
+    public async Task A_slow_open_of_one_screen_does_not_block_frames_or_opens_for_other_screens()
+    {
+        long now = 0;
+        var discovery = new FakeDiscovery();
+        discovery.Ports.Add(new Slv3LcdPortInfo { PortName = "path-1", Serial = "SER1" });
+        discovery.Ports.Add(new Slv3LcdPortInfo { PortName = "path-2", Serial = "SER2" });
+        discovery.Ports.Add(new Slv3LcdPortInfo { PortName = "path-3", Serial = "SER3" });
+
+        using var openStarted = new ManualResetEventSlim(false);
+        using var allowOpen = new ManualResetEventSlim(false);
+        var blockSer1 = false;
+        var factory = new FakeTransportFactory();
+        var hub = new Slv3LcdHub(
+            discovery,
+            port =>
+            {
+                if (blockSer1 && port.Serial == "SER1")
+                {
+                    openStarted.Set();
+                    Assert.True(allowOpen.Wait(TimeSpan.FromSeconds(5)));
+                }
+                return factory.Create(port);
+            },
+            nowMs: () => now);
+
+        Assert.True(hub.PushImageToSerial("SER1", new byte[] { 1 }));
+        Assert.True(hub.PushImageToSerial("SER2", new byte[] { 1 }));
+        factory.Opened["SER1"].FailWrites = true;
+        Assert.False(hub.PushImageToSerial("SER1", new byte[] { 2 }));
+
+        now += 1000;
+        blockSer1 = true;
+        var reconnectTask = Task.Run(() => hub.PushImageToSerial("SER1", new byte[] { 3 }));
+        Assert.True(openStarted.Wait(TimeSpan.FromSeconds(5)));
+
+        // While SER1 is stuck in transport open, SER2 keeps receiving frames and SER3 can open.
+        Assert.True(hub.PushImageToSerial("SER2", new byte[] { 2 }));
+        Assert.True(hub.SetBrightness("SER2", 75));
+        Assert.True(hub.PushImageToSerial("SER3", new byte[] { 9 }));
+
+        allowOpen.Set();
+        Assert.True(await reconnectTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(2, factory.Opened["SER2"].PushedImages.Count);
+        Assert.Equal(new byte[] { 75 }, factory.Opened["SER2"].Brightness);
+        Assert.Single(factory.Opened["SER3"].PushedImages);
+    }
+
+    [Fact]
+    public async Task A_slow_failing_open_does_not_block_other_screens_and_sets_backoff()
+    {
+        long now = 0;
+        var discovery = new FakeDiscovery();
+        discovery.Ports.Add(new Slv3LcdPortInfo { PortName = "path-1", Serial = "SER1" });
+        discovery.Ports.Add(new Slv3LcdPortInfo { PortName = "path-2", Serial = "SER2" });
+
+        using var openStarted = new ManualResetEventSlim(false);
+        using var allowFail = new ManualResetEventSlim(false);
+        var ser1Attempts = 0;
+        var factory = new FakeTransportFactory();
+        var hub = new Slv3LcdHub(
+            discovery,
+            port =>
+            {
+                if (port.Serial == "SER1")
+                {
+                    Interlocked.Increment(ref ser1Attempts);
+                    openStarted.Set();
+                    Assert.True(allowFail.Wait(TimeSpan.FromSeconds(5)));
+                    throw new IOException("device hung");
+                }
+                return factory.Create(port);
+            },
+            nowMs: () => now);
+
+        Assert.True(hub.PushImageToSerial("SER2", new byte[] { 1 }));
+
+        var failingTask = Task.Run(() => hub.PushImageToSerial("SER1", new byte[] { 1 }));
+        Assert.True(openStarted.Wait(TimeSpan.FromSeconds(5)));
+
+        Assert.True(hub.PushImageToSerial("SER2", new byte[] { 2 }));
+
+        allowFail.Set();
+        Assert.False(await failingTask.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        // Inside the backoff window, SER1 does not re-attempt open.
+        Assert.False(hub.PushImageToSerial("SER1", new byte[] { 2 }));
+        Assert.Equal(1, Volatile.Read(ref ser1Attempts));
+    }
+
+    [Fact]
+    public async Task A_slow_discovery_for_one_screen_does_not_block_frames_to_an_open_screen()
+    {
+        var ports = new List<Slv3LcdPortInfo>
+        {
+            new() { PortName = "path-1", Serial = "SER1" },
+            new() { PortName = "path-2", Serial = "SER2" },
+        };
+        using var discoverStarted = new ManualResetEventSlim(false);
+        using var allowDiscover = new ManualResetEventSlim(false);
+        var blockDiscovery = false;
+        var discovery = new DelegateDiscovery(() =>
+        {
+            if (blockDiscovery)
+            {
+                discoverStarted.Set();
+                Assert.True(allowDiscover.Wait(TimeSpan.FromSeconds(5)));
+            }
+            return ports;
+        });
+        var factory = new FakeTransportFactory();
+        var hub = new Slv3LcdHub(discovery, factory.Create);
+
+        Assert.True(hub.PushImageToSerial("SER2", new byte[] { 1 }));
+
+        blockDiscovery = true;
+        var openSer1 = Task.Run(() => hub.PushImageToSerial("SER1", new byte[] { 1 }));
+        Assert.True(discoverStarted.Wait(TimeSpan.FromSeconds(5)));
+
+        Assert.True(hub.PushImageToSerial("SER2", new byte[] { 2 }));
+
+        allowDiscover.Set();
+        Assert.True(await openSer1.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task Concurrent_opens_for_the_same_serial_open_only_once()
+    {
+        var discovery = new FakeDiscovery();
+        discovery.Ports.Add(new Slv3LcdPortInfo { PortName = "path-1", Serial = "SER1" });
+        using var openStarted = new ManualResetEventSlim(false);
+        using var allowOpen = new ManualResetEventSlim(false);
+        var factory = new FakeTransportFactory();
+        var hub = new Slv3LcdHub(
+            discovery,
+            port =>
+            {
+                openStarted.Set();
+                Assert.True(allowOpen.Wait(TimeSpan.FromSeconds(5)));
+                return factory.Create(port);
+            });
+
+        var first = Task.Run(() => hub.PushImageToSerial("SER1", new byte[] { 1 }));
+        Assert.True(openStarted.Wait(TimeSpan.FromSeconds(5)));
+
+        var secondResult = false;
+        var secondThread = new Thread(() => secondResult = hub.PushImageToSerial("SER1", new byte[] { 2 }))
+        {
+            IsBackground = true,
+        };
+        secondThread.Start();
+        Assert.True(SpinWait.SpinUntil(() => (secondThread.ThreadState & ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(5)));
+        allowOpen.Set();
+
+        Assert.True(await first.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(secondThread.Join(TimeSpan.FromSeconds(5)));
+        Assert.True(secondResult);
+        Assert.Equal(1, factory.OpenCallCount);
+        Assert.Equal(2, factory.Opened["SER1"].PushedImages.Count);
+    }
+
+    [Fact]
+    public async Task Forget_during_an_in_flight_open_discards_the_new_transport()
+    {
+        var discovery = new FakeDiscovery();
+        discovery.Ports.Add(new Slv3LcdPortInfo { PortName = "path-1", Serial = "SER1" });
+        using var openStarted = new ManualResetEventSlim(false);
+        using var allowOpen = new ManualResetEventSlim(false);
+        var blockNextOpen = true;
+        var factory = new FakeTransportFactory();
+        var hub = new Slv3LcdHub(
+            discovery,
+            port =>
+            {
+                var transport = factory.Create(port);
+                if (blockNextOpen)
+                {
+                    blockNextOpen = false;
+                    openStarted.Set();
+                    Assert.True(allowOpen.Wait(TimeSpan.FromSeconds(5)));
+                }
+                return transport;
+            });
+
+        var openTask = Task.Run(() => hub.PushImageToSerial("SER1", new byte[] { 1 }));
+        Assert.True(openStarted.Wait(TimeSpan.FromSeconds(5)));
+        var discarded = factory.Opened["SER1"];
+
+        hub.Forget("SER1", "restart");
+        allowOpen.Set();
+
+        Assert.False(await openTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(discarded.Disposed);
+        Assert.Empty(hub.OpenSerials());
+
+        Assert.True(hub.PushImageToSerial("SER1", new byte[] { 2 }));
+        Assert.Equal(2, factory.OpenCallCount);
+        Assert.Single(factory.Opened["SER1"].PushedImages);
+    }
+
+    [Fact]
+    public async Task Forget_during_a_failing_in_flight_open_does_not_poison_backoff()
+    {
+        long now = 0;
+        var discovery = new FakeDiscovery();
+        discovery.Ports.Add(new Slv3LcdPortInfo { PortName = "path-1", Serial = "SER1" });
+        using var openStarted = new ManualResetEventSlim(false);
+        using var allowFail = new ManualResetEventSlim(false);
+        var failFirst = true;
+        var factory = new FakeTransportFactory();
+        var hub = new Slv3LcdHub(
+            discovery,
+            port =>
+            {
+                if (failFirst)
+                {
+                    failFirst = false;
+                    openStarted.Set();
+                    Assert.True(allowFail.Wait(TimeSpan.FromSeconds(5)));
+                    throw new IOException("stale handle");
+                }
+                return factory.Create(port);
+            },
+            nowMs: () => now);
+
+        var openTask = Task.Run(() => hub.PushImageToSerial("SER1", new byte[] { 1 }));
+        Assert.True(openStarted.Wait(TimeSpan.FromSeconds(5)));
+
+        hub.Forget("SER1", "restart");
+        allowFail.Set();
+
+        Assert.False(await openTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        // Without advancing the clock, the next open succeeds immediately because Forget invalidated the failed open.
+        Assert.True(hub.PushImageToSerial("SER1", new byte[] { 2 }));
+        Assert.Equal(1, factory.OpenCallCount);
+    }
+
+    [Fact]
+    public async Task Dispose_during_an_in_flight_open_discards_the_new_transport()
+    {
+        var discovery = new FakeDiscovery();
+        discovery.Ports.Add(new Slv3LcdPortInfo { PortName = "path-1", Serial = "SER1" });
+        using var openStarted = new ManualResetEventSlim(false);
+        using var allowOpen = new ManualResetEventSlim(false);
+        var factory = new FakeTransportFactory();
+        var hub = new Slv3LcdHub(
+            discovery,
+            port =>
+            {
+                var transport = factory.Create(port);
+                openStarted.Set();
+                Assert.True(allowOpen.Wait(TimeSpan.FromSeconds(5)));
+                return transport;
+            });
+
+        var openTask = Task.Run(() => hub.PushImageToSerial("SER1", new byte[] { 1 }));
+        Assert.True(openStarted.Wait(TimeSpan.FromSeconds(5)));
+
+        hub.Dispose();
+        allowOpen.Set();
+
+        Assert.False(await openTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(factory.Opened["SER1"].Disposed);
+    }
+
+    private sealed class DelegateDiscovery : ISlv3LcdDiscovery
+    {
+        private readonly Func<IReadOnlyList<Slv3LcdPortInfo>> _discover;
+        public DelegateDiscovery(Func<IReadOnlyList<Slv3LcdPortInfo>> discover) => _discover = discover;
+        public IReadOnlyList<Slv3LcdPortInfo> Discover() => _discover();
+    }
+
     private static (Slv3LcdHub Hub, FakeTransportFactory Factory, FakeDiscovery Discovery) CreateHub()
     {
         var discovery = new FakeDiscovery();
@@ -363,21 +653,28 @@ public class Slv3LcdHubTests
 
     private sealed class FakeTransportFactory
     {
+        private readonly object _gate = new();
+        private int _openCallCount;
+
         public Dictionary<string, FakeTransport> Opened { get; } = new(StringComparer.Ordinal);
-        public int OpenCallCount { get; private set; }
+        public int OpenCallCount => Volatile.Read(ref _openCallCount);
         public byte? PendingPosition { get; set; }
 
         public ISlv3LcdTransport Create(Slv3LcdPortInfo port)
         {
-            OpenCallCount++;
             var transport = new FakeTransport(port.PortName) { PositionToReturn = PendingPosition };
-            Opened[port.Serial] = transport;
+            lock (_gate)
+            {
+                _openCallCount++;
+                Opened[port.Serial] = transport;
+            }
             return transport;
         }
     }
 
     private sealed class FakeTransport : ISlv3LcdTransport
     {
+        private readonly object _writeLock = new();
         private bool _open = true;
 
         public FakeTransport(string portName)
@@ -410,7 +707,10 @@ public class Slv3LcdHubTests
             {
                 return false;
             }
-            PushedImages.Add(jpeg);
+            lock (_writeLock)
+            {
+                PushedImages.Add(jpeg);
+            }
             return true;
         }
 

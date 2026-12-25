@@ -424,7 +424,7 @@ public sealed class ProcessMonitor : BackgroundService
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"[process-monitor] meta resolve failed for {name}: {ex.Message}");
+            Console.Error.WriteLine($"[process-monitor] meta resolve failed for {Nexus.Service.Platform.ServiceLog.Redactable("process", name)}: {Nexus.Service.Platform.ServiceLog.RedactableException(ex)}");
         }
         finally
         {

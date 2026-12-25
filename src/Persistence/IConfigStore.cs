@@ -20,6 +20,18 @@ public interface IConfigStore
     void Update(System.Action<NexusSettings> mutator);
 
     /// <summary>
+    /// Like <see cref="Update"/>, but the mutator returns whether it changed anything: false leaves the document
+    /// untouched and raises nothing, and the check and the write happen under one lock. A mutator that returns
+    /// false must not have mutated. The default raises OnChanged either way; stores with a lock override it.
+    /// </summary>
+    bool TryUpdate(System.Func<NexusSettings, bool> mutator)
+    {
+        var changed = false;
+        Update(s => changed = mutator(s));
+        return changed;
+    }
+
+    /// <summary>
     /// Runs <paramref name="reader"/> against the settings document without
     /// marking it dirty or raising OnChanged; the reader must not mutate. This
     /// default takes no lock, so a store with concurrent writers overrides it to
@@ -30,6 +42,13 @@ public interface IConfigStore
     /// <summary>Force any pending settings write to run now.</summary>
     void FlushNow();
 
+    /// <summary>Like <see cref="FlushNow"/> but reports whether the document is durable; a store whose flush cannot fail keeps this default.</summary>
+    bool TryFlushNow()
+    {
+        FlushNow();
+        return true;
+    }
+
     /// <summary>Filesystem path of the active settings file (for diagnostics + tests).</summary>
     string SettingsPath { get; }
 
@@ -38,4 +57,7 @@ public interface IConfigStore
 
     /// <summary>Fired after any Update() persists. Subscribers can react to setting changes.</summary>
     event System.Action? OnChanged;
+
+    /// <summary>Raised under the store's lock on the thread that made the change, so a handler sees that change alone; it must be quick and must not write settings. A store without a lock never raises it.</summary>
+    event System.Action<NexusSettings>? OnMutated { add { } remove { } }
 }

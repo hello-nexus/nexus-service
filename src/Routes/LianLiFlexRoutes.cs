@@ -10,6 +10,7 @@ using Nexus.Service.Peripherals.LianLiFlex;
 using Nexus.Service.Peripherals.LianLiWireless;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -36,7 +37,11 @@ public sealed class LianLiFlexFanDto
     /// <summary>The identify flash is running on this unit.</summary>
     public bool Identifying { get; set; }
     public bool ReceiverBound { get; set; }
+    /// <summary>The unit is bound to this PC's radio, which drives its lighting and fan speed.</summary>
+    public bool RadioBound { get; set; }
     public int SortIndex { get; set; }
+    /// <summary>The unit's display name, shared by the Cooling, Lighting and Screens views.</summary>
+    public string Name { get; set; } = "";
 }
 
 public sealed class LianLiFlexStateResponse
@@ -44,6 +49,8 @@ public sealed class LianLiFlexStateResponse
     public bool IsConnected { get; set; }
     public string LinkStatus { get; set; } = Slv3LinkStatus.None;
     public LianLiFlexFanDto[] Fans { get; set; } = Array.Empty<LianLiFlexFanDto>();
+    /// <summary>Screens on USB whose fan has no receiver on the bus, so the radio runs the fan.</summary>
+    public string[] ScreenOnlySerials { get; set; } = Array.Empty<string>();
 }
 
 public sealed class LianLiFlexModeDto
@@ -84,6 +91,8 @@ public sealed class LianLiFlexChainLightingDto
 {
     public string Mac { get; set; } = "";
     public string Kind { get; set; } = "fans";
+    /// <summary>"tlFlex", "slInfFlex" or "p28v2".</summary>
+    public string Family { get; set; } = "";
     public int DevType { get; set; }
     public string Model { get; set; } = "";
     public int FanType { get; set; }
@@ -148,8 +157,8 @@ public static partial class LianLiFlexRoutes
     {
         MapRound2Endpoints(app);
 
-        app.MapGet("/devices/lianli-flex/state", (FlexHub hub, FlexScreens screens, IConfigStore store, Nexus.Service.Lighting.FlexLightingFrameWriter writer) =>
-            Results.Json(BuildState(hub, store.Load(), screens, writer.IsIdentifying), AppJsonContext.Default.LianLiFlexStateResponse));
+        app.MapGet("/devices/lianli-flex/state", (FlexHub hub, FlexScreens screens, FlexLcdHub lcd, Slv3Hub radio, IConfigStore store, Nexus.Service.Lighting.FlexLightingFrameWriter writer) =>
+            Results.Json(BuildState(hub, store.Load(), screens, writer.IsIdentifying, lcd, mac => RadioFanOf(radio, mac) is not null, mac => RadioFanOf(radio, mac)?.FanCount ?? 0), AppJsonContext.Default.LianLiFlexStateResponse));
 
         app.MapGet("/devices/lianli-flex/lighting", (FlexHub hub, IConfigStore store) =>
             Results.Json(BuildLighting(hub, store.Load()), AppJsonContext.Default.LianLiFlexLightingResponse));
@@ -273,6 +282,7 @@ public static partial class LianLiFlexRoutes
                     Position = -1,
                     Label = screens.PanelName(screen.Serial),
                     Order = settings.Order,
+                    FpsCap = FanLcdClipTiming.CapOf(settings.FpsCap),
                     Brightness = settings.Brightness,
                     SleepWhenLocked = settings.SleepWhenLocked,
                     Rotation = settings.Rotation,
@@ -292,13 +302,13 @@ public static partial class LianLiFlexRoutes
             return Results.Json(response, AppJsonContext.Default.Slv3LcdScreensResponse);
         });
 
-        app.MapPost("/devices/lianli-flex/screen/settings", (Slv3LcdSettingsRequest body, FlexLcdHub lcd, FlexScreens flexScreens, FlexHub hub, IConfigStore store) =>
+        app.MapPost("/devices/lianli-flex/screen/settings", (Slv3LcdSettingsRequest body, FlexLcdHub lcd, FlexScreens flexScreens, FlexHub hub, IConfigStore store, Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
         {
             if (string.IsNullOrWhiteSpace(body.Serial))
             {
                 return Results.Json(ApiResponse.Fail("missing serial"), AppJsonContext.Default.ApiResponse);
             }
-            if (!IsKnownScreen(hub, body.Serial))
+            if (!IsKnownScreen(hub, lcd, body.Serial))
             {
                 return Results.Json(ApiResponse.Fail("unknown screen"), AppJsonContext.Default.ApiResponse, statusCode: 404);
             }
@@ -309,6 +319,10 @@ public static partial class LianLiFlexRoutes
             if (body.Rotation is > 3)
             {
                 return Results.Json(ApiResponse.Fail("rotation must be 0-3"), AppJsonContext.Default.ApiResponse);
+            }
+            if (body.FpsCap is < 0)
+            {
+                return Results.Json(ApiResponse.Fail("frame rate must be 0 or more"), AppJsonContext.Default.ApiResponse);
             }
             var current = store.Load().Devices.FlexLcdScreens.TryGetValue(body.Serial, out var cur) ? cur : new LianLiWirelessScreenSettings();
             if (body.Brightness.HasValue && !lcd.Hub.IsLockSleeping(body.Serial, () => current.SleepWhenLocked))
@@ -338,18 +352,26 @@ public static partial class LianLiFlexRoutes
                 {
                     Slv3LcdRoutes.ApplyNexusPanel(screen, nexusPanel);
                 }
+                if (body.FpsCap is { } fpsCap)
+                {
+                    screen.FpsCap = FanLcdClipTiming.ToStored(fpsCap);
+                }
             });
+            if (body.Rotation.HasValue)
+            {
+                screenRotation.NotifyScreenRotated(FlexScreens.PanelFamilyId, body.Serial);
+            }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });
 
-        app.MapPost("/devices/lianli-flex/screens/order", (Slv3LcdOrderRequest body, FlexHub hub, IConfigStore store) =>
+        app.MapPost("/devices/lianli-flex/screens/order", (Slv3LcdOrderRequest body, FlexHub hub, FlexLcdHub lcd, IConfigStore store) =>
         {
             var serials = body.Serials ?? new List<string>();
             if (Slv3LcdRoutes.ValidateOrder(serials) is { } orderError)
             {
                 return Results.Json(ApiResponse.Fail(orderError), AppJsonContext.Default.ApiResponse);
             }
-            if (serials.Any(x => !IsKnownScreen(hub, x)))
+            if (serials.Any(x => !IsKnownScreen(hub, lcd, x)))
             {
                 return Results.Json(ApiResponse.Fail("unknown screen"), AppJsonContext.Default.ApiResponse, statusCode: 404);
             }
@@ -363,13 +385,13 @@ public static partial class LianLiFlexRoutes
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });
 
-        app.MapPost("/devices/lianli-flex/screen/content", (Slv3LcdContentRequest body, FlexHub hub, IConfigStore store) =>
+        app.MapPost("/devices/lianli-flex/screen/content", (Slv3LcdContentRequest body, FlexHub hub, FlexLcdHub lcd, IConfigStore store) =>
         {
             if (Slv3LcdRoutes.ValidateContent(body) is { } contentError)
             {
                 return Results.Json(ApiResponse.Fail(contentError), AppJsonContext.Default.ApiResponse);
             }
-            if (!IsKnownScreen(hub, body.Serial))
+            if (!IsKnownScreen(hub, lcd, body.Serial))
             {
                 return Results.Json(ApiResponse.Fail("unknown screen"), AppJsonContext.Default.ApiResponse, statusCode: 404);
             }
@@ -405,9 +427,10 @@ public static partial class LianLiFlexRoutes
         MotherboardArgb = false,
     };
 
-    /// <summary>A serial of a screen that belongs to a unit the hub has seen; settings are only created for those.</summary>
-    private static bool IsKnownScreen(FlexHub hub, string serial) =>
-        hub.Units.Any(u => string.Equals(u.ScreenSerial, serial, StringComparison.OrdinalIgnoreCase));
+    /// <summary>A serial of a screen on a unit the hub has seen or on the bus without a receiver; settings are only created for those.</summary>
+    internal static bool IsKnownScreen(FlexHub hub, FlexLcdHub lcd, string serial) =>
+        hub.Units.Any(u => string.Equals(u.ScreenSerial, serial, StringComparison.OrdinalIgnoreCase))
+        || lcd.Hub.Screens.Any(x => string.Equals(x.Serial, serial, StringComparison.OrdinalIgnoreCase));
 
     private static LianLiWirelessScreenSettings ScreenOf(DevicesSettings devices, string serial)
     {
@@ -419,9 +442,18 @@ public static partial class LianLiFlexRoutes
         return screen;
     }
 
-    internal static LianLiFlexStateResponse BuildState(FlexHub hub, NexusSettings settings, FlexScreens? screens = null, Func<string, bool>? identifying = null)
+    private static Slv3FanInfo? RadioFanOf(Slv3Hub radio, string mac) =>
+        radio.State.Fans.FirstOrDefault(f => f.BoundToUs && string.Equals(f.Mac, mac, StringComparison.OrdinalIgnoreCase));
+
+    /// <param name="radioFans">Fan count the radio reports for a unit bound to this PC's radio, or 0. A receiver on USB alone cannot be asked how many fans it has (it reports one), so the radio record is the better count.</param>
+    internal static LianLiFlexStateResponse BuildState(FlexHub hub, NexusSettings settings, FlexScreens? screens = null, Func<string, bool>? identifying = null, FlexLcdHub? lcd = null, Func<string, bool>? radioBound = null, Func<string, int>? radioFans = null)
     {
         var units = hub.Units;
+        var screenOnly = lcd is null
+            ? Array.Empty<string>()
+            : lcd.Hub.Screens.Select(x => x.Serial)
+                .Where(serial => !units.Any(u => string.Equals(u.ScreenSerial, serial, StringComparison.OrdinalIgnoreCase)))
+                .ToArray();
         var fans = new LianLiFlexFanDto[units.Length];
         for (var i = 0; i < units.Length; i++)
         {
@@ -436,29 +468,36 @@ public static partial class LianLiFlexRoutes
                 Slot = u.Info.RxType,
                 DevType = u.Info.DevType,
                 FanType = u.Info.FansType,
-                FanCount = u.Fans,
+                FanCount = Math.Max(u.Fans, radioFans?.Invoke(u.Mac) ?? 0),
                 Rpm = u.Info.Rpm,
                 Pwm = u.Info.Pwm,
                 FirmwareVersion = u.FirmwareVersion,
                 Stale = u.Stale,
                 PwmCableConnected = u.Info.PwmLinePresent,
                 EffectIndex = u.Info.EffectIndex,
-                Family = u.Family == FlexFamily.SlInfFlex ? "slInfFlex" : "tlFlex",
+                Family = FamilyKey(u.Family),
                 ScreenSerial = u.ScreenSerial,
                 LcdFirmware = screens?.VersionOf(u.ScreenSerial) ?? "",
                 LcdRestarting = u.LcdRestarting,
                 Identifying = identifying?.Invoke(u.Mac) ?? false,
                 ReceiverBound = u.Info.RfBound,
+                RadioBound = radioBound?.Invoke(u.Mac) ?? false,
                 SortIndex = look?.SortIndex ?? 0,
+                Name = screens is not null
+                    ? screens.UnitName(u)
+                    : FlexNames.UnitName(units, u, mac => settings.Devices.FlexUnits.TryGetValue(mac, out var l) ? l.SortIndex : 0),
             };
         }
         return new LianLiFlexStateResponse
         {
-            IsConnected = units.Length > 0,
+            IsConnected = units.Length > 0 || screenOnly.Length > 0,
             LinkStatus = hub.LinkStatus,
             Fans = fans,
+            ScreenOnlySerials = screenOnly,
         };
     }
+
+    internal static string FamilyKey(FlexFamily family) => family switch { FlexFamily.SlInfFlex => "slInfFlex", FlexFamily.P28V2 => "p28v2", _ => "tlFlex" };
 
     internal static LianLiFlexModeDto[] ModesOf(FlexFamily family)
     {
@@ -550,20 +589,22 @@ public static partial class LianLiFlexRoutes
             chains.Add(new LianLiFlexChainLightingDto
             {
                 Mac = u.Mac,
+                Family = FamilyKey(u.Family),
                 DevType = u.Info.DevType,
                 Model = Nexus.Service.Lighting.FlexLightingDeviceProvider.ModelName(u.Family),
                 FanType = u.Info.FansType,
                 FanCount = u.Fans,
                 Modes = modes,
-                Mode = ls.Mode,
-                EffectMode = ls.Mode != LianLiWirelessChainLighting.ModeCustom ? ls.Mode : ls.EffectMode ?? DefaultEffect,
+                Mode = u.Family == FlexFamily.P28V2 ? LianLiWirelessChainLighting.ModeCustom : ls.Mode,
+                EffectMode = u.Family == FlexFamily.P28V2 ? LianLiWirelessChainLighting.ModeCustom : ls.Mode != LianLiWirelessChainLighting.ModeCustom ? ls.Mode : ls.EffectMode ?? DefaultEffect,
                 Speed = ls.Speed,
                 Direction = ls.Direction,
                 Brightness = ls.Brightness,
                 Colors = ls.Colors.ToArray(),
                 Merge = ls.Merge,
                 MotherboardArgb = ls.MotherboardArgb,
-                ArgbCableConnected = u.Info.ArgbCableConnected,
+                ArgbCableConnected = u.Family != FlexFamily.P28V2 && u.Info.ArgbCableConnected,
+                SupportsZones = u.Family != FlexFamily.P28V2,
                 PlayingMotherboardArgb = u.Info.PlayingMotherboardArgb,
                 Zones = zones,
                 UpDownSwap = u.Family == FlexFamily.TlFlex ? ls.UpDownSwap : null,
@@ -596,6 +637,11 @@ public static partial class LianLiFlexRoutes
         if (body.SortIndex is < 0)
         {
             return "sortIndex must not be negative";
+        }
+        if (family == FlexFamily.P28V2
+            && (body.Mode == LianLiFlexUnitSettings.ModePerZone || body.Merge == true || body.MotherboardArgb == true))
+        {
+            return "not supported for this fan";
         }
         if (body.UpDownSwap is not null && family != FlexFamily.TlFlex)
         {
@@ -647,6 +693,7 @@ public static partial class LianLiFlexRoutes
                 Direction = p?.Direction is { } d ? Math.Clamp(d, 0, 1) : o.Direction,
                 Brightness = p?.Brightness is { } b ? Math.Clamp(b, 0, 4) : o.Brightness,
                 Colors = p?.Colors is { } c ? new List<string>(c) : o.Colors,
+                ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(o.ExtensionData),
             });
         }
         var next = old.Clone();
