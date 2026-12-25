@@ -51,7 +51,7 @@ public static partial class LinuxSession
     /// <summary>X11 authority file pairing with <see cref="SessionDisplay"/>.</summary>
     public static string? SessionXauthority { get; private set; }
 
-    /// <summary>When the adopted session began, in ms on the monotonic clock; null when logind did not say.</summary>
+    /// <summary>When the adopted session began, in ms on the monotonic clock; null without an adopted session or when logind did not say.</summary>
     public static long? SessionStartMs { get; private set; }
 
     /// <summary>

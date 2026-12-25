@@ -14,7 +14,7 @@ namespace Nexus.Service.Tests.Platform;
 
 /// <summary>
 /// When a kiosk may open after an X11 login. Runs on a fake clock that only the gate's
-/// own delay moves, and never looks at the real desktop.
+/// own delay and a slow look move, and never looks at the real desktop.
 /// </summary>
 [Collection("LinuxScreenInhibit")]
 public class LinuxX11DesktopGateTests
@@ -34,7 +34,13 @@ public class LinuxX11DesktopGateTests
         public int Opened;
         public LinuxX11DesktopGate Gate { get; }
 
+        /// <summary>The service starts at <paramref name="now"/> unless <paramref name="created"/> says otherwise.</summary>
         public Desktop(long now, long? sessionStart, bool x11, params (long AtMs, Sample Sample)[] timeline)
+            : this(now, sessionStart, x11, now, timeline)
+        {
+        }
+
+        public Desktop(long now, long? sessionStart, bool x11, long created, params (long AtMs, Sample Sample)[] timeline)
         {
             _timeline = timeline;
             Now = now;
@@ -43,6 +49,7 @@ public class LinuxX11DesktopGateTests
                 IsX11 = () => x11,
                 SessionStartMs = () => sessionStart,
                 NowMs = () => Now,
+                CreatedMs = created,
                 Look = () =>
                 {
                     Looks++;
@@ -57,7 +64,9 @@ public class LinuxX11DesktopGateTests
         public async Task<long> OpenAsync()
         {
             Assert.False(Gate.IsOpen());
-            await Gate.Waiting!.WaitAsync(TimeSpan.FromSeconds(30));
+            // Stops a wait that never ends: on the fake clock it would spin for the rest of the run.
+            try { await Gate.Waiting!.WaitAsync(TimeSpan.FromSeconds(30)); }
+            finally { Gate.Dispose(); }
             Assert.True(Gate.IsOpen());
             Assert.Equal(1, Opened);
             return OpenedAt!.Value;
@@ -98,6 +107,14 @@ public class LinuxX11DesktopGateTests
     }
 
     [Fact]
+    public async Task A_first_look_that_stalls_does_not_count_as_quiet_time()
+    {
+        var desktop = new Desktop(0, 0, true, (0, Ready)) { LookTakesMs = now => now == 0 ? QuietMs : 0 };
+
+        Assert.Equal(2 * QuietMs, await desktop.OpenAsync());
+    }
+
+    [Fact]
     public async Task Without_xprop_the_layout_has_to_stay_the_same_for_longer()
     {
         var desktop = new Desktop(0, 0, true,
@@ -122,11 +139,44 @@ public class LinuxX11DesktopGateTests
     }
 
     [Fact]
-    public async Task An_unknown_session_age_counts_from_the_first_request()
+    public async Task An_unknown_session_age_counts_from_the_start_of_the_service()
     {
-        var desktop = new Desktop(500_000, null, true, (0, Ready));
+        var desktop = new Desktop(510_000, null, true, 500_000, (0, Greeter));
 
-        Assert.InRange(await desktop.OpenAsync(), 500_000 + QuietMs, 500_000 + QuietMs + PollMs);
+        Assert.InRange(await desktop.OpenAsync(), 500_000 + LimitMs, 500_000 + LimitMs + PollMs);
+        Assert.True(new Desktop(500_000 + LimitMs, null, true, 500_000, (0, Greeter)).Gate.IsOpen());
+    }
+
+    [Fact]
+    public async Task Opens_when_looking_at_the_desktop_fails()
+    {
+        var opened = 0;
+        using var gate = new LinuxX11DesktopGate(() => opened++)
+        {
+            IsX11 = () => true, SessionStartMs = () => 0, NowMs = () => 0, Look = () => throw new InvalidOperationException("test"),
+        };
+        Assert.False(gate.IsOpen());
+
+        await gate.Waiting!.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(gate.IsOpen());
+        Assert.Equal(1, opened);
+    }
+
+    [Theory]
+    [InlineData(null, ":0", null, true)]
+    [InlineData(null, null, ":0", true)]
+    [InlineData("wayland-0", ":0", ":0", false)]
+    [InlineData("", null, "", false)]
+    public void X11_needs_a_display_and_no_Wayland_session(string? wayland, string? session, string? display, bool expected)
+        => Assert.Equal(expected, IsX11Session(wayland, session, display));
+
+    [LinuxOnlyFact]
+    public void A_missing_tool_is_told_apart_from_one_that_fails()
+    {
+        Assert.False(Run("nexus-test-no-such-tool").Found);
+        Assert.Equal((true, null, "exit code 1 broken"), Run("sh", "-c", "echo broken >&2; exit 1"));
+        Assert.Equal((true, "fine\n", null), Run("sh", "-c", "echo fine"));
     }
 
     [Theory]
@@ -203,6 +253,8 @@ public class LinuxX11DesktopGateTests
         await Task.Run(host.Reconcile);
 
         Assert.False(host.IsRunning("gone"));
+        // Only a finished close frees the slot.
+        Assert.False(host.IsClosing("gone"));
         Assert.Empty(spawned);
 
         ready.SetResult();
