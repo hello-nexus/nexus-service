@@ -89,6 +89,7 @@ for entry in "$HERE"/* "$HERE"/.[!.]*; do
 done
 sudo chmod +x "$APP_DIR/Nexus"
 [ -f "$APP_DIR/openrgb/openrgb-headless" ] && sudo chmod +x "$APP_DIR/openrgb/openrgb-headless" || true
+[ -f "$APP_DIR/tools/dfu-util/dfu-util" ] && sudo chmod +x "$APP_DIR/tools/dfu-util/dfu-util" || true
 # SELinux: a system service can't exec from a user home (user_home_t). restorecon
 # stamps the default context so systemd can launch it - except on ostree distros
 # (Bazzite/Silverblue), where /opt is a symlink to /var/opt and the default there

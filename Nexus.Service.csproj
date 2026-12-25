@@ -806,7 +806,7 @@
   <!-- Linux dfu-util: static musl build, committed like the Windows one.
        Copied to {output}/tools/dfu-util/ on `dotnet publish -r linux-x64`;
        provenance in Bundled/linux-x64/dfu-util/README.md. -->
-  <ItemGroup Condition="($([MSBuild]::IsOSPlatform('Linux')) OR $(RuntimeIdentifier.StartsWith('linux'))) AND Exists('Bundled/linux-x64/dfu-util')">
+  <ItemGroup Condition="('$(RuntimeIdentifier)' == 'linux-x64' OR ('$(RuntimeIdentifier)' == '' AND $([MSBuild]::IsOSPlatform('Linux')))) AND Exists('Bundled/linux-x64/dfu-util')">
     <Content Include="Bundled/linux-x64/dfu-util/**/*.*">
       <Link>tools/dfu-util/%(RecursiveDir)%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

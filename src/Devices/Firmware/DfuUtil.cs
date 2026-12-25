@@ -49,7 +49,7 @@ public sealed class DfuUtil
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
         {
             var bundled = Path.Combine(AppContext.BaseDirectory, "tools", "dfu-util", "dfu-util");
-            if (File.Exists(bundled))
+            if (IsRunnable(bundled, null))
                 return bundled;
         }
 
@@ -120,12 +120,16 @@ public sealed class DfuUtil
 
     // ── Execution ──
 
-    /// <summary>Run <c>-V</c> once. Returns null when it starts and exits 0, else the reason it did not.</summary>
+    /// <summary>
+    /// Run <c>-V</c>, then <c>-l</c>, which also starts libusb and exits 0 with no device attached.
+    /// Returns null when both start and exit 0, else the reason.
+    /// </summary>
     public async Task<string?> ProbeAsync(CancellationToken ct)
     {
         try
         {
             var r = await RunAsync(VersionArgs(), TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+            if (r.Success) r = await ListAsync(ct).ConfigureAwait(false);
             return r.Success ? null : $"exit code {r.ExitCode} {TailLines(r.Output, 2)}".TrimEnd();
         }
         catch (Win32Exception ex)

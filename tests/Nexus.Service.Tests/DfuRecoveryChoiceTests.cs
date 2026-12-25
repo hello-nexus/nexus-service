@@ -444,7 +444,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
         Assert.False(againGate.IsFlashing);
     }
 
-    [Fact]
+    [NonWindowsFact]
     public async Task A_dfu_util_that_vanishes_after_the_start_check_never_reaches_dfu_entry()
     {
         var target = new FakeTarget("np50");
@@ -467,6 +467,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
     [InlineData("#!/no/such/interpreter\n", "")]
     [InlineData("\u0001\u0002 not a program", "")]
     [InlineData("#!/bin/sh\necho 'libusb-1.0.so.0: cannot open shared object file' >&2\nexit 127\n", "exit code 127 libusb-1.0.so.0: cannot open shared object file")]
+    [InlineData("#!/bin/sh\n[ \"$1\" = \"-V\" ] && exit 0\necho 'unable to initialize libusb' >&2\nexit 74\n", "exit code 74 unable to initialize libusb")]
     public async Task A_dfu_util_that_cannot_run_never_reaches_dfu_entry(string content, string reason)
     {
         var target = new FakeTarget("np50");
