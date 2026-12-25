@@ -305,11 +305,13 @@ public class LinuxPanelKioskHostTests
     public void KWinScript_KeepsThePanelOutOfTheTaskbarPagerAndSwitcher()
     {
         var script = LinuxKWinPanelPlacement.Script("DP-1");
-        var ownedOnly = script.IndexOf("if (!isPanel(w) && !state.owned) {", StringComparison.Ordinal);
+        // The last statement of the block that leaves every other window alone.
+        var notOurs = script.IndexOf("return String(w.caption", StringComparison.Ordinal);
         var noOutput = script.IndexOf("if (!target) return", StringComparison.Ordinal);
 
+        Assert.True(notOurs >= 0);
         foreach (var property in new[] { "skipTaskbar", "skipPager", "skipSwitcher" })
-            Assert.InRange(script.IndexOf($"  w.{property} = true;", StringComparison.Ordinal), ownedOnly, noOutput);
+            Assert.InRange(script.IndexOf($"  w.{property} = true;", StringComparison.Ordinal), notOurs, noOutput);
     }
 
     // The connector lands inside a JS string literal.

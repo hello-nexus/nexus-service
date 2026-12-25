@@ -10,11 +10,12 @@ namespace Nexus.Service.Platform.Linux;
 /// <summary>
 /// Keeps a panel kiosk out of the taskbar and pager on X11, as WS_EX_TOOLWINDOW does on
 /// Windows. A mapped window's state belongs to the window manager, so it is asked for with the
-/// EWMH client message and read back. On KDE the KWin script does the same for the Y70.
+/// EWMH client message and read back. On KDE the KWin script does the same for
+/// the Y70, also under Wayland; under X11 both run.
 ///
 /// The window is found by process ancestry, with the client pid the X server reports: a
-/// Flatpak browser's _NET_WM_PID is a pid of its own sandbox, and its class is the one the
-/// user's normal windows carry. Only the kiosk's first window is changed, so a window the
+/// Flatpak browser's _NET_WM_PID is a pid of its own sandbox, and only the Y70 kiosk is given
+/// a window class of its own. Only the kiosk's first window is changed, so a window the
 /// panel opens later keeps its taskbar entry.
 ///
 /// Runs as a one-shot of this binary in the user's session: the daemon keeps the session's X
@@ -29,7 +30,7 @@ internal static class LinuxX11PanelTaskbar
     private const int PollMs = 100;
     private const int MaxPropertyLongs = 4096;
 
-    /// <summary>Starts the one-shot for a kiosk that was just spawned; null when the session is not X11. Dispose to stop.</summary>
+    /// <summary>Starts the one-shot for a kiosk that was just spawned; null when the session is not X11 or it could not start. Dispose to stop.</summary>
     internal static IDisposable? Start(int kioskPid)
     {
         if (!IsX11(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"), LinuxSession.SessionDisplay, Environment.GetEnvironmentVariable("DISPLAY")))
@@ -38,7 +39,7 @@ internal static class LinuxX11PanelTaskbar
         {
             var (file, args) = LinuxSession.WrapSpawnAsSessionUser(
                 Environment.ProcessPath ?? throw new InvalidOperationException("the path of this program is unknown"),
-                new List<string> { Flag, kioskPid.ToString(CultureInfo.InvariantCulture) });
+                Arguments(kioskPid));
             var psi = new ProcessStartInfo { FileName = file };
             foreach (var a in args)
                 psi.ArgumentList.Add(a);
@@ -51,6 +52,8 @@ internal static class LinuxX11PanelTaskbar
             return null;
         }
     }
+
+    internal static List<string> Arguments(int kioskPid) => [Flag, kioskPid.ToString(CultureInfo.InvariantCulture)];
 
     // XWayland sets DISPLAY too, so a Wayland display rules X11 out. A --user install inherits DISPLAY instead of adopting a session.
     internal static bool IsX11(string? waylandDisplay, string? sessionDisplay, string? display)
@@ -71,7 +74,7 @@ internal static class LinuxX11PanelTaskbar
             if (!string.IsNullOrEmpty(e.Data))
                 log(e.Data);
         };
-        // Stdout only carries boot-timer lines: drained and dropped.
+        // Nothing on stdout is needed; it is drained so that a full pipe cannot block the child.
         proc.BeginOutputReadLine();
         proc.BeginErrorReadLine();
         return new Handle(proc);
@@ -99,7 +102,8 @@ internal static class LinuxX11PanelTaskbar
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
-            failure = ex.Message;
+            // The runtime's own message is many lines long.
+            failure = "libX11.so.6 or libXRes.so.1 is missing or too old";
         }
         Console.Error.WriteLine(failure.Length == 0
             ? $"[panel-kiosk] pid {kioskPid} is out of the taskbar and pager"
@@ -131,7 +135,7 @@ internal static class LinuxX11PanelTaskbar
             {
                 found = true;
                 var states = ReadLongs(display, window, state);
-                if (Array.IndexOf(states, skipTaskbar) >= 0 && Array.IndexOf(states, skipPager) >= 0)
+                if (HasBoth(states, skipTaskbar, skipPager))
                 {
                     XCloseDisplay(display);
                     return null;
@@ -144,7 +148,7 @@ internal static class LinuxX11PanelTaskbar
             Thread.Sleep(PollMs);
         }
         XCloseDisplay(display);
-        return found ? "the window manager did not apply the change" : "its window did not appear";
+        return found ? "the window manager did not apply the change" : "no window of its process was found in the window manager's list";
     }
 
     /// <summary>The kiosk's first window: <paramref name="windows"/> is _NET_CLIENT_LIST, oldest first.</summary>
@@ -157,6 +161,9 @@ internal static class LinuxX11PanelTaskbar
         }
         return null;
     }
+
+    internal static bool HasBoth(nint[] states, nint first, nint second)
+        => Array.IndexOf(states, first) >= 0 && Array.IndexOf(states, second) >= 0;
 
     internal static ClientMessage AddStates(nint window, nint stateAtom, nint first, nint second) => new()
     {
@@ -184,7 +191,7 @@ internal static class LinuxX11PanelTaskbar
         return values;
     }
 
-    /// <summary>The host pid of the process that owns a window, or 0 when the server does not know it.</summary>
+    /// <summary>The host pid of the process that owns a window, or 0 or less when the server does not know it.</summary>
     private static int ClientPid(IntPtr display, nint window)
     {
         var spec = new ClientIdSpec { Client = window, Mask = ClientIdPidMask };

@@ -65,10 +65,24 @@ public class LinuxX11PanelTaskbarTests
     [InlineData(null, ":0", null, true)]
     [InlineData(null, null, ":0", true)]
     [InlineData("wayland-0", null, ":0", false)]
+    [InlineData("wayland-0", ":0", null, false)]
     [InlineData(null, null, null, false)]
     [InlineData("", "", "", false)]
     public void IsX11_NeedsADisplayAndNoWaylandSession(string? wayland, string? session, string? display, bool expected)
         => Assert.Equal(expected, LinuxX11PanelTaskbar.IsX11(wayland, session, display));
+
+    [Fact]
+    public void Arguments_AreWhatTheOneShotParses()
+        => Assert.Equal(new[] { LinuxX11PanelTaskbar.Flag, "1234" }, LinuxX11PanelTaskbar.Arguments(1234));
+
+    [Fact]
+    public void HasBoth_NeedsBothStates()
+    {
+        Assert.True(LinuxX11PanelTaskbar.HasBoth([7, 12, 13], 12, 13));
+        Assert.False(LinuxX11PanelTaskbar.HasBoth([12], 12, 13));
+        Assert.False(LinuxX11PanelTaskbar.HasBoth([13], 12, 13));
+        Assert.False(LinuxX11PanelTaskbar.HasBoth([], 12, 13));
+    }
 
     [Fact]
     public void Launch_RelaysStderrOnly()
@@ -76,8 +90,9 @@ public class LinuxX11PanelTaskbarTests
         if (OperatingSystem.IsWindows())
             return;
         var lines = new BlockingCollection<string>();
-        var psi = new ProcessStartInfo("sh") { ArgumentList = { "-c", "echo boot; echo done >&2" } };
+        var psi = new ProcessStartInfo("sh") { ArgumentList = { "-c", "echo boot; head -c 200000 /dev/zero; echo done >&2" } };
 
+        // More on stdout than a pipe holds, so it has to be drained.
         using var handle = LinuxX11PanelTaskbar.Launch(psi, lines.Add);
 
         Assert.True(lines.TryTake(out var line, TimeSpan.FromSeconds(10)));
@@ -91,7 +106,7 @@ public class LinuxX11PanelTaskbarTests
             return;
         var lines = new BlockingCollection<string>();
         var psi = new ProcessStartInfo("sh") { ArgumentList = { "-c", "echo $$ >&2; exec sleep 60" } };
-        var handle = LinuxX11PanelTaskbar.Launch(psi, lines.Add);
+        using var handle = LinuxX11PanelTaskbar.Launch(psi, lines.Add);
         Assert.True(lines.TryTake(out var pid, TimeSpan.FromSeconds(10)));
 
         handle!.Dispose();
