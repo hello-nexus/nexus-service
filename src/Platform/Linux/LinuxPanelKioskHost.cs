@@ -53,8 +53,8 @@ public sealed class LinuxPanelKioskHost : IDisposable
     private readonly IConfigStore _store;
     private readonly DisplayTopologyService _topology;
     private readonly DBus.DBusConnection _dbus;
-    private readonly LinuxX11TouchMap? _x11Touch;
-    private readonly TouchMappingGuard? _touchGuard;
+    private readonly LinuxX11TouchMap _x11Touch;
+    private readonly TouchMappingGuard _touchGuard;
     private readonly object _lock = new();
     private readonly Dictionary<string, Kiosk> _running = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _rapidFailures = new(StringComparer.Ordinal);
@@ -88,14 +88,9 @@ public sealed class LinuxPanelKioskHost : IDisposable
         public DateTime SpawnedUtc { get; }
     }
 
-    public LinuxPanelKioskHost(TokenService tokens, PanelDeviceRegistry registry, IConfigStore store, DisplayTopologyService topology, DBus.DBusConnection dbus)
-        : this(tokens, registry, store, topology, dbus, null, null)
-    {
-    }
-
-    internal LinuxPanelKioskHost(
+    public LinuxPanelKioskHost(
         TokenService tokens, PanelDeviceRegistry registry, IConfigStore store, DisplayTopologyService topology, DBus.DBusConnection dbus,
-        LinuxX11TouchMap? x11Touch, TouchMappingGuard? touchGuard)
+        LinuxX11TouchMap x11Touch, TouchMappingGuard touchGuard)
     {
         _x11Touch = x11Touch;
         _touchGuard = touchGuard;
@@ -275,7 +270,10 @@ public sealed class LinuxPanelKioskHost : IDisposable
     internal void AddRunningForTest(string displayId, string deviceId, Process process)
     {
         lock (_lock)
+        {
             _running[displayId] = new Kiosk(process, deviceId, DateTime.UtcNow, null);
+            _y70Running |= string.Equals(displayId, Y70Slot, StringComparison.Ordinal);
+        }
     }
 
     internal bool DetachForTest(string displayId, out object? kiosk, bool reserve = true)
@@ -533,13 +531,17 @@ public sealed class LinuxPanelKioskHost : IDisposable
             return KioskOpened(displayId, new Kiosk(process, displayId, DateTime.UtcNow, null), chromium);
     }
 
-    internal bool HasX11Touch => _x11Touch is not null && _touchGuard is not null;
     internal Action StartFocusGuard { get; set; } = LinuxX11KioskFocus.Start;
+    internal Func<int, Task> RecheckDelay { get; set; } = Task.Delay;
+
+    // A kiosk opened right at login maps against the login screen's layout: the desktop applies
+    // the user's own a second or two later. Rechecking a mapping that is correct writes nothing.
+    private static readonly int[] RecheckDelaysMs = [5_000, 10_000, 30_000];
 
     /// <summary>On X11, maps the Y70 digitizer and, for Chromium only, keeps touches off the desktop cursor and keyboard focus. No-op on Wayland.</summary>
     private Task StartX11Touch(bool chromium)
     {
-        if (_x11Touch is null || _touchGuard is null || !_x11Touch.IsX11)
+        if (!_x11Touch.IsX11)
             return Task.CompletedTask;
         _x11Touch.KioskStarting(chromium);
         // Off the host lock: this runs several short-lived tools.
@@ -547,16 +549,28 @@ public sealed class LinuxPanelKioskHost : IDisposable
         {
             if (chromium)
                 StartFocusGuard();
+            await RunTouchPass().ConfigureAwait(false);
+            foreach (var delay in RecheckDelaysMs)
+            {
+                await RecheckDelay(delay).ConfigureAwait(false);
+                if (!_y70Running)
+                    return;
+                await RunTouchPass().ConfigureAwait(false);
+            }
+        });
+
+        async Task RunTouchPass()
+        {
             try { await _touchGuard.RunPassAsync().ConfigureAwait(false); }
             catch (Exception ex) { Console.Error.WriteLine($"[touch-map] pass failed: {ex.Message}"); }
-        });
+        }
     }
 
     /// <summary>Every way a Y70 kiosk can end calls this, including a crash whose respawn may never come.</summary>
     private void StopX11Touch(string displayId, bool background = false)
     {
         if (string.Equals(displayId, Y70Slot, StringComparison.Ordinal))
-            _x11Touch?.KioskStopped(replaced: () => _y70Running, background);
+            _x11Touch.KioskStopped(replaced: () => _y70Running, background);
     }
 
     /// <summary>

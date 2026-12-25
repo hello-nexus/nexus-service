@@ -51,16 +51,18 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
         public List<LinuxInputDevices.TouchNode> Nodes { get; } = [Touch, Mouse];
         public List<string> Writes { get; } = [];
         public string Xrandr { get; set; } = Query;
+        /// <summary>The matrix the X server computes for the Y70 output in this layout.</summary>
+        public string Mapped { get; set; } = OnY70;
+        public long ClockMs { get; set; }
         public string DisplayId { get; set; } = Y70Id;
         public bool X11 { get; set; } = true;
-        public bool HasXinput { get; set; } = true;
         public int Calls { get; private set; }
         /// <summary>Commands that fail as a non-zero exit or a timeout does, by prefix.</summary>
         public HashSet<string> Failing { get; } = [];
         public Action<string>? BeforeWrite { get; set; }
         public Action? AfterProps { get; set; }
 
-        public LinuxX11TouchMap Map() => new(() => DisplayId, () => Nodes, () => X11, Run);
+        public LinuxX11TouchMap Map() => new(() => DisplayId, () => Nodes, () => X11, Run, () => ClockMs);
 
         private string? Run(string file, string[] args)
         {
@@ -70,8 +72,6 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
                 return null;
             if (file == "xrandr")
                 return Xrandr;
-            if (!HasXinput)
-                return null;
             switch (args[0])
             {
                 case "list":
@@ -86,7 +86,7 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
             Writes.Add(command);
             switch (args[0])
             {
-                case "map-to-output": Find(args[1]).Matrix = args[2] == "DP-0" ? OnY70 : Identity; break;
+                case "map-to-output": Find(args[1]).Matrix = args[2] == "DP-0" ? Mapped : Identity; break;
                 case "float": Find(args[1]).Floating = true; break;
                 case "reattach": Find(args[1]).Floating = false; break;
             }
@@ -130,26 +130,6 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
         Assert.Same(map, provider.GetRequiredService<ITouchMapSnapshotSource>());
         Assert.Same(map, provider.GetRequiredService<IDigimonRegistryWriter>());
         Assert.Same(map, provider.GetRequiredService<ITouchDigitizerDevnodeRestarter>());
-    }
-
-    /// <summary>The host's public constructor has no touch map, so a plain registration would silently drop the feature.</summary>
-    [Fact]
-    public void Linux_GivesTheKioskHostTheTouchMap()
-    {
-        var store = new InMemoryConfigStore();
-        var services = new ServiceCollection();
-        services.AddNexusPeripherals();
-        services.AddNexusPanel(9400);
-        services.AddSingleton(TestHandlers.FakeTopology());
-        services.AddSingleton(Inert());
-        services.AddSingleton<Nexus.Service.Persistence.IConfigStore>(store);
-        services.AddSingleton(new Nexus.Service.Auth.TokenService(store));
-        services.AddSingleton(new Nexus.Service.Panel.PanelDeviceRegistry(store));
-        services.AddSingleton(new Nexus.Service.Platform.Linux.DBus.DBusConnection());
-        var host = services.Last(d => d.ServiceType == typeof(LinuxPanelKioskHost));
-        using var provider = services.BuildServiceProvider();
-        using var built = (LinuxPanelKioskHost)host.ImplementationFactory!(provider);
-        Assert.True(built.HasX11Touch);
     }
 #endif
 
@@ -296,7 +276,7 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
     [Fact]
     public void KioskStopped_RunsNoToolWithoutAY70()
     {
-        var x = new FakeX { HasXinput = false };
+        var x = new FakeX();
         x.Nodes.Clear();
         x.Map().KioskStopped();
         Assert.Equal(0, x.Calls);
@@ -314,6 +294,9 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
         Assert.NotEqual(0, calls);
         map.KioskStopped(background: true);
         Assert.Equal(calls, x.Calls);
+        x.ClockMs += 60_000;
+        map.KioskStopped(background: true);
+        Assert.True(x.Calls > calls);
 
         x.Failing.Clear();
         map.KioskStopped();
@@ -410,7 +393,11 @@ DP-4 connected primary 2560x1440+1920+3369 (normal left inverted right x axis y 
 
     [Fact]
     public async Task MissingXinput_ReportsNoHelper()
-        => Assert.Equal(TouchMappingPassResult.NoHelper, (await Pass(new FakeX { HasXinput = false }.Map())).Result);
+        => Assert.Equal(TouchMappingPassResult.NoHelper, (await Pass(new FakeX { Failing = { "list" } }.Map())).Result);
+
+    [Fact]
+    public async Task FailedXrandr_ReportsNoHelper()
+        => Assert.Equal(TouchMappingPassResult.NoHelper, (await Pass(new FakeX { Failing = { "--query" } }.Map())).Result);
 
     [Fact]
     public async Task NoY70_ReportsNoPanelAndTouchesNothing()

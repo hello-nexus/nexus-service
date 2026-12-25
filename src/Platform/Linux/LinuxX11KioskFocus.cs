@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Nexus.Service.Platform.Linux;
 
@@ -45,25 +45,17 @@ internal static class LinuxX11KioskFocus
 
     /// <summary>
     /// Starts the one-shot, which waits up to 20 s for the kiosk window. If none appears,
-    /// touches take focus until the kiosk is reopened.
+    /// touches take focus until the kiosk is reopened. The one-shot's own messages go to the
+    /// journal only; Run logs a failed exit in the service log too.
     /// </summary>
     internal static void Start()
     {
-        try
+        if (Environment.ProcessPath is not { Length: > 0 } self)
         {
-            if (Environment.ProcessPath is not { Length: > 0 } self)
-                return;
-            var (file, args) = LinuxSession.WrapSpawnAsSessionUser(self, new List<string> { Flag });
-            var psi = new ProcessStartInfo { FileName = file, UseShellExecute = false, CreateNoWindow = true };
-            foreach (var a in args)
-                psi.ArgumentList.Add(a);
-            LinuxSession.ApplySessionDisplayEnv(psi);
-            using var proc = Process.Start(psi);
+            Console.Error.WriteLine("[panel-kiosk] focus guard not started: the path of this program is unknown");
+            return;
         }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[panel-kiosk] focus guard failed to start: {ex.Message}");
-        }
+        _ = Task.Run(() => LinuxX11Outputs.Run(WindowWaitMs * 2, self, [Flag]));
     }
 
     internal static int Run()

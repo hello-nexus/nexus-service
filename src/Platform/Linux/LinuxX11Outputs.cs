@@ -13,7 +13,7 @@ namespace Nexus.Service.Platform.Linux;
 /// </summary>
 internal static class LinuxX11Outputs
 {
-    internal readonly record struct Output(string Name, int Width, int Height, int X, int Y);
+    internal readonly record struct Output(string Name, int Width, int Height, int X, int Y, string Rotation = "normal");
 
     /// <summary>Long to short side from which an output can be the Y70. Kiosk placement
     /// asks it of portrait outputs only, as the KWin script does; <see cref="IsY70Shape"/>
@@ -58,13 +58,14 @@ internal static class LinuxX11Outputs
             var fields = raw.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (fields.Length < 3 || !string.Equals(fields[1], "connected", StringComparison.Ordinal))
                 continue;
-            foreach (var field in fields)
+            for (var i = 2; i < fields.Length; i++)
             {
-                if (TryParseGeometry(field, out var geometry))
-                {
-                    outputs.Add(new Output(fields[0], geometry.Width, geometry.Height, geometry.X, geometry.Y));
-                    break;
-                }
+                if (!TryParseGeometry(fields[i], out var geometry))
+                    continue;
+                // The rotation follows the geometry; xrandr omits "normal".
+                var rotation = i + 1 < fields.Length && fields[i + 1] is ("left" or "right" or "inverted") ? fields[i + 1] : "normal";
+                outputs.Add(new Output(fields[0], geometry.Width, geometry.Height, geometry.X, geometry.Y, rotation));
+                break;
             }
         }
         return outputs;
@@ -135,20 +136,6 @@ internal static class LinuxX11Outputs
             ? (width, height) : null;
     }
 
-    /// <summary>"left", "right", "inverted" or "normal" for an output; xrandr prints the word after the geometry and omits "normal".</summary>
-    internal static string ParseRotation(string xrandrQuery, string outputName)
-    {
-        foreach (var line in xrandrQuery.Split('\n'))
-        {
-            if (!line.StartsWith(outputName + " connected", StringComparison.Ordinal))
-                continue;
-            // The parenthesis lists the supported rotations, not the current one.
-            var current = line.Split('(')[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            return Array.Find(current, f => f is "left" or "right" or "inverted") ?? "normal";
-        }
-        return "normal";
-    }
-
     private static bool _unavailableLogged;
 
     /// <summary>Query xrandr as the session user and pick the output for
@@ -205,23 +192,36 @@ internal static class LinuxX11Outputs
             var stdout = proc.StandardOutput.ReadToEndAsync();
             if (!proc.WaitForExit(timeoutMs) || !stdout.Wait(timeoutMs))
             {
-                Console.Error.WriteLine($"[x11] {command} timed out after {timeoutMs} ms");
+                LogFailure(command, $"{command} timed out after {timeoutMs} ms");
                 try { proc.Kill(entireProcessTree: true); } catch { }
                 return null;
             }
             if (proc.ExitCode == 0)
+            {
+                LastFailure.TryRemove(command, out _);
+                LastFailure.TryRemove(tool, out _);
                 return stdout.Result;
-            if (proc.ExitCode != CommandNotFound)
-                Console.Error.WriteLine($"[x11] {command} exited {proc.ExitCode}");
-            else if (MissingLogged.TryAdd(tool, true))
-                Console.Error.WriteLine($"[x11] {tool} is not installed, or could not be started as the session user");
+            }
+            if (proc.ExitCode == CommandNotFound)
+                LogFailure(tool, $"{tool} is not installed, or could not be started as the session user");
+            else
+                LogFailure(command, $"{command} exited {proc.ExitCode}");
         }
         catch (Exception ex)
         {
             // Also a missing tool, when no session-user wrapper stands in between.
-            Console.Error.WriteLine($"[x11] {command} failed: {ex.Message}");
+            LogFailure(command, $"{command} failed: {ex.Message}");
         }
         return null;
+    }
+
+    // Callers retry for as long as the session is down, so a failure is logged again only once it changes or follows a success.
+    private static void LogFailure(string key, string message)
+    {
+        if (LastFailure.TryGetValue(key, out var last) && last == message)
+            return;
+        LastFailure[key] = message;
+        Console.Error.WriteLine($"[x11] {message}");
     }
 
     private static void LogUnavailableOnce()
@@ -236,5 +236,5 @@ internal static class LinuxX11Outputs
     private const int QueryTimeoutMs = 5000;
     // What setpriv exits with when it cannot start the wrapped tool.
     private const int CommandNotFound = 127;
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> MissingLogged = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> LastFailure = new();
 }

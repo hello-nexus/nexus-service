@@ -39,6 +39,7 @@ public class LinuxKioskX11TouchTests
         {
             RespawnDelayMs = Timeout.Infinite,
             StartFocusGuard = () => { },
+            RecheckDelay = _ => Task.CompletedTask,
         };
         return (host, x, map);
     }
@@ -120,12 +121,88 @@ public class LinuxKioskX11TouchTests
         host.AddRunningForTest(Y70, Y70, Sleeper());
         Assert.True(host.DetachForTest(Y70, out var closing));
         x.Devices.ForEach(d => d.Floating = true);
+        try
+        {
+            await Task.Run(host.Reconcile);
 
+            Assert.False(host.Y70Running);
+            AssertReattached(x);
+        }
+        finally
+        {
+            ((LinuxPanelKioskHost.Kiosk)closing!).Process.Kill();
+        }
+    }
+
+    /// <summary>At login the kiosk opens on the login screen's layout, and the desktop then applies the user's own.</summary>
+    [LinuxOnlyFact]
+    public async Task Opening_remaps_when_the_desktop_changes_the_layout_afterwards()
+    {
+        var (host, x, _) = NewHost();
+        using var _1 = host;
+        var (desktop, desktopMatrix) = (x.Xrandr, x.Mapped);
+        x.Xrandr = """
+Screen 0: minimum 8 x 8, current 8320 x 1440, maximum 32767 x 32767
+DP-0 connected 3840x1100+2560+0 (normal left inverted right x axis y axis) 344mm x 99mm
+DP-2 connected 1920x1080+6400+0 (normal left inverted right x axis y axis) 597mm x 336mm
+DP-4 connected primary 2560x1440+0+0 (normal left inverted right x axis y axis) 598mm x 336mm
+""";
+        x.Mapped = "0.461538, 0.000000, 0.307692, 0.000000, 0.763889, 0.000000, 0.000000, 0.000000, 1.000000";
+        var mappedAtLogin = false;
+        host.RecheckDelay = _ =>
+        {
+            mappedAtLogin |= x.Devices.All(d => d.Floating && d.Matrix == x.Mapped && d.Matrix != desktopMatrix);
+            (x.Xrandr, x.Mapped) = (desktop, desktopMatrix);
+            return Task.CompletedTask;
+        };
+
+        await host.OpenedForTest(Y70, Sleeper(), chromium: true);
+
+        Assert.True(mappedAtLogin);
+        Assert.All(x.Devices, d => Assert.Equal((desktopMatrix, true), (d.Matrix, d.Floating)));
+        // Two devices, mapped once per layout: the later rechecks write nothing.
+        Assert.Equal(4, x.Writes.Count(w => w.StartsWith("map-to-output", StringComparison.Ordinal)));
+    }
+
+    [LinuxOnlyFact]
+    public async Task Rechecks_end_with_the_kiosk()
+    {
+        var (host, x, _) = NewHost();
+        using var _1 = host;
+        object? closing = null;
+        var calls = 0;
+        host.RecheckDelay = _ =>
+        {
+            Assert.True(host.DetachForTest(Y70, out closing));
+            calls = x.Calls;
+            return Task.CompletedTask;
+        };
+        try
+        {
+            await host.OpenedForTest(Y70, Sleeper(), chromium: true);
+            Assert.NotEqual(0, calls);
+            Assert.Equal(calls, x.Calls);
+        }
+        finally
+        {
+            ((LinuxPanelKioskHost.Kiosk)closing!).Process.Kill();
+        }
+    }
+
+    [LinuxOnlyFact]
+    public async Task A_kiosk_keeps_the_digitizer_until_it_dies_by_itself()
+    {
+        var (host, x, _) = NewHost();
+        using var _1 = host;
+        var kiosk = Sleeper();
+        await host.OpenedForTest(Y70, kiosk, chromium: true);
         await Task.Run(host.Reconcile);
+        Assert.All(x.Devices, d => Assert.True(d.Floating));
 
-        Assert.False(host.Y70Running);
+        kiosk.Kill();
+
+        SpinWait.SpinUntil(() => x.Devices.All(d => !d.Floating), TimeSpan.FromSeconds(10));
         AssertReattached(x);
-        ((LinuxPanelKioskHost.Kiosk)closing!).Process.Kill();
     }
 
     [LinuxOnlyFact]

@@ -31,7 +31,7 @@ HDMI-1 disconnected (normal left inverted right x axis y axis)
         Assert.Equal(new LinuxX11Outputs.Output("DP-3", 3440, 1440, 0, 480), outputs[0]);
         // Rotated: xrandr reports the post-rotation geometry, which is what a
         // window position needs.
-        Assert.Equal(new LinuxX11Outputs.Output("DP-5", 1100, 3840, 3440, 0), outputs[1]);
+        Assert.Equal(new LinuxX11Outputs.Output("DP-5", 1100, 3840, 3440, 0, "left"), outputs[1]);
     }
 
     [Fact]

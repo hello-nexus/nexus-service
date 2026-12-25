@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Models.Displays;
+using Nexus.Service.Lighting.IdleDim;
 using Nexus.Service.Platform.Displays;
 
 namespace Nexus.Service.Platform.Linux;
@@ -17,7 +18,7 @@ namespace Nexus.Service.Platform.Linux;
 /// moves no cursor, and Chromium still reads its touches. A second master pointer
 /// is not an option, it draws its own cursor and adds a second keyboard focus.
 /// </summary>
-internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegistryWriter, ITouchDigitizerDevnodeRestarter
+public sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegistryWriter, ITouchDigitizerDevnodeRestarter
 {
     /// <summary>Runs a tool in the user's X session; null when it is missing, failed or timed out.</summary>
     internal delegate string? ToolRunner(string file, params string[] args);
@@ -27,19 +28,18 @@ internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegist
     private const string CorePointer = "Virtual core pointer";
     private const string PathPrefix = "X11#";
     private const double MatrixTolerance = 0.001;
-    private const int BackgroundRetryMs = 60_000;
 
     private readonly Func<string> _y70DisplayId;
     private readonly Func<IReadOnlyList<LinuxInputDevices.TouchNode>> _y70Nodes;
     private readonly Func<bool> _isX11;
     private readonly ToolRunner _run;
+    private readonly ProbeThrottle _backgroundRetry;
     // Orders a repair in flight against the kiosk closing, so a late write never re-floats a released device.
     private readonly object _gate = new();
     private bool _float;
     // A floating digitizer is owed back to the desktop. Starts true: a killed service leaves one behind.
     private bool _releaseOwed = true;
     private bool _releaseFailureLogged;
-    private long _backgroundRetryAt;
     // Path the last Write fully applied. The guard calls Restart right after each Write, under its own lock.
     private string? _applied;
 
@@ -49,12 +49,14 @@ internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegist
     }
 
     internal LinuxX11TouchMap(
-        Func<string> y70DisplayId, Func<IReadOnlyList<LinuxInputDevices.TouchNode>> y70Nodes, Func<bool> isX11, ToolRunner run)
+        Func<string> y70DisplayId, Func<IReadOnlyList<LinuxInputDevices.TouchNode>> y70Nodes, Func<bool> isX11, ToolRunner run,
+        Func<long>? clockMs = null)
     {
         _y70DisplayId = y70DisplayId;
         _y70Nodes = y70Nodes;
         _isX11 = isX11;
         _run = run;
+        _backgroundRetry = new ProbeThrottle(TimeSpan.FromMinutes(1), clockMs);
     }
 
     internal bool IsX11 => _isX11();
@@ -109,7 +111,7 @@ internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegist
         var id = digitizerInterfacePath[(digitizerInterfacePath.LastIndexOf('#') + 1)..];
         if (_run("xrandr", "--query") is not { } query || FindPanel(query, monitorInterfacePath) is not { } panel)
         {
-            Console.Error.WriteLine("[touch-map] the Y70 output is gone; digitizer not mapped");
+            Console.Error.WriteLine("[touch-map] could not find the Y70's X11 output; digitizer not mapped");
             return;
         }
         lock (_gate)
@@ -142,6 +144,7 @@ internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegist
         {
             _float = chromium;
             _releaseOwed |= chromium;
+            _releaseFailureLogged = false;
         }
     }
 
@@ -160,9 +163,8 @@ internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegist
             if (replaced?.Invoke() == true)
                 return;
             _float = false;
-            if (!_releaseOwed || !_isX11() || (background && Environment.TickCount64 < _backgroundRetryAt))
+            if (!_releaseOwed || !_isX11() || (background && !_backgroundRetry.TryBegin()))
                 return;
-            _backgroundRetryAt = Environment.TickCount64 + BackgroundRetryMs;
             // Most PCs have no Y70, and some of those no xinput either.
             if (_y70Nodes().Count == 0)
                 return;
@@ -178,7 +180,7 @@ internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegist
             }
             _releaseOwed = !released;
             if (!released && !_releaseFailureLogged)
-                Console.Error.WriteLine("[touch-map] could not hand the Y70 touchscreen back to the desktop; it may not work there until a retry succeeds");
+                Console.Error.WriteLine("[touch-map] could not hand the Y70 touchscreen back to the desktop; if touch does not come back, use \"Repair touch mapping\"");
             _releaseFailureLogged = !released;
         }
     }
@@ -289,7 +291,7 @@ internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegist
         var y = (double)output.Y / screen.Height;
         var w = (double)output.Width / screen.Width;
         var h = (double)output.Height / screen.Height;
-        return LinuxX11Outputs.ParseRotation(xrandrQuery, output.Name) switch
+        return output.Rotation switch
         {
             "left" => [0, -w, x + w, h, 0, y, 0, 0, 1],
             "right" => [0, w, x, -h, 0, y + h, 0, 0, 1],
@@ -299,12 +301,5 @@ internal sealed class LinuxX11TouchMap : ITouchMapSnapshotSource, IDigimonRegist
     }
 
     private static bool Matches(double[] actual, double[] expected)
-    {
-        for (var i = 0; i < expected.Length; i++)
-        {
-            if (Math.Abs(actual[i] - expected[i]) > MatrixTolerance)
-                return false;
-        }
-        return true;
-    }
+        => actual.Zip(expected).All(p => Math.Abs(p.First - p.Second) <= MatrixTolerance);
 }

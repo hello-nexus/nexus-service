@@ -3136,14 +3136,7 @@ public static class NexusServiceCollectionExtensions
 #endif
 #if LINUX
         Nexus.Service.Platform.Linux.LinuxPanelKioskHost.Configure(servicePort);
-        services.AddSingleton(sp => new Nexus.Service.Platform.Linux.LinuxPanelKioskHost(
-            sp.GetRequiredService<Nexus.Service.Auth.TokenService>(),
-            sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRegistry>(),
-            sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
-            sp.GetRequiredService<Nexus.Service.Platform.Displays.DisplayTopologyService>(),
-            sp.GetRequiredService<Nexus.Service.Platform.Linux.DBus.DBusConnection>(),
-            sp.GetRequiredService<Nexus.Service.Platform.Linux.LinuxX11TouchMap>(),
-            sp.GetRequiredService<Nexus.Service.Platform.Displays.TouchMappingGuard>()));
+        services.AddSingleton<Nexus.Service.Platform.Linux.LinuxPanelKioskHost>();
         services.AddHostedService(sp => new Nexus.Service.Platform.Linux.LinuxY70DisplayWatcher(
             sp.GetRequiredService<Nexus.Service.Platform.Linux.LinuxPanelKioskHost>()));
         Nexus.Service.Platform.Linux.LinuxStreamRenderHost.Configure(servicePort);

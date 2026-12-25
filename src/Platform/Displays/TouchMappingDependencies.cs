@@ -33,8 +33,8 @@ public interface IDigimonRegistryWriter
     void Write(string digitizerInterfacePath, string monitorInterfacePath);
 }
 
-/// <summary>Never invoked off Windows: the stub snapshot source always
-/// returns null, so TouchMappingGuard never reaches a repair step.</summary>
+/// <summary>Never invoked: registered only alongside the stub snapshot source, which
+/// always returns null, so TouchMappingGuard never reaches a repair step.</summary>
 public sealed class NullDigimonRegistryWriter : IDigimonRegistryWriter
 {
     public void Write(string digitizerInterfacePath, string monitorInterfacePath) { }
@@ -51,7 +51,7 @@ public interface ITouchDigitizerDevnodeRestarter
     bool Restart(string digitizerInterfacePath);
 }
 
-/// <summary>Never invoked off Windows: see NullDigimonRegistryWriter.</summary>
+/// <summary>Never invoked: see NullDigimonRegistryWriter.</summary>
 public sealed class NullTouchDigitizerDevnodeRestarter : ITouchDigitizerDevnodeRestarter
 {
     public bool Restart(string digitizerInterfacePath) => false;
