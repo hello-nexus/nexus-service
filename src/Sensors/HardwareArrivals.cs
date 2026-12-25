@@ -27,4 +27,10 @@ internal sealed class HardwareArrivals
             _revision++;
         }
     }
+
+    /// <summary>Hardware whose sensors are hidden for now: it counts as an arrival when it is observed again.</summary>
+    public void Forget(string id)
+    {
+        lock (_gate) _mostSensors.Remove(id);
+    }
 }

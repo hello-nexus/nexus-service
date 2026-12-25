@@ -26,4 +26,19 @@ public class HardwareArrivalsTests
         arrivals.Observe("/memory/dimm/2", 1);
         Assert.True(arrivals.Revision > filled);
     }
+
+    [Fact]
+    public void Hardware_hidden_for_a_while_raises_the_revision_once_when_it_is_back()
+    {
+        var arrivals = new HardwareArrivals();
+        arrivals.Observe("/memory/dimm/2", 1);
+        var before = arrivals.Revision;
+        arrivals.Forget("/memory/dimm/2");
+        arrivals.Forget("/memory/dimm/2");
+        Assert.Equal(before, arrivals.Revision);
+
+        arrivals.Observe("/memory/dimm/2", 1);
+        arrivals.Observe("/memory/dimm/2", 1);
+        Assert.Equal(before + 1, arrivals.Revision);
+    }
 }

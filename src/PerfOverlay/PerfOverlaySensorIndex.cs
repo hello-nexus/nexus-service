@@ -27,9 +27,10 @@ public sealed class PerfOverlayHardware
 public sealed class PerfOverlaySensorIndex
 {
     private const long MinSearchGapMs = 2_000;
-    // Waits between the searches for one set of unknown ids on unchanged hardware; after the last one only a change searches again.
+    // Waits between the searches for one set of unknown ids on unchanged hardware; after the last one only a change of either, or a settings change, searches again.
     private static readonly long[] SearchDelaysMs = { 2_000, 5_000, 10_000, 30_000 };
     internal static int MaxSearches => SearchDelaysMs.Length + 1;
+    private const long SettingsSearchGapMs = 30_000;
 
     public sealed record Entry(PerfSourceRef Source, string Type, string Name);
 
@@ -44,6 +45,7 @@ public sealed class PerfOverlaySensorIndex
     private (long Revision, int UnknownIds)? _searchedFor;
     private int _searches;
     private long _nextSearchAtMs;
+    private bool _settingsChanged;
     private Task _search = Task.CompletedTask;
 
     /// <param name="preferredGpu">The stored Cooling.PreferredGpuId (a model name; null or empty = auto).</param>
@@ -153,7 +155,7 @@ public sealed class PerfOverlaySensorIndex
 
     /// <summary>
     /// Called by each tick that shows an unknown sensor id: rebuilds on a pool thread once the sensors are open, at most <see cref="MaxSearches"/>
-    /// times until the hardware or the unknown ids change. The hardware revision covers what the provider can tell cheaply; the retries cover the rest.
+    /// times until the hardware or the unknown ids change, then once per settings change. The hardware revision covers what the provider can tell cheaply; the retries cover the rest.
     /// </summary>
     /// <param name="unknownIds">Hash of the unknown ids.</param>
     public void SearchInBackground(int unknownIds)
@@ -173,15 +175,29 @@ public sealed class PerfOverlaySensorIndex
                 _nextSearchAtMs = _builtAtMs + MinSearchGapMs;
             }
             var now = _nowMs();
-            if (_searches >= MaxSearches || now < _nextSearchAtMs) return;
-            if (_searches < SearchDelaysMs.Length) _nextSearchAtMs = now + SearchDelaysMs[_searches];
-            _searches++;
+            if (_searches < MaxSearches)
+            {
+                if (now < _nextSearchAtMs) return;
+                if (_searches < SearchDelaysMs.Length) _nextSearchAtMs = now + SearchDelaysMs[_searches];
+                _searches++;
+            }
+            else if (!_settingsChanged || now - _builtAtMs < SettingsSearchGapMs)
+            {
+                return;
+            }
+            _settingsChanged = false;
             _search = Task.Run(() =>
             {
                 try { Rebuild(); }
                 catch (Exception ex) { Console.Error.WriteLine($"[perf-overlay] sensor search failed: {ex.Message}"); }
             });
         }
+    }
+
+    /// <summary>Lets the next tick that shows an unknown id search once more, <see cref="SettingsSearchGapMs"/> after the last build at the earliest.</summary>
+    public void NoteSettingsChanged()
+    {
+        lock (_gate) _settingsChanged = true;
     }
 
     /// <summary>The running or last background search, for tests to wait on.</summary>

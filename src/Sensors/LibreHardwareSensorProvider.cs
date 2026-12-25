@@ -576,8 +576,12 @@ public sealed class LibreHardwareSensorProvider : ISensorProvider, IDisposable
         foreach (var hw in _lhm.Instance.Hardware)
         {
             var id = hw.Identifier.ToString();
-            // Hidden from the sensor lists while paused, so it arrives when the pause ends.
-            if (_lhm.DimmReadsPaused && LhmComponentIdentifiers.IsDimmModule(id)) continue;
+            // Hidden from the sensor lists while paused, so it arrives again when the pause ends.
+            if (_lhm.DimmReadsPaused && LhmComponentIdentifiers.IsDimmModule(id))
+            {
+                _arrivals.Forget(id);
+                continue;
+            }
             _arrivals.Observe(id, hw.Sensors.Length);
             foreach (var sub in hw.SubHardware) _arrivals.Observe(sub.Identifier.ToString(), sub.Sensors.Length);
         }

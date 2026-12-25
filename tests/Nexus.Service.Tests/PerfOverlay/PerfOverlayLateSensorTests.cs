@@ -78,7 +78,7 @@ public class PerfOverlayLateSensorTests
             for (var i = 0; i < count; i++) Tick();
         }
 
-        /// <summary>Seconds until the id is shown; fails after 5.</summary>
+        /// <summary>Seconds until the id is shown; fails when it takes too long.</summary>
         public int SecondsUntilShown(string id)
         {
             for (var second = 1; second <= 5; second++)
@@ -137,11 +137,32 @@ public class PerfOverlayLateSensorTests
         var rig = new Rig("ghost/1", "cpu/load");
         rig.Ticks(3_600);
         Assert.Equal(1 + PerfOverlaySensorIndex.MaxSearches, rig.Rebuilds);
+    }
 
-        // A settings write that leaves the shown sensors alone starts nothing over.
+    [Fact]
+    public void After_the_searches_a_settings_change_allows_one_more_in_the_background_at_most_every_30_seconds()
+    {
+        var rig = new Rig(PsuPower);
+        rig.Ticks(600);
+        var before = rig.Rebuilds;
+        rig.Attach(rig.Sensors.Extras!.Psus, "/psu/msi/0", "/psu/msi/0/other", "Power", signal: false);
+
         rig.Store.Update(s => s.PerfOverlay.ScalePercent = 120);
-        rig.Ticks(3_600);
-        Assert.Equal(1 + PerfOverlaySensorIndex.MaxSearches, rig.Rebuilds);
+        Assert.Equal(before, rig.Rebuilds);
+        rig.Ticks(600);
+        Assert.Equal(before + 1, rig.Rebuilds);
+
+        for (var second = 0; second < 300; second++)
+        {
+            rig.Store.Update(s => s.PerfOverlay.ScalePercent = 100 + second % 2);
+            rig.Tick();
+        }
+        Assert.InRange(rig.Rebuilds - before - 1, 9, 10);
+
+        rig.Attach(rig.Sensors.Extras.Psus, "/psu/msi/1", PsuPower, "Power", signal: false);
+        rig.Ticks(30);
+        rig.Store.Update(s => s.Cooling.PreferredGpuId = "RTX 3060");
+        Assert.Contains(PsuPower, new[] { rig.Tick(), rig.Tick() }.SelectMany(shown => shown));
     }
 
     [Fact]

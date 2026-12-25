@@ -62,6 +62,7 @@ public sealed class PerfOverlayFeed
     private void OnSettingsChanged()
     {
         lock (_readGate) _compiled = null;
+        SensorIndex.NoteSettingsChanged();
         UpdateDemand();
     }
 
