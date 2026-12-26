@@ -15,6 +15,9 @@ public interface ISpdPageReset
     /// <summary>The shutdown pass after the daemon stop: fences sensor walks, then resets inside one hold of the SMBus lock, skipping if the lock stays busy. Same contract as <see cref="ResetSpdPages"/>.</summary>
     int ResetSpdPagesFinal(TimeSpan budget);
 
+    /// <summary>Stops RAM detection for the rest of the process without waiting for it, so its thread lets go of the SMBus lock well before the process ends.</summary>
+    void StopDetection();
+
     /// <summary>Stops further sensor walks and RAM detection for the rest of the process, so a walk in progress drains before <see cref="ResetSpdPagesFinal"/> needs the update lock.</summary>
     void FenceWalks();
 

@@ -446,10 +446,13 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     public bool SpdActive => _spdActive;
 
     /// <inheritdoc />
+    public void StopDetection() => LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(TimeSpan.Zero);
+
+    /// <inheritdoc />
     public void FenceWalks()
     {
         _shuttingDown = true;
-        LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(TimeSpan.Zero);
+        StopDetection();
     }
 
     /// <inheritdoc />
@@ -460,10 +463,6 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     {
         // No sensor walk and no late RAM detection may touch the SMBus after the final reset.
         _shuttingDown = true;
-        if (!_spdActive)
-        {
-            return 0;
-        }
         var clock = Stopwatch.StartNew();
         if (!LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(budget))
         {
