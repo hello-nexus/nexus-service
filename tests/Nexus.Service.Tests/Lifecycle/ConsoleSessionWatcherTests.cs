@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Lifecycle;
@@ -143,6 +144,50 @@ public sealed class ConsoleSessionWatcherTests
         rig.Watcher.OnWtsEvent(ConsoleLockTracker.ConsoleConnect, 2);
         Assert.Equal(0, rig.HandlerCalls);
     }
+
+    // The SCM shutdown and stop handlers dispose inline, so a poll stuck in a slow handler must not hold them.
+    [Fact]
+    public async Task DisposeDoesNotWaitForAPollInFlight()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var console = 1;
+        var watcher = new ConsoleSessionWatcher(() => Volatile.Read(ref console), () => false, (_, _, _, _) =>
+        {
+            entered.Set();
+            release.Wait();
+        });
+        watcher.Seed();
+        Volatile.Write(ref console, 2);
+        var poll = Task.Run(watcher.Poll);
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(30)));
+            await Task.Run(watcher.Dispose).WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.False(poll.IsCompleted);
+        }
+        finally
+        {
+            release.Set();
+            await poll;
+        }
+    }
+
+    // The handler is a Windows-only SCM callback no test can call, so its order is read from the source.
+    [Fact]
+    public void AnOsShutdownDisposesTheWatcherBeforeCancellingTheApp()
+    {
+        var source = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Lifecycle", "WindowsServiceHost.cs"));
+        var start = source.IndexOf("case SERVICE_CONTROL_SHUTDOWN:", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var body = source[start..source.IndexOf("return NO_ERROR;", start, StringComparison.Ordinal)];
+        var dispose = body.IndexOf("s_watcher.Dispose()", StringComparison.Ordinal);
+        Assert.True(dispose >= 0);
+        Assert.True(body.IndexOf("s_cts?.Cancel()", StringComparison.Ordinal) > dispose);
+    }
+
+    private static string RepoRoot([System.Runtime.CompilerServices.CallerFilePath] string path = "")
+        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(path)!, "..", "..", ".."));
 
     [Fact]
     public void StartedTimerPollsOnItsOwn()

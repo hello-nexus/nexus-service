@@ -311,6 +311,8 @@ internal static class WindowsServiceHost
             case SERVICE_CONTROL_SHUTDOWN:
                 HostShutdown.IsOsShutdown = true;
                 ReportStatus(SERVICE_STOP_PENDING, waitHintMs: 15_000, controlsAccepted: 0);
+                // Before the cancel, which can run the teardown inline.
+                try { s_watcher.Dispose(); } catch { }
                 try { s_cts?.Cancel(); } catch { }
                 // After the cancel, so this disk write never delays the teardown's lights-off race. A
                 // service started again later in this same shutdown reads it to hold off the OTA installer.
