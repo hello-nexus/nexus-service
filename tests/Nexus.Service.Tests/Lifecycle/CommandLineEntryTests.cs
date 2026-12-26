@@ -26,4 +26,22 @@ public class CommandLineEntryTests
 
         Assert.Equal(1, CommandLineEntry.TryEarlyExit([Nexus.Service.Update.UnixUpdateApplier.MacSwapFlag]));
     }
+
+#if LINUX
+    /// <summary>Falling through would start a second service as the session user on every kiosk open.</summary>
+    [Fact]
+    public void X11_panel_focus_flag_runs_the_one_shot_instead_of_starting_the_service()
+    {
+        var real = Nexus.Service.Platform.Linux.LinuxX11KioskFocus.OneShot;
+        Nexus.Service.Platform.Linux.LinuxX11KioskFocus.OneShot = () => 42;
+        try
+        {
+            Assert.Equal(42, CommandLineEntry.TryEarlyExit([Nexus.Service.Platform.Linux.LinuxX11KioskFocus.Flag]));
+        }
+        finally
+        {
+            Nexus.Service.Platform.Linux.LinuxX11KioskFocus.OneShot = real;
+        }
+    }
+#endif
 }

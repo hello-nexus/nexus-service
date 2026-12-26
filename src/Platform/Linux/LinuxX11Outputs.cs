@@ -13,10 +13,11 @@ namespace Nexus.Service.Platform.Linux;
 /// </summary>
 internal static class LinuxX11Outputs
 {
-    internal readonly record struct Output(string Name, int Width, int Height, int X, int Y);
+    internal readonly record struct Output(string Name, int Width, int Height, int X, int Y, string Rotation = "normal");
 
-    /// <summary>A portrait strip this much taller than wide is the Y70: a 32:9
-    /// desktop monitor is that wide, never that tall. Matches the KWin script.</summary>
+    /// <summary>Long to short side from which an output can be the Y70. Kiosk placement
+    /// asks it of portrait outputs only, as the KWin script does; <see cref="IsY70Shape"/>
+    /// asks it both ways round and rules out 32:9.</summary>
     private const double Y70MinAspect = 3.0;
 
     /// <summary>Connector name inside a <c>/displays</c> id, which is
@@ -57,13 +58,14 @@ internal static class LinuxX11Outputs
             var fields = raw.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (fields.Length < 3 || !string.Equals(fields[1], "connected", StringComparison.Ordinal))
                 continue;
-            foreach (var field in fields)
+            for (var i = 2; i < fields.Length; i++)
             {
-                if (TryParseGeometry(field, out var geometry))
-                {
-                    outputs.Add(new Output(fields[0], geometry.Width, geometry.Height, geometry.X, geometry.Y));
-                    break;
-                }
+                if (!TryParseGeometry(fields[i], out var geometry))
+                    continue;
+                // The rotation follows the geometry; xrandr omits "normal".
+                var rotation = i + 1 < fields.Length && fields[i + 1] is ("left" or "right" or "inverted") ? fields[i + 1] : "normal";
+                outputs.Add(new Output(fields[0], geometry.Width, geometry.Height, geometry.X, geometry.Y, rotation));
+                break;
             }
         }
         return outputs;
@@ -106,6 +108,34 @@ internal static class LinuxX11Outputs
         return null;
     }
 
+    /// <summary>
+    /// The Y70's elongated shape, whichever way it is rotated. Exactly 32:9 is
+    /// something else: an ultrawide desktop monitor or a Xeneon Edge.
+    /// </summary>
+    internal static bool IsY70Shape(Output output)
+    {
+        var aspect = (double)Math.Max(output.Width, output.Height) / Math.Min(output.Width, output.Height);
+        return aspect >= Y70MinAspect && Math.Abs(aspect - 32.0 / 9.0) > 0.01;
+    }
+
+    /// <summary>The X screen all outputs share, from <c>Screen 0: ... current 5580 x 4809, ...</c>.</summary>
+    internal static (int Width, int Height)? ParseScreenSize(string xrandrQuery)
+    {
+        const string marker = "current ";
+        var start = xrandrQuery.IndexOf(marker, StringComparison.Ordinal);
+        if (start < 0)
+            return null;
+        start += marker.Length;
+        var end = xrandrQuery.IndexOf(',', start);
+        if (end < 0)
+            return null;
+        var size = xrandrQuery[start..end].Split(" x ");
+        return size.Length == 2
+            && int.TryParse(size[0], NumberStyles.None, CultureInfo.InvariantCulture, out var width) && width > 0
+            && int.TryParse(size[1], NumberStyles.None, CultureInfo.InvariantCulture, out var height) && height > 0
+            ? (width, height) : null;
+    }
+
     private static bool _unavailableLogged;
 
     /// <summary>Query xrandr as the session user and pick the output for
@@ -113,12 +143,30 @@ internal static class LinuxX11Outputs
     /// the caller then leaves placement to the window manager.</summary>
     public static Output? Find(string connector, bool allowPortraitFallback)
     {
-        // A --user install inherits DISPLAY instead of adopting a session.
-        if (LinuxSession.SessionDisplay is null
-            && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")))
+        if (!IsX11Session)
+            return null;
+        if (Run("xrandr", "--query") is not { } query)
         {
+            LogUnavailableOnce();
             return null;
         }
+        return Select(Parse(query), connector, allowPortraitFallback);
+    }
+
+    /// <summary>True when the user's session is X11. A --user install inherits DISPLAY instead of adopting a session.</summary>
+    internal static bool IsX11Session
+        => IsX11(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"), LinuxSession.SessionDisplay, Environment.GetEnvironmentVariable("DISPLAY"));
+
+    // XWayland sets DISPLAY too, so a Wayland display rules X11 out.
+    internal static bool IsX11(string? waylandDisplay, string? sessionDisplay, string? display)
+        => string.IsNullOrEmpty(waylandDisplay) && (sessionDisplay is not null || !string.IsNullOrEmpty(display));
+
+    /// <summary>Stdout of an X11 tool run as the session user, or null when it is missing, fails or times out.</summary>
+    internal static string? Run(string tool, params string[] toolArgs) => Run(QueryTimeoutMs, tool, toolArgs);
+
+    internal static string? Run(int timeoutMs, string tool, string[] toolArgs)
+    {
+        var command = $"{tool} {string.Join(' ', toolArgs)}";
         try
         {
             // stderr is inherited, not piped: nothing drains it here, and a driver
@@ -130,42 +178,63 @@ internal static class LinuxX11Outputs
                 CreateNoWindow = true,
             };
             // The daemon holds neither the session uid nor its display env.
-            var (file, args) = LinuxSession.WrapSpawnAsSessionUser("xrandr", new List<string> { "--query" });
+            var (file, args) = LinuxSession.WrapSpawnAsSessionUser(tool, new List<string>(toolArgs));
             psi.FileName = file;
             foreach (var a in args)
                 psi.ArgumentList.Add(a);
             LinuxSession.ApplySessionDisplayEnv(psi);
+            // The output is parsed: a localized decimal comma would break it.
+            psi.Environment["LC_ALL"] = "C";
             using var proc = Process.Start(psi);
             if (proc is null)
                 return null;
-            var stdout = proc.StandardOutput.ReadToEnd();
-            if (!proc.WaitForExit(QueryTimeoutMs))
+            // Read concurrently: a ReadToEnd ahead of the bounded wait never returns for a hung child.
+            var stdout = proc.StandardOutput.ReadToEndAsync();
+            if (!proc.WaitForExit(timeoutMs) || !stdout.Wait(timeoutMs))
             {
+                LogFailure(command, $"{command} timed out after {timeoutMs} ms");
                 try { proc.Kill(entireProcessTree: true); } catch { }
                 return null;
             }
-            if (proc.ExitCode != 0)
+            if (proc.ExitCode == 0)
             {
-                LogUnavailableOnce($"xrandr exited {proc.ExitCode}");
-                return null;
+                LastFailure.TryRemove(command, out _);
+                LastFailure.TryRemove(tool, out _);
+                return stdout.Result;
             }
-            return Select(Parse(stdout), connector, allowPortraitFallback);
+            if (proc.ExitCode == CommandNotFound)
+                LogFailure(tool, $"{tool} is not installed, or could not be started as the session user");
+            else
+                LogFailure(command, $"{command} exited {proc.ExitCode}");
         }
         catch (Exception ex)
         {
-            LogUnavailableOnce(ex.Message);
-            return null;
+            // Also a missing tool, when no session-user wrapper stands in between.
+            LogFailure(command, $"{command} failed: {ex.Message}");
         }
+        return null;
     }
 
-    private static void LogUnavailableOnce(string reason)
+    // Callers retry for as long as the session is down, so a failure is logged again only once it changes or follows a success.
+    private static void LogFailure(string key, string message)
+    {
+        if (LastFailure.TryGetValue(key, out var last) && last == message)
+            return;
+        LastFailure[key] = message;
+        Console.Error.WriteLine($"[x11] {message}");
+    }
+
+    private static void LogUnavailableOnce()
     {
         if (_unavailableLogged)
             return;
         _unavailableLogged = true;
         Console.Error.WriteLine(
-            $"[panel-kiosk] xrandr unavailable, letting the window manager place the kiosk: {reason}");
+            "[panel-kiosk] xrandr unavailable, letting the window manager place the kiosk");
     }
 
     private const int QueryTimeoutMs = 5000;
+    // What setpriv exits with when it cannot start the wrapped tool.
+    private const int CommandNotFound = 127;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> LastFailure = new();
 }

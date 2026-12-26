@@ -53,6 +53,8 @@ public sealed class LinuxPanelKioskHost : IDisposable
     private readonly IConfigStore _store;
     private readonly DisplayTopologyService _topology;
     private readonly DBus.DBusConnection _dbus;
+    private readonly LinuxX11TouchMap _x11Touch;
+    private readonly TouchMappingGuard _touchGuard;
     private readonly object _lock = new();
     private readonly Dictionary<string, Kiosk> _running = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _rapidFailures = new(StringComparer.Ordinal);
@@ -86,8 +88,12 @@ public sealed class LinuxPanelKioskHost : IDisposable
         public DateTime SpawnedUtc { get; }
     }
 
-    public LinuxPanelKioskHost(TokenService tokens, PanelDeviceRegistry registry, IConfigStore store, DisplayTopologyService topology, DBus.DBusConnection dbus)
+    public LinuxPanelKioskHost(
+        TokenService tokens, PanelDeviceRegistry registry, IConfigStore store, DisplayTopologyService topology, DBus.DBusConnection dbus,
+        LinuxX11TouchMap x11Touch, TouchMappingGuard touchGuard)
     {
+        _x11Touch = x11Touch;
+        _touchGuard = touchGuard;
         _tokens = tokens;
         _registry = registry;
         _store = store;
@@ -119,6 +125,8 @@ public sealed class LinuxPanelKioskHost : IDisposable
             kiosk = DetachKiosk(Y70Slot);
         if (kiosk is not null)
             CloseDetached(kiosk, Y70Slot, TerminateGraceMs, reserved: true);
+        else
+            StopX11Touch(Y70Slot);
     }
 
     /// <summary>
@@ -190,6 +198,8 @@ public sealed class LinuxPanelKioskHost : IDisposable
         // the Process monitor, which the Exited callback holds while it runs.
         foreach (var (displayId, kiosk, reserved) in detached)
             CloseDetached(kiosk, displayId, TerminateGraceMs, reserved);
+        // Wanted or not, a kiosk may not have opened. Also picks up a digitizer that a killed service left detached.
+        StopX11Touch(Y70Slot, background: true);
     }
 
     /// <summary>
@@ -260,7 +270,10 @@ public sealed class LinuxPanelKioskHost : IDisposable
     internal void AddRunningForTest(string displayId, string deviceId, Process process)
     {
         lock (_lock)
+        {
             _running[displayId] = new Kiosk(process, deviceId, DateTime.UtcNow, null);
+            _y70Running |= string.Equals(displayId, Y70Slot, StringComparison.Ordinal);
+        }
     }
 
     internal bool DetachForTest(string displayId, out object? kiosk, bool reserve = true)
@@ -305,6 +318,7 @@ public sealed class LinuxPanelKioskHost : IDisposable
         try
         {
             TerminateKiosk(kiosk, displayId, graceMs);
+            StopX11Touch(displayId);
         }
         finally
         {
@@ -485,21 +499,78 @@ public sealed class LinuxPanelKioskHost : IDisposable
                 Console.Error.WriteLine($"[panel-kiosk] spawn returned null display={displayId}");
                 return;
             }
-            AttachExited(proc, () => OnKioskExited(displayId, proc));
             var placement = isY70 ? LinuxHyprlandPanelPlacement.Start(y70Connector, () => KioskPid(Y70Slot)) : null;
-            _running[displayId] = new Kiosk(proc, deviceId, DateTime.UtcNow, flatpakApp, placement);
+            _ = KioskOpened(displayId, new Kiosk(proc, deviceId, DateTime.UtcNow, flatpakApp, placement), chromium: !isFirefox);
             if (isY70)
-            {
-                LinuxKWinPanelPlacement.KioskStarted(proc.Id);
-                _y70Running = true;
                 _ = LinuxScreenInhibit.AcquireAsync(_dbus);
-            }
             Console.Error.WriteLine($"[panel-kiosk] opened display={displayId} device={deviceId} via {browser} pid {proc.Id}");
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[panel-kiosk] spawn failed display={displayId}: {ex.Message}");
         }
+    }
+
+    /// <summary>Caller holds <c>_lock</c>. Takes over a browser that just started; the task is the Y70's X11 touch setup.</summary>
+    private Task KioskOpened(string displayId, Kiosk kiosk, bool chromium)
+    {
+        var proc = kiosk.Process;
+        AttachExited(proc, () => OnKioskExited(displayId, proc));
+        _running[displayId] = kiosk;
+        if (!string.Equals(displayId, Y70Slot, StringComparison.Ordinal))
+            return Task.CompletedTask;
+        LinuxKWinPanelPlacement.KioskStarted(proc.Id);
+        // Before StartX11Touch: StopX11Touch reads it to spare a replacement kiosk.
+        _y70Running = true;
+        return StartX11Touch(chromium);
+    }
+
+    internal Task OpenedForTest(string displayId, Process process, bool chromium)
+    {
+        lock (_lock)
+            return KioskOpened(displayId, new Kiosk(process, displayId, DateTime.UtcNow, null), chromium);
+    }
+
+    internal Action StartFocusGuard { get; set; } = LinuxX11KioskFocus.Start;
+    internal Func<int, Task> RecheckDelay { get; set; } = Task.Delay;
+
+    // A kiosk opened right at login maps against the login screen's layout: the desktop applies
+    // the user's own a second or two later. Rechecking a mapping that is correct writes nothing.
+    private static readonly int[] RecheckDelaysMs = [5_000, 10_000, 30_000];
+
+    /// <summary>On X11, maps the Y70 digitizer and, for Chromium only, keeps touches off the desktop cursor and keyboard focus. No-op on Wayland.</summary>
+    private Task StartX11Touch(bool chromium)
+    {
+        if (!_x11Touch.IsX11)
+            return Task.CompletedTask;
+        _x11Touch.KioskStarting(chromium);
+        // Off the host lock: this runs several short-lived tools.
+        return Task.Run(async () =>
+        {
+            if (chromium)
+                StartFocusGuard();
+            await RunTouchPass().ConfigureAwait(false);
+            foreach (var delay in RecheckDelaysMs)
+            {
+                await RecheckDelay(delay).ConfigureAwait(false);
+                if (!_y70Running)
+                    return;
+                await RunTouchPass().ConfigureAwait(false);
+            }
+        });
+
+        async Task RunTouchPass()
+        {
+            try { await _touchGuard.RunPassAsync().ConfigureAwait(false); }
+            catch (Exception ex) { Console.Error.WriteLine($"[touch-map] pass failed: {ex.Message}"); }
+        }
+    }
+
+    /// <summary>Every way a Y70 kiosk can end calls this, including a crash whose respawn may never come.</summary>
+    private void StopX11Touch(string displayId, bool background = false)
+    {
+        if (string.Equals(displayId, Y70Slot, StringComparison.Ordinal))
+            _x11Touch.KioskStopped(replaced: () => _y70Running, background);
     }
 
     /// <summary>
@@ -618,6 +689,9 @@ user_pref("privacy.resistFingerprinting", false);
             $"{output.Width}x{output.Height}+{output.X}+{output.Y}");
     }
 
+    /// <summary>Tests turn the respawn off, since it opens a real browser.</summary>
+    internal int RespawnDelayMs { get; set; } = 2000;
+
     internal void OnKioskExited(string displayId, Process exited)
     {
         bool respawn = false, gaveUp = false;
@@ -662,6 +736,7 @@ user_pref("privacy.resistFingerprinting", false);
         }
         try { kiosk.Placement?.Dispose(); } catch { }
         try { kiosk.Process.Dispose(); } catch { }
+        StopX11Touch(displayId);
         if (gaveUp)
         {
             Console.Error.WriteLine(
@@ -679,7 +754,7 @@ user_pref("privacy.resistFingerprinting", false);
         // 2s crash backoff, same as the overlay host launchers.
         _ = Task.Run(async () =>
         {
-            await Task.Delay(2000);
+            await Task.Delay(RespawnDelayMs);
             Reconcile();
         });
     }
@@ -735,9 +810,10 @@ user_pref("privacy.resistFingerprinting", false);
                     all.Add((displayId, kiosk));
             }
         }
-        if (all.Count == 0)
-            return;
-        var tasks = all.Select(k => Task.Run(() => CloseDetached(k.Kiosk, k.DisplayId, ShutdownGraceMs, reserved: true))).ToArray();
+        var tasks = all.Select(k => Task.Run(() => CloseDetached(k.Kiosk, k.DisplayId, ShutdownGraceMs, reserved: true)))
+            // A crashed kiosk waiting to respawn is in no list, and its release may still be running.
+            .Append(Task.Run(() => StopX11Touch(Y70Slot)))
+            .ToArray();
         try { Task.WaitAll(tasks, ShutdownBudgetMs); } catch { }
     }
 

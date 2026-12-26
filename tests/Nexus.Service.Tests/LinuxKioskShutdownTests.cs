@@ -26,8 +26,9 @@ public class LinuxKioskShutdownTests
     private static LinuxPanelKioskHost NewHost()
     {
         var store = new InMemoryConfigStore();
+        var map = Platform.LinuxX11TouchMapTests.Inert();
         return new LinuxPanelKioskHost(new TokenService(store), new PanelDeviceRegistry(store), store,
-            TestHandlers.FakeTopology(), new DBusConnection());
+            TestHandlers.FakeTopology(), new DBusConnection(), map, Platform.LinuxX11TouchMapTests.Guard(map));
     }
 
     // The host disposes the Process object, so liveness is checked by pid.

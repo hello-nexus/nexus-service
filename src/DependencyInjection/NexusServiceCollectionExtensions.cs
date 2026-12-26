@@ -2645,15 +2645,26 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Platform.Displays.IDisplayOrientationProvider,
             Nexus.Service.Platform.Displays.NoopDisplayOrientationProvider>();
 #endif
-        // No touch-mapping mechanism outside Windows; the stub snapshot
-        // source always reports "no helper", so TouchMappingGuard stays a
-        // permanent no-op and never reaches the registry writer/restarter.
+#if LINUX
+        // X11 only: on Wayland the snapshot is null and the guard stays a no-op.
+        services.AddSingleton<Nexus.Service.Platform.Linux.LinuxX11TouchMap>();
+        services.AddSingleton<Nexus.Service.Platform.Displays.ITouchMapSnapshotSource>(sp =>
+            sp.GetRequiredService<Nexus.Service.Platform.Linux.LinuxX11TouchMap>());
+        services.AddSingleton<Nexus.Service.Platform.Displays.IDigimonRegistryWriter>(sp =>
+            sp.GetRequiredService<Nexus.Service.Platform.Linux.LinuxX11TouchMap>());
+        services.AddSingleton<Nexus.Service.Platform.Displays.ITouchDigitizerDevnodeRestarter>(sp =>
+            sp.GetRequiredService<Nexus.Service.Platform.Linux.LinuxX11TouchMap>());
+#else
+        // No touch-mapping mechanism here; the stub snapshot source always
+        // reports "no helper", so TouchMappingGuard stays a permanent no-op
+        // and never reaches the registry writer/restarter.
         services.AddSingleton<Nexus.Service.Platform.Displays.ITouchMapSnapshotSource,
             Nexus.Service.Platform.Displays.StubTouchMapSnapshotSource>();
         services.AddSingleton<Nexus.Service.Platform.Displays.IDigimonRegistryWriter,
             Nexus.Service.Platform.Displays.NullDigimonRegistryWriter>();
         services.AddSingleton<Nexus.Service.Platform.Displays.ITouchDigitizerDevnodeRestarter,
             Nexus.Service.Platform.Displays.NullTouchDigitizerDevnodeRestarter>();
+#endif
 #endif
         services.AddSingleton(sp => new Nexus.Service.Platform.Displays.TouchMappingGuard(
             sp.GetRequiredService<Nexus.Service.Platform.Displays.ITouchMapSnapshotSource>(),

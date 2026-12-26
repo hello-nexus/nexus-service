@@ -408,9 +408,10 @@ public static partial class LinuxSession
     public static string? ChromiumOzonePlatform()
         => string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")) ? null : "wayland";
 
-    /// <summary>Hand a spawned browser the session's X11 environment. Browser
-    /// launches only - a Nexus child would inherit the GLX hazard <see cref="Apply"/>
-    /// avoids. No-op on Wayland and on a non-root-daemon run.</summary>
+    /// <summary>Hand a child the session's X11 environment. Not for a Nexus child
+    /// that starts the service: it would inherit the GLX hazard <see cref="Apply"/>
+    /// avoids. The <see cref="LinuxX11KioskFocus"/> one-shot exits before any of that
+    /// loads. No-op on Wayland and on a non-root-daemon run.</summary>
     public static void ApplySessionDisplayEnv(ProcessStartInfo psi)
     {
         if (SessionDisplay is { Length: > 0 } display)
