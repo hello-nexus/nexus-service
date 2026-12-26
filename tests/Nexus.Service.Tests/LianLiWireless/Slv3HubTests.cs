@@ -4175,6 +4175,25 @@ public partial class Slv3HubTests
     }
 
     [Fact]
+    public void A_brief_zero_fan_count_does_not_hand_the_ports_nothing_has_set_to_a_live_header()
+    {
+        var (hub, net, _, fan) = RunningChain(50, 0);
+        Ticks(hub, 2);
+        Assert.True(hub.SetPortDuty(Convert.ToHexString(FanMac), 0, 20));
+        Ticks(hub, 3);
+        net.HeaderPercent = 40;
+
+        fan.FanCount = 0;
+        Ticks(hub, 3);
+        fan.FanCount = 3;
+        Ticks(hub, 3);
+
+        Assert.Equal(Slv3Protocol.EncodeDuty(20), fan.Pwm[0]);
+        Assert.Equal(Slv3Protocol.EncodeDuty(50), fan.Pwm[1]);
+        Assert.Equal(Slv3Protocol.EncodeDuty(50), fan.Pwm[2]);
+    }
+
+    [Fact]
     public void A_fan_added_to_a_driven_chain_does_not_keep_the_low_duty_of_its_neighbor()
     {
         var (hub, _, _, fan) = RunningChain(50, 0);

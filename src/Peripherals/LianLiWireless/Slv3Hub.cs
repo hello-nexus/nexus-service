@@ -3971,23 +3971,25 @@ public sealed partial class Slv3Hub : IDisposable
         echo.Last = pwm;
 
         var targets = DutyTargetsLocked(record.Mac);
-        if (record.FanCount > echo.FanCount)
+        // A brief zero count is held, or its recovery would mark the ports nothing has set as released.
+        var fanCount = HeldFanCountLocked(key, record, _nowMs());
+        if (fanCount > echo.FanCount)
         {
             // Ports past the fan count echo the filler Nexus sent them, not a duty of their own, so a fan added there counts as released.
-            for (var port = echo.FanCount; port < Math.Min(record.FanCount, Slv3Protocol.PortsPerRecord); port++)
+            for (var port = echo.FanCount; port < Math.Min(fanCount, Slv3Protocol.PortsPerRecord); port++)
             {
                 if (targets[port] is null && HasManualTarget(targets))
                 {
                     NotePortReleaseLocked(key, port, released: true);
                 }
             }
-            echo.FanCount = record.FanCount;
+            echo.FanCount = fanCount;
         }
-        else if (record.FanCount == echo.LastFanCount)
+        else if (fanCount == echo.LastFanCount)
         {
-            echo.FanCount = record.FanCount;
+            echo.FanCount = fanCount;
         }
-        echo.LastFanCount = record.FanCount;
+        echo.LastFanCount = fanCount;
 
         var released = _releasedPorts.GetValueOrDefault(key);
         for (var port = 0; port < Math.Min(record.FanCount, echo.Steady.Length); port++)
