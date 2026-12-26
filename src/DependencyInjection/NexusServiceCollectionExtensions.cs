@@ -1447,6 +1447,7 @@ public static class NexusServiceCollectionExtensions
             var usbAio = new Lazy<Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio?>(
                 () => sp.GetService<Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio>());
             hub.UsbAioMac = () => usbAio.Value?.Params?.Mac;
+            hub.UsbAioWriting = () => usbAio.Value?.IsWriting ?? false;
             var streamedStore = sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelStore>();
             var streamedPanels = new Lazy<Nexus.Service.Panel.Streams.StreamedPanelCoordinator?>(
                 () => sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>());

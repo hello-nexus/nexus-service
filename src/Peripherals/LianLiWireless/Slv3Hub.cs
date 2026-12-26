@@ -121,6 +121,7 @@ public sealed partial class Slv3Hub : IDisposable
         public readonly byte[] Before = new byte[Slv3Protocol.PortsPerRecord];
     }
     private const int HydroShiftFanRetries = 2;
+    private const long HydroShiftFanLateRetryMs = 60_000;
     // The last fan tuple sent per HydroShift II with its send count, so a change goes out once plus bounded retries.
     private readonly Dictionary<string, (byte[] Pwm, long SentMs, int Sends)> _hydroShiftFanSends = new(StringComparer.Ordinal);
     // HydroShift IIs whose radiator fans Nexus has written, until the follow-motherboard hand-back is confirmed.
@@ -138,6 +139,10 @@ public sealed partial class Slv3Hub : IDisposable
     /// <summary>Radio MAC hex of the HydroShift II on the USB link, or null; read once per tick, outside the hub lock.</summary>
     public Func<string?>? UsbAioMac { get; set; }
     private volatile string? _usbAioMac;
+
+    /// <summary>The USB HydroShift II is being written right now; read once per <see cref="DriveTick"/>, outside the hub lock.</summary>
+    public Func<bool>? UsbAioWriting { get; set; }
+    private volatile bool _usbAioWriting;
     private volatile string? _lastUsbAioMac;
 
     /// <summary>A HydroShift II is enumerated on USB, opened or not; read once per tick, outside the hub lock.</summary>
@@ -1563,6 +1568,7 @@ public sealed partial class Slv3Hub : IDisposable
         var usbAioMac = ReadUsbAioMac();
         _usbAioMac = usbAioMac;
         _usbAioPresent = ReadUsbAioPresent();
+        _usbAioWriting = ReadUsbAioWriting();
         ExpireSuspendLatch();
         // A held save still needs the lock state after its AIO dropped off the list.
         var usbAioLockDark = (_anyAioControlled || _anyAioBound || Volatile.Read(ref _saveHeld)) && ReadUsbAioLockDark();
@@ -2516,11 +2522,11 @@ public sealed partial class Slv3Hub : IDisposable
                 }
                 continue;
             }
-            if (record.IsHydroShift && !_stopFlush && !HydroShiftFanSendDue(key, pwm))
+            var confirmable = _blindSinceMs is null && _knownChains.TryGetValue(key, out var chain) && chain.Poll == _devicePolls;
+            if (record.IsHydroShift && !_stopFlush && !HydroShiftFanSendDue(key, pwm, confirmable))
             {
                 continue;
             }
-            var confirmable = _blindSinceMs is null && _knownChains.TryGetValue(key, out var chain) && chain.Poll == _devicePolls;
             if (confirmable)
             {
                 _unconfirmedPwm.Remove(key);
@@ -2803,6 +2809,19 @@ public sealed partial class Slv3Hub : IDisposable
         {
             ServiceLog.Warn($"[lianli-wireless] USB AIO lookup failed: {ex.Message}");
             return null;
+        }
+    }
+
+    private bool ReadUsbAioWriting()
+    {
+        try
+        {
+            return UsbAioWriting?.Invoke() ?? false;
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[lianli-wireless] USB AIO busy check failed: {ex.Message}");
+            return true;
         }
     }
 
@@ -3954,13 +3973,17 @@ public sealed partial class Slv3Hub : IDisposable
 
     // A HydroShift II's fan frame goes out when its tuple changes, then at most HydroShiftFanRetries more
     // times a resend interval apart while the echo still differs: a frame per poll would starve the AIO's USB
-    // stream, which stalls whenever the unit is busy on RF. Caller holds _lock.
-    private bool HydroShiftFanSendDue(string key, byte[] pwm)
+    // stream, which stalls whenever the unit is busy on RF. After those, a rare one while the unit itself reports the
+    // wrong speed and its USB link is idle, or a speed lost to a bad link would never arrive. Caller holds _lock.
+    private bool HydroShiftFanSendDue(string key, byte[] pwm, bool freshReport)
     {
         var nowMs = _nowMs();
         if (_hydroShiftFanSends.TryGetValue(key, out var last) && last.Pwm.AsSpan().SequenceEqual(pwm))
         {
-            if (last.Sends > HydroShiftFanRetries || nowMs - last.SentMs < UnconfirmedPwmResendMs)
+            var due = last.Sends > HydroShiftFanRetries
+                ? nowMs - last.SentMs >= HydroShiftFanLateRetryMs && freshReport && !_usbAioWriting
+                : nowMs - last.SentMs >= UnconfirmedPwmResendMs;
+            if (!due)
             {
                 return false;
             }

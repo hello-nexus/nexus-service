@@ -208,6 +208,17 @@ public sealed class BulkPanelHub : IDisposable
         }
     }
 
+    /// <summary>A frame or command is on the pipe right now. Never waits for it.</summary>
+    public bool IsWriting
+    {
+        get
+        {
+            if (!Monitor.TryEnter(_lock)) return true;
+            Monitor.Exit(_lock);
+            return false;
+        }
+    }
+
     /// <summary>Runs <paramref name="exchange"/> on the open pipe between frames; <paramref name="fallback"/> while nothing is attached.</summary>
     public T Exchange<T>(Func<IBulkUsbPipe, T> exchange, T fallback)
     {

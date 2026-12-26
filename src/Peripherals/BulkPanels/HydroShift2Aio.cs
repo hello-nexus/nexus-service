@@ -141,6 +141,9 @@ public sealed class HydroShift2Aio : BackgroundService
     /// <summary>Streamed-panel store key for this unit's glass.</summary>
     public string StreamSerial => _hub.StreamSerial;
 
+    /// <summary>The screen or another part of this unit is being written over USB right now.</summary>
+    public bool IsWriting => _hub.IsWriting;
+
     /// <summary>Raised from the loop when <see cref="IsAvailable"/> flips.</summary>
     public event Action? AvailabilityChanged;
 

@@ -4062,6 +4062,98 @@ public partial class Slv3HubTests
         });
     }
 
+    [Fact]
+    public void HydroShift_radiator_fans_get_a_lost_speed_increase_once_the_link_recovers()
+    {
+        var clock = new ManualClock();
+        var (hub, net, _, _) = CreateConnectedHub(clock.NowMs);
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        Assert.True(hub.SetRadiatorFanDuty(mac, 30));
+        Assert.True(hub.DriveTick());
+
+        net.EchoPwm = false;
+        Assert.True(hub.SetRadiatorFanDuty(mac, 100));
+        for (var i = 0; i < 20; i++)
+        {
+            clock.AdvanceMs(1_000);
+            Assert.True(hub.DriveTick());
+        }
+        net.EchoPwm = true;
+        for (var i = 0; i < 300; i++)
+        {
+            clock.AdvanceMs(1_000);
+            Assert.True(hub.DriveTick());
+        }
+
+        Assert.Equal(255, net.Fans[0].Pwm[0]);
+    }
+
+    private static (Slv3Hub Hub, FakeSlv3Network Net, FakeTxTransport Tx, ManualClock Clock) HydroShiftOnAStuckFanSpeed()
+    {
+        var clock = new ManualClock();
+        var (hub, net, tx, _) = CreateConnectedHub(clock.NowMs);
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 3 });
+        Assert.True(hub.DriveTick());
+        net.EchoPwm = false;
+        Assert.True(hub.SetRadiatorFanDuty(Convert.ToHexString(FanMac), 100));
+        return (hub, net, tx, clock);
+    }
+
+    private static void Seconds(Slv3Hub hub, ManualClock clock, int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            clock.AdvanceMs(1_000);
+            Assert.True(hub.DriveTick());
+        }
+    }
+
+    [Fact]
+    public void HydroShift_fan_frame_is_repeated_at_most_once_a_minute_while_the_unit_reports_the_wrong_speed()
+    {
+        var (hub, _, tx, clock) = HydroShiftOnAStuckFanSpeed();
+        Seconds(hub, clock, 20);
+        Assert.Equal(3, CountBindFrames(tx));
+
+        Seconds(hub, clock, 300);
+
+        Assert.InRange(CountBindFrames(tx), 7, 8);
+    }
+
+    [Fact]
+    public void HydroShift_late_fan_frame_waits_until_the_screen_is_not_being_written()
+    {
+        var (hub, _, tx, clock) = HydroShiftOnAStuckFanSpeed();
+        var writing = true;
+        hub.UsbAioWriting = () => writing;
+
+        Seconds(hub, clock, 300);
+        Assert.Equal(3, CountBindFrames(tx));
+
+        writing = false;
+        Seconds(hub, clock, 1);
+        Assert.Equal(4, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void HydroShift_late_fan_frame_is_not_sent_on_an_old_report()
+    {
+        var (hub, net, tx, clock) = HydroShiftOnAStuckFanSpeed();
+        Seconds(hub, clock, 60);
+        var sent = CountBindFrames(tx);
+
+        net.Fans.Clear();
+        for (var i = 0; i < 90; i++)
+        {
+            clock.AdvanceMs(1_000);
+            hub.DriveTick();
+        }
+
+        Assert.Equal(sent, CountBindFrames(tx));
+    }
+
     // The AIO's USB stream stalls while it is busy on RF, so its fan frame is sent on change, never once per poll.
     [Fact]
     public void HydroShift_fan_frame_is_sent_on_change_with_bounded_retries_never_per_poll()
