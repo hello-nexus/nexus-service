@@ -1344,12 +1344,19 @@ public class LianLiLightingFrameWriterTests
         Attach(0xA102, port: 1, fans: 3);
         SetMode("custom");
 
+        var frame = _engine.Devices[0];
+        frame.Fill(255, 0, 0);
+        frame.Publish();
         _writer.Tick();
         Assert.Contains(Calls, c => c.Bytes[1] == 0x32);
+
         _spy.Calls.Clear();
+        frame.Fill(0, 255, 0);
+        frame.Publish();
         Advance(50);
         _writer.Tick();
         Assert.DoesNotContain(Calls, c => c.Bytes[1] == 0x32);
+
         Advance(40);
         _writer.Tick();
         Assert.Contains(Calls, c => c.Bytes[1] == 0x32);
@@ -1367,23 +1374,157 @@ public class LianLiLightingFrameWriterTests
             s.Devices.LianLi.SetFans(2, 0);
             s.Devices.LianLi.SetFans(3, 0);
         });
-        _engine.UpdateDevices(new[]
-        {
-            new DeviceFrame(0, "lianli:port0", 16, 0, 0, 1, 1, 0),
-            new DeviceFrame(1, "lianli:port1", 32, 0, 0, 1, 1, 0),
-        });
+        var port0 = new DeviceFrame(0, "lianli:port0", 20, 0, 0, 1, 1, 0);
+        var port1 = new DeviceFrame(1, "lianli:port1", 40, 0, 0, 1, 1, 0);
+        port0.Fill(255, 0, 0);
+        port0.Publish();
+        port1.Fill(0, 0, 255);
+        port1.Publish();
+        _engine.UpdateDevices(new[] { port0, port1 });
         SetMode("custom");
 
         _writer.Tick();
         Assert.Contains(Calls, c => c.Bytes[1] == 0x30);
         Assert.Contains(Calls, c => c.Bytes[1] == 0x32);
+
         _spy.Calls.Clear();
+        port0.Fill(0, 255, 0);
+        port0.Publish();
+        port1.Fill(255, 255, 0);
+        port1.Publish();
         Advance(90);
         _writer.Tick();
         Assert.DoesNotContain(Calls, c => c.Bytes[1] == 0x30);
+
         Advance(10);
         _writer.Tick();
         Assert.Contains(Calls, c => c.Bytes[1] == 0x30);
+    }
+
+    [Fact]
+    public void Sl_infinity_custom_mode_skips_unchanged_ports_and_re_emits_after_resume_or_failure()
+    {
+        UseFakeClock();
+        Attach(0xA102, port: 1, fans: 3);
+        SetMode("custom");
+
+        // First frame writes StartAction + ColorData + Commit + FrameSync.
+        _writer.Tick();
+        Assert.Contains(Calls, c => c.Bytes[1] == 0x32);
+        Assert.Contains(Calls, c => c.Bytes[1] == 0x60);
+
+        // Identical LEDs after pacing interval -> zero USB control transfers!
+        _spy.Calls.Clear();
+        Advance(250);
+        _writer.Tick();
+        Assert.Empty(Calls);
+
+        // System resume invalidates cache -> unchanged LEDs are re-committed once.
+        _hub.OnSystemResumed();
+        Advance(250);
+        _writer.Tick();
+        Assert.Contains(Calls, c => c.Bytes[1] == 0x32);
+
+        // Failed write must NOT populate cache -> next tick retries immediately.
+        _spy.Calls.Clear();
+        _hub.OnSystemResumed();
+        _spy.RejectWrites = true;
+        Advance(250);
+        _writer.Tick();
+        _spy.RejectWrites = false;
+        _spy.Calls.Clear();
+        Advance(250);
+        _writer.Tick();
+        Assert.Contains(Calls, c => c.Bytes[1] == 0x32);
+    }
+
+    [Fact]
+    public void Sl_infinity_custom_mode_writes_only_changed_port_when_sibling_stays_static()
+    {
+        UseFakeClock();
+        _hub.Attach(_spy, Profile(0xA102));
+        _store.Update(s =>
+        {
+            s.Devices.LianLi.SetFans(0, 1);
+            s.Devices.LianLi.SetFans(1, 2);
+            s.Devices.LianLi.SetFans(2, 0);
+            s.Devices.LianLi.SetFans(3, 0);
+        });
+        var port0 = new DeviceFrame(0, "lianli:port0", 20, 0, 0, 1, 1, 0);
+        var port1 = new DeviceFrame(1, "lianli:port1", 40, 0, 0, 1, 1, 0);
+        port0.Fill(10, 20, 30);
+        port0.Publish();
+        port1.Fill(40, 50, 60);
+        port1.Publish();
+        _engine.UpdateDevices(new[] { port0, port1 });
+        SetMode("custom");
+
+        _writer.Tick();
+        Assert.Contains(Calls, c => c.Bytes[1] == 0x30);
+        Assert.Contains(Calls, c => c.Bytes[1] == 0x32);
+
+        // Only port 1 changes; port 0 stays static and must emit zero USB transfers.
+        _spy.Calls.Clear();
+        port1.Fill(200, 100, 50);
+        port1.Publish();
+        Advance(250);
+        _writer.Tick();
+
+        Assert.Contains(Calls, c => c.Bytes[1] == 0x32);
+        Assert.Contains(Calls, c => c.Bytes[1] == 0x33);
+        Assert.Contains(Calls, c => c.Bytes[1] == 0x60);
+        // Every USB write in this tick must belong strictly to port 1 (StartAction group=2,
+        // channels 2/3 colour & commit, and FrameSync); port 0 emits zero packets.
+        Assert.All(Calls, c => Assert.True(
+            (c.Bytes[1] == 0x10 && c.Bytes[2] == 0x60 && c.Bytes[3] == 0x02) ||
+            c.Bytes[1] is 0x32 or 0x33 ||
+            c.Bytes[1] is 0x12 or 0x13 ||
+            c.Bytes[1] == 0x60));
+    }
+
+    [Fact]
+    public void Sl_infinity_custom_mode_prunes_removed_port_so_returning_from_zero_fans_re_commits()
+    {
+        UseFakeClock();
+        _hub.Attach(_spy, Profile(0xA102));
+        _store.Update(s =>
+        {
+            s.Devices.LianLi.SetFans(0, 1);
+            s.Devices.LianLi.SetFans(1, 2);
+            s.Devices.LianLi.SetFans(2, 0);
+            s.Devices.LianLi.SetFans(3, 0);
+        });
+        var port0 = new DeviceFrame(0, "lianli:port0", 20, 0, 0, 1, 1, 0);
+        var port1 = new DeviceFrame(1, "lianli:port1", 40, 0, 0, 1, 1, 0);
+        port0.Fill(10, 20, 30);
+        port0.Publish();
+        port1.Fill(40, 50, 60);
+        port1.Publish();
+        _engine.UpdateDevices(new[] { port0, port1 });
+        SetMode("custom");
+
+        _writer.Tick();
+        Assert.Contains(Calls, c => c.Bytes[1] == 0x32);
+
+        // Drop port 1 fan count to 0 (even within the pacing window) -> cache entry must be pruned.
+        _spy.Calls.Clear();
+        _store.Update(s => s.Devices.LianLi.SetFans(1, 0));
+        Advance(20);
+        _writer.Tick();
+        Assert.Empty(Calls);
+
+        // Restore port 1 fan count with the exact same static color -> first re-commit must NOT be skipped.
+        _store.Update(s => s.Devices.LianLi.SetFans(1, 2));
+        Advance(250);
+        _writer.Tick();
+
+        Assert.Contains(Calls, c => c.Bytes[1] == 0x32);
+        Assert.Contains(Calls, c => c.Bytes[1] == 0x33);
+        Assert.All(Calls, c => Assert.True(
+            (c.Bytes[1] == 0x10 && c.Bytes[2] == 0x60 && c.Bytes[3] == 0x02) ||
+            c.Bytes[1] is 0x32 or 0x33 ||
+            c.Bytes[1] is 0x12 or 0x13 ||
+            c.Bytes[1] == 0x60));
     }
 
     [Fact]
