@@ -1085,6 +1085,7 @@ public sealed class OpenRgbProcessManager : IDisposable
 
     private static async Task DrainStreamAsync(StreamReader reader, string label)
     {
+        var lampArraySeen = false;
         try
         {
             while (true)
@@ -1122,6 +1123,15 @@ public sealed class OpenRgbProcessManager : IDisposable
                     ServiceLog.Warn($"[openrgb-proc/{label}] {line}");
                 else
                     ServiceLog.Info($"[openrgb-proc/{label}] {line}");
+
+                if (!lampArraySeen && line.Contains(LampArrayContext.DaemonTag, StringComparison.Ordinal))
+                {
+                    lampArraySeen = true;
+                    // A throw here would end the drain and block the daemon on a full pipe.
+                    try
+                    { ServiceLog.Info($"[openrgb-proc] {LampArrayContext.Describe()}"); }
+                    catch (Exception ex) { ServiceLog.Warn($"[openrgb-proc] LampArray context failed: {ex.Message}"); }
+                }
             }
         }
         catch { /* pipe closed on shutdown */ }

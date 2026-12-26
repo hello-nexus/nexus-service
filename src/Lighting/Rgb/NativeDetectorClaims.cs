@@ -61,7 +61,8 @@ public static class NativeDetectorClaims
     /// usage on any vendor, so a board that exposes both a vendor protocol and a LampArray collection is
     /// detected twice, once by its real controller with full zones and once as a near-empty duplicate on
     /// the other HID interface. Upstream registers it unconditionally with no check for an existing
-    /// controller, so the dedupe has to happen here.
+    /// controller, so the dedupe has to happen here. A board with no other
+    /// driver gets a detector of its own name in the fork ("Colorful MBoard LampArray", 2F4C:1013).
     /// </summary>
     public static readonly string[] AlwaysOff = { "HID LampArray Device" };
 

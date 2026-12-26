@@ -123,6 +123,14 @@ public class OpenRgbNativeDetectorPolicyTests : IDisposable
     }
 
     [Fact]
+    public void Colorful_board_has_its_own_lamp_array_detector_and_the_generic_one_stays_off()
+    {
+        Assert.Equal(new[] { "HID LampArray Device" }, NativeDetectorClaims.AlwaysOff);
+        Assert.DoesNotContain("Colorful MBoard LampArray", Resolve(_ => true));
+        Assert.DoesNotContain("Colorful MBoard LampArray", Resolve(_ => false));
+    }
+
+    [Fact]
     public void Turning_a_native_driver_off_returns_its_detector_to_the_openrgb_default()
     {
         OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>(), null, new[] { "HYTE Keeb TKL" });
