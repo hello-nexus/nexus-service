@@ -117,6 +117,12 @@ internal static class CommandLineEntry
             return 1;
 #endif
 
+#if LINUX
+        // One-shot the kiosk host runs as the session user.
+        if (args.Length > 0 && args[0] == Nexus.Service.Platform.Linux.LinuxX11PanelTaskbar.Flag)
+            return Nexus.Service.Platform.Linux.LinuxX11PanelTaskbar.Run(args);
+#endif
+
 #if WINDOWS
         if (args.Length > 0 && WindowsHandlers.TryGetValue(args[0], out var handler))
             return handler(args);

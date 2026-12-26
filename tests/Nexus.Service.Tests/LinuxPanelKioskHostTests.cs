@@ -300,6 +300,20 @@ public class LinuxPanelKioskHostTests
         Assert.DoesNotContain("__", script.Replace("localhost__panel", "", StringComparison.Ordinal));
     }
 
+    // Set for any window known to be the panel, also when no output matches.
+    [Fact]
+    public void KWinScript_KeepsThePanelOutOfTheTaskbarPagerAndSwitcher()
+    {
+        var script = LinuxKWinPanelPlacement.Script("DP-1");
+        // The last statement of the block that leaves every other window alone.
+        var notOurs = script.IndexOf("return String(w.caption", StringComparison.Ordinal);
+        var noOutput = script.IndexOf("if (!target) return", StringComparison.Ordinal);
+
+        Assert.True(notOurs >= 0);
+        foreach (var property in new[] { "skipTaskbar", "skipPager", "skipSwitcher" })
+            Assert.InRange(script.IndexOf($"  w.{property} = true;", StringComparison.Ordinal), notOurs, noOutput);
+    }
+
     // The connector lands inside a JS string literal.
     [Fact]
     public void KWinScript_StripsCharactersThatCouldEscapeTheLiteral()

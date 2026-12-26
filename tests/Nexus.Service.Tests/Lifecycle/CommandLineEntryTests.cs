@@ -26,4 +26,13 @@ public class CommandLineEntryTests
 
         Assert.Equal(1, CommandLineEntry.TryEarlyExit([Nexus.Service.Update.UnixUpdateApplier.MacSwapFlag]));
     }
+
+#if LINUX
+    // No kiosk pid: refused before it opens the X display.
+    [Fact]
+    public void X11_taskbar_flag_runs_the_one_shot_instead_of_starting_the_service()
+    {
+        Assert.Equal(1, CommandLineEntry.TryEarlyExit([Nexus.Service.Platform.Linux.LinuxX11PanelTaskbar.Flag]));
+    }
+#endif
 }

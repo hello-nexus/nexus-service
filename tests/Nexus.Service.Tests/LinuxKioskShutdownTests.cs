@@ -185,6 +185,34 @@ public class LinuxKioskShutdownTests
         host.Shutdown();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Work_on_the_kiosk_window_ends_with_the_kiosk(bool browserExits)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        using var host = NewHost();
+        var proc = StartSleeper();
+        var placement = new CancellationTokenSource();
+        host.AddRunningForTest("d1", "dev1", proc, placement);
+        if (browserExits)
+        {
+            proc.Kill();
+            Assert.True(Dead(proc));
+        }
+
+        await Task.Run(() =>
+        {
+            if (browserExits)
+                host.OnKioskExited("d1", proc);
+            else
+                host.Shutdown();
+        });
+
+        Assert.Throws<ObjectDisposedException>(() => placement.Token);
+    }
+
     [Fact]
     public async Task The_exit_of_the_current_process_removes_the_slot()
     {

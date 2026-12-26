@@ -78,7 +78,7 @@ public sealed class LinuxPanelKioskHost : IDisposable
         }
 
         public Process Process { get; }
-        /// <summary>Hyprland placement and touch re-binding for the Y70 kiosk, stopped with the kiosk.</summary>
+        /// <summary>Work on the kiosk's window, stopped with the kiosk: Hyprland placement and touch re-binding for the Y70, or the X11 taskbar one-shot.</summary>
         public IDisposable? Placement { get; }
         /// <summary>Flatpak application id when the browser is a flatpak export, else null.</summary>
         public string? FlatpakApp { get; }
@@ -257,10 +257,10 @@ public sealed class LinuxPanelKioskHost : IDisposable
         return true;
     }
 
-    internal void AddRunningForTest(string displayId, string deviceId, Process process)
+    internal void AddRunningForTest(string displayId, string deviceId, Process process, IDisposable? placement = null)
     {
         lock (_lock)
-            _running[displayId] = new Kiosk(process, deviceId, DateTime.UtcNow, null);
+            _running[displayId] = new Kiosk(process, deviceId, DateTime.UtcNow, null, placement);
     }
 
     internal bool DetachForTest(string displayId, out object? kiosk, bool reserve = true)
@@ -487,6 +487,7 @@ public sealed class LinuxPanelKioskHost : IDisposable
             }
             AttachExited(proc, () => OnKioskExited(displayId, proc));
             var placement = isY70 ? LinuxHyprlandPanelPlacement.Start(y70Connector, () => KioskPid(Y70Slot)) : null;
+            placement ??= LinuxX11PanelTaskbar.Start(proc.Id);
             _running[displayId] = new Kiosk(proc, deviceId, DateTime.UtcNow, flatpakApp, placement);
             if (isY70)
             {
