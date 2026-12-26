@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
+using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Lifecycle;
+using Nexus.Service.Lighting;
 using Nexus.Service.Peripherals.Hyte.MiniHub;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Peripherals.Hyte.SmartHub;
@@ -214,6 +216,38 @@ public class HubResumeTests
         Assert.True(smart.EnsureConnected());
         Assert.Equal(2, np50Transports.Count);
         Assert.Equal(2, smartTransports.Count);
+    }
+
+    [Fact]
+    public void MiniHub_heartbeat_publishes_frames_only_when_the_hub_appears_or_leaves()
+    {
+        var store = new InMemoryConfigStore();
+        var gate = new DeviceControlGate(store);
+        using var hub = new MiniHubHub(new CountingDiscovery(), _ => new FakeTransport());
+        var lighting = new MiniHubLightingDeviceProvider(hub, store, new Np50IdentifyTracker());
+        var frameCounts = new List<int>();
+        lighting.DevicesChanged += () => frameCounts.Add(lighting.BuildFrames(0).Count);
+        using var services = new ServiceCollection()
+            .AddSingleton(hub)
+            .AddSingleton(new HardwarePresence(new MiniHubOnTheBus()))
+            .AddSingleton(gate)
+            .AddSingleton(lighting)
+            .AddSingleton<MiniHubHeartbeatWorker>()
+            .BuildServiceProvider();
+        var worker = services.GetRequiredService<MiniHubHeartbeatWorker>();
+
+        gate.SetEnabled("fan-hub", false);
+        worker.Tick();
+        Assert.Empty(frameCounts);
+
+        gate.SetEnabled("fan-hub", true);
+        worker.Tick();
+        Assert.Equal(new[] { 4 }, frameCounts);
+
+        gate.SetEnabled("fan-hub", false);
+        worker.Tick();
+        worker.Tick();
+        Assert.Equal(new[] { 4, 0 }, frameCounts);
     }
 
     [Fact]
