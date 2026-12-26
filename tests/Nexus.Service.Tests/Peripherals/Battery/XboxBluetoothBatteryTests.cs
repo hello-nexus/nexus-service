@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Nexus.Service.Peripherals.Battery;
 using Xunit;
 
@@ -90,38 +91,117 @@ public class XboxBluetoothBatteryTests
     private static readonly XboxHidNode PadAHid = new(@"HID\{00001124-0000-1000-8000-00805f9b34fb}_VID&0002045e_PID&0b13\a&1", PadA);
     private static readonly XboxHidNode PadBHid = new(@"HID\{00001124-0000-1000-8000-00805f9b34fb}_VID&0002045e_PID&0b13\b&1", PadB);
 
+    private static readonly XboxPad PadAWgi = new("aaaa0001", 0x0B13, Guid.Empty);
+    private static readonly XboxPad PadBWgi = new("bbbb0002", 0x0B13, Guid.Empty);
+    private static readonly BluetoothBatteryNode PadANode = new(@"BTHLE\DEV_A\1", PadA, 77);
+    private static readonly BluetoothBatteryNode PadBNode = new(@"BTHLE\DEV_B\1", PadB, 23);
+
+    private static List<XboxBatteryRow> Assign(Dictionary<string, Guid> known, XboxPad[] pads, XboxHidNode[] hid, params BluetoothBatteryNode[] nodes)
+        => XboxBluetoothBattery.Assign(pads, hid, nodes, known);
+
     [Fact]
-    public void Product_match_needs_one_controller_of_the_model_and_one_container()
+    public void One_pad_of_a_model_takes_its_container_percent()
     {
-        var nodes = new List<BluetoothBatteryNode> { Node(@"BTHLE\DEV_A\1", PadA, 83), Node(@"BTHENUM\DEV_H\1", Headset, 12) };
-        var match = XboxBluetoothBattery.MatchProduct(0x0B13, 1, new[] { PadAHid }, nodes);
-        Assert.Equal(83, match!.Value.Node.Percent);
-        Assert.Equal("bluetooth-container-pid", match.Value.Source);
+        var rows = Assign(new(), new[] { PadAWgi }, new[] { PadAHid }, PadANode, Node(@"BTHENUM\DEV_H\1", Headset, 12));
+        var row = Assert.Single(rows);
+        Assert.Equal(77, row.Match!.Value.Node.Percent);
+        Assert.Equal("bluetooth-container-pid", row.Match.Value.Source);
+        Assert.Equal("aaaa0001", row.PadKey);
+        Assert.Equal(0x0B13, row.ProductId);
     }
 
     [Fact]
-    public void Two_pads_of_one_model_are_never_guessed()
+    public void One_pad_without_a_bluetooth_battery_keeps_its_own_report()
     {
-        var nodes = new List<BluetoothBatteryNode> { Node(@"BTHLE\DEV_A\1", PadA, 83), Node(@"BTHLE\DEV_B\1", PadB, 20) };
-        Assert.Null(XboxBluetoothBattery.MatchProduct(0x0B13, 2, new[] { PadAHid, PadBHid }, nodes));
-        Assert.Null(XboxBluetoothBattery.MatchProduct(0x0B13, 1, new[] { PadAHid, PadBHid }, nodes));
+        var row = Assert.Single(Assign(new(), new[] { PadAWgi }, new[] { PadAHid }, Node(@"BTHENUM\DEV_H\1", Headset, 12)));
+        Assert.Null(row.Match);
+        Assert.Equal("aaaa0001", row.PadKey);
+        Assert.Equal("aaaa0001", row.Id);
+    }
+
+    [Fact]
+    public void Two_pads_of_one_model_each_get_their_own_percent_and_never_the_shared_report()
+    {
+        var rows = Assign(new(), new[] { PadAWgi, PadBWgi }, new[] { PadAHid, PadBHid }, PadANode, PadBNode);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { 23, 77 }, rows.Select(r => r.Match!.Value.Node.Percent).OrderBy(p => p));
+        Assert.All(rows, r => Assert.Null(r.PadKey));
+        Assert.NotEqual(rows[0].Id, rows[1].Id);
+    }
+
+    [Fact]
+    public void A_pad_keeps_its_row_id_when_a_second_pad_connects_leaves_and_returns()
+    {
+        var known = new Dictionary<string, Guid>();
+        var alone = Assert.Single(Assign(known, new[] { PadAWgi }, new[] { PadAHid }, PadANode));
+
+        // B connects before its battery is read: A keeps its row and pad, B gets none yet.
+        var joining = Assign(known, new[] { PadAWgi, PadBWgi }, new[] { PadAHid, PadBHid }, PadANode);
+        var a = Assert.Single(joining);
+        Assert.Equal(alone.Id, a.Id);
+        Assert.Equal("aaaa0001", a.PadKey);
+
+        var both = Assign(known, new[] { PadAWgi, PadBWgi }, new[] { PadAHid, PadBHid }, PadANode, PadBNode);
+        Assert.Equal(2, both.Count);
+        var a2 = both.Single(r => r.Match!.Value.Node.ContainerId == PadA);
+        var b2 = both.Single(r => r.Match!.Value.Node.ContainerId == PadB);
+        Assert.Equal((alone.Id, "aaaa0001", 77), (a2.Id, a2.PadKey, a2.Match!.Value.Node.Percent));
+        Assert.Equal(("bbbb0002", 23), (b2.PadKey, b2.Match!.Value.Node.Percent));
+
+        var afterLeave = Assert.Single(Assign(known, new[] { PadAWgi }, new[] { PadAHid }, PadANode));
+        Assert.Equal(alone.Id, afterLeave.Id);
+
+        var back = Assign(known, new[] { PadAWgi, PadBWgi }, new[] { PadAHid, PadBHid }, PadANode, PadBNode);
+        Assert.Equal(new[] { a2.Id, b2.Id }.OrderBy(i => i), back.Select(r => r.Id).OrderBy(i => i));
+    }
+
+    [Fact]
+    public void Row_ids_of_two_unknown_pads_stay_the_same_when_one_leaves()
+    {
+        var known = new Dictionary<string, Guid>();
+        var both = Assign(known, new[] { PadAWgi, PadBWgi }, new[] { PadAHid, PadBHid }, PadANode, PadBNode);
+        var bId = both.Single(r => r.Match!.Value.Node.ContainerId == PadB).Id;
+        var bAlone = Assert.Single(Assign(known, new[] { PadBWgi }, new[] { PadBHid }, PadBNode));
+        Assert.Equal(bId, bAlone.Id);
+    }
+
+    [Fact]
+    public void Both_pads_leaving_publishes_nothing()
+    {
+        Assert.Empty(Assign(new(), Array.Empty<XboxPad>(), Array.Empty<XboxHidNode>(), PadANode));
+    }
+
+    [Fact]
+    public void Two_pads_of_one_model_without_bluetooth_keep_their_own_reports()
+    {
+        var rows = Assign(new(), new[] { PadAWgi, PadBWgi }, Array.Empty<XboxHidNode>());
+        Assert.Equal(new[] { "aaaa0001", "bbbb0002" }, rows.Select(r => r.Id).OrderBy(i => i));
+        Assert.All(rows, r => Assert.Null(r.Match));
+    }
+
+    [Fact]
+    public void A_pad_whose_own_container_is_known_matches_directly()
+    {
+        var direct = new XboxPad("aaaa0001", 0x0B13, PadA);
+        var rows = Assign(new(), new[] { direct, PadBWgi }, new[] { PadAHid, PadBHid }, PadANode, PadBNode);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(("aaaa0001", 77, "bluetooth-container"), (rows[0].PadKey, rows[0].Match!.Value.Node.Percent, rows[0].Match!.Value.Source));
+        Assert.Equal(("bbbb0002", 23), (rows[1].PadKey, rows[1].Match!.Value.Node.Percent));
     }
 
     [Fact]
     public void A_headset_container_or_other_model_is_not_a_pad_match()
     {
-        var nodes = new List<BluetoothBatteryNode> { Node(@"BTHENUM\DEV_H\1", Headset, 12) };
-        Assert.Null(XboxBluetoothBattery.MatchProduct(0x0B13, 1, new[] { PadAHid }, nodes));
-        var padNodes = new List<BluetoothBatteryNode> { Node(@"BTHLE\DEV_A\1", PadA, 83) };
-        Assert.Null(XboxBluetoothBattery.MatchProduct(0x0B12, 1, new[] { PadAHid }, padNodes));
+        Assert.Null(Assert.Single(Assign(new(), new[] { PadAWgi }, new[] { PadAHid }, Node(@"BTHENUM\DEV_H\1", Headset, 12))).Match);
+        var other = new XboxPad("cccc0003", 0x0B12, Guid.Empty);
+        Assert.Null(Assert.Single(Assign(new(), new[] { other }, new[] { PadAHid }, PadANode)).Match);
     }
 
     [Fact]
     public void A_usb_pad_of_the_same_model_without_a_bluetooth_container_does_not_block_the_match()
     {
         var usbHid = new XboxHidNode(@"HID\VID_045E&PID_0B13\7&1", Guid.Parse("44444444-4444-4444-4444-444444444444"));
-        var nodes = new List<BluetoothBatteryNode> { Node(@"BTHLE\DEV_A\1", PadA, 83) };
-        Assert.Equal(83, XboxBluetoothBattery.MatchProduct(0x0B13, 1, new[] { PadAHid, usbHid }, nodes)!.Value.Node.Percent);
+        Assert.Equal(77, Assert.Single(Assign(new(), new[] { PadAWgi }, new[] { PadAHid, usbHid }, PadANode)).Match!.Value.Node.Percent);
     }
 
     [Theory]

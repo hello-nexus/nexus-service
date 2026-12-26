@@ -13,6 +13,12 @@ public readonly record struct BluetoothBatteryNode(string InstanceId, Guid Conta
 /// <summary>A positive match of a controller to its Bluetooth battery node, and which rule made it.</summary>
 public readonly record struct BluetoothBatteryMatch(BluetoothBatteryNode Node, string Source);
 
+/// <summary>A connected Xbox controller: its short id (hash of the non-roamable id), product id, and its own device container when its id converts to an instance id (otherwise Guid.Empty).</summary>
+public readonly record struct XboxPad(string Key, int ProductId, Guid OwnContainer);
+
+/// <summary>A battery row: PadKey is null when two pads of one model cannot be told apart, Match is null when the pad's own report is the reading.</summary>
+public readonly record struct XboxBatteryRow(string Id, int ProductId, string? PadKey, BluetoothBatteryMatch? Match);
+
 /// <summary>Ties an Xbox controller to the Bluetooth node holding its battery percent through the shared device container, never by name; pure, the Win32 reads are in WindowsDevnodes.</summary>
 public static class XboxBluetoothBattery
 {
@@ -149,24 +155,98 @@ public static class XboxBluetoothBattery
     }
 
     /// <summary>
-    /// Match by product id when the controller's own node is unknown: the HID nodes with this Microsoft product id, kept to the
-    /// containers that hold a Bluetooth battery node. Exact only when one controller of this product id is attached and one such
-    /// container exists; two pads of one model are never told apart, so the caller keeps the coarse step for both.
+    /// Rows to publish, one per connected pad. A Bluetooth row's id comes from its device container so it survives a second pad of the
+    /// model connecting; <paramref name="known"/> (updated in place) remembers pad-to-container ties across snapshots. A Bluetooth pad
+    /// left without a container gets no row: its Windows.Gaming.Input report is the same wrong step for every pad of the model.
     /// </summary>
-    public static BluetoothBatteryMatch? MatchProduct(int productId, int controllersWithProduct, IReadOnlyList<XboxHidNode> hidNodes, IReadOnlyList<BluetoothBatteryNode> nodes)
+    public static List<XboxBatteryRow> Assign(IReadOnlyList<XboxPad> pads, IReadOnlyList<XboxHidNode> hidNodes, IReadOnlyList<BluetoothBatteryNode> nodes, IDictionary<string, Guid> known)
     {
-        if (controllersWithProduct != 1)
+        var rows = new List<XboxBatteryRow>();
+        foreach (var group in pads.GroupBy(p => p.ProductId))
         {
-            return null;
+            var model = group.ToList();
+            var claimed = new HashSet<Guid>();
+            var rest = new List<XboxPad>();
+            foreach (var pad in model)
+            {
+                if (pad.OwnContainer == Guid.Empty)
+                {
+                    rest.Add(pad);
+                    continue;
+                }
+                known[pad.Key] = pad.OwnContainer;
+                claimed.Add(pad.OwnContainer);
+                rows.Add(new XboxBatteryRow(ContainerRowId(pad.OwnContainer), group.Key, pad.Key, MatchLiveContainer(pad.OwnContainer, hidNodes, nodes)));
+            }
+            if (rest.Count == 0)
+            {
+                continue;
+            }
+            var live = LiveContainers(group.Key, hidNodes, nodes);
+            var hasBluetooth = live.Count > 0;
+            live.RemoveAll(claimed.Contains);
+            if (model.Count == 1)
+            {
+                var pad = rest[0];
+                var match = live.Count == 1 ? MatchContainer(live[0], nodes, SourceContainerByProduct) : null;
+                if (match is { } hit)
+                {
+                    known[pad.Key] = hit.Node.ContainerId;
+                }
+                rows.Add(new XboxBatteryRow(PadRowId(pad, known), group.Key, pad.Key, match));
+                continue;
+            }
+            var open = new List<XboxPad>();
+            foreach (var pad in rest)
+            {
+                if (known.TryGetValue(pad.Key, out var container) && live.Remove(container))
+                {
+                    rows.Add(new XboxBatteryRow(ContainerRowId(container), group.Key, pad.Key, MatchContainer(container, nodes, SourceContainerByProduct)));
+                }
+                else
+                {
+                    open.Add(pad);
+                }
+            }
+            if (open.Count == 1 && live.Count == 1)
+            {
+                known[open[0].Key] = live[0];
+                rows.Add(new XboxBatteryRow(ContainerRowId(live[0]), group.Key, open[0].Key, MatchContainer(live[0], nodes, SourceContainerByProduct)));
+                continue;
+            }
+            foreach (var container in live)
+            {
+                rows.Add(new XboxBatteryRow(ContainerRowId(container), group.Key, null, MatchContainer(container, nodes, SourceContainerByProduct)));
+            }
+            if (!hasBluetooth)
+            {
+                foreach (var pad in open)
+                {
+                    rows.Add(new XboxBatteryRow(PadRowId(pad, known), group.Key, pad.Key, null));
+                }
+            }
         }
-        var containers = hidNodes
+        return rows;
+    }
+
+    /// <summary>Short hash used as a row id; the hashed text never leaves the helper.</summary>
+    public static string ShortId(string text)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)), 0, 4).ToLowerInvariant();
+
+    private static string ContainerRowId(Guid container) => ShortId("container:" + container.ToString("D"));
+
+    private static string PadRowId(XboxPad pad, IDictionary<string, Guid> known)
+        => known.TryGetValue(pad.Key, out var container) ? ContainerRowId(container) : pad.Key;
+
+    // Containers of present HID nodes with this Microsoft product id that hold a Bluetooth battery node, in a stable order.
+    private static List<Guid> LiveContainers(int productId, IReadOnlyList<XboxHidNode> hidNodes, IReadOnlyList<BluetoothBatteryNode> nodes)
+        => hidNodes
             .Where(h => TryParseMicrosoftProductId(h.InstanceId, out var pid) && pid == productId && h.ContainerId != Guid.Empty)
             .Select(h => h.ContainerId)
             .Distinct()
             .Where(c => MatchContainer(c, nodes) is not null)
+            .OrderBy(c => c)
             .ToList();
-        return containers.Count == 1 ? MatchContainer(containers[0], nodes, SourceContainerByProduct) : null;
-    }
 
     /// <summary>The instance id with every Bluetooth address run (12 hex digits, as in DEV_ and BLUETOOTHDEVICE_ segments and the repeated last segment; the last group of a service GUID is left alone) cut to its last four digits, so a support log never carries a full address.</summary>
     public static string MaskAddress(string instanceId)
