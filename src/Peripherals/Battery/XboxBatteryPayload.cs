@@ -20,7 +20,7 @@ public sealed class XboxBatteryWatchPayload
 
 public sealed class XboxBatteryEntry
 {
-    /// <summary>Short hash of the controller's non-roamable id; the id itself never leaves the helper.</summary>
+    /// <summary>Short hash of the controller's device container (Bluetooth) or non-roamable id; neither leaves the helper.</summary>
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     /// <summary>The percent to publish. For a coarse reading (<see cref="Level"/> 0 to 3) it is the level's nominal percent, not a measurement.</summary>
