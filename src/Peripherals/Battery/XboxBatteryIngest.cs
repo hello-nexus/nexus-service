@@ -15,6 +15,8 @@ public sealed class XboxBatteryIngest
     private readonly PeripheralBatteryLog _log;
     private readonly HashSet<string> _rejectedLogged = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _rawLogged = new(StringComparer.Ordinal);
+    // Store key to its unnumbered name and its number among controllers of that name; a number stays with its key until Clear.
+    private readonly Dictionary<string, (string Name, int Number)> _names = new(StringComparer.Ordinal);
 
     public XboxBatteryIngest(PeripheralBatteryStore store, Func<bool> enabled, PeripheralBatteryLog log)
     {
@@ -28,9 +30,20 @@ public sealed class XboxBatteryIngest
         if (!_enabled())
         {
             _store.RemoveSource(PeripheralBatteryStore.SourceXbox);
+            _names.Clear();
             return;
         }
         var present = new HashSet<string>(StringComparer.Ordinal);
+        var listed = new HashSet<string>(_store.KeysFor(PeripheralBatteryStore.SourceXbox), StringComparer.Ordinal);
+        foreach (var entry in payload.Controllers)
+        {
+            if (entry.Id.Length > 0 && entry.Percent is > 0 and <= 100)
+            {
+                var incoming = XboxBatteryMapping.StoreKey(entry.Id);
+                Register(incoming, entry.Name.Length == 0 ? XboxBatteryMapping.DefaultName : entry.Name);
+                listed.Add(incoming);
+            }
+        }
         foreach (var entry in payload.Controllers)
         {
             if (entry.Id.Length == 0 || entry.Percent is <= 0 or > 100)
@@ -48,7 +61,7 @@ public sealed class XboxBatteryIngest
             _store.Update(
                 PeripheralBatteryStore.SourceXbox,
                 key,
-                entry.Name.Length == 0 ? XboxBatteryMapping.DefaultName : entry.Name,
+                NameOf(key, listed),
                 percent: entry.Percent,
                 charging: entry.Charging,
                 level: XboxBatteryMapping.LevelLabel(entry.Level));
@@ -60,8 +73,34 @@ public sealed class XboxBatteryIngest
         foreach (var key in _store.KeysFor(PeripheralBatteryStore.SourceXbox).Where(k => !present.Contains(k)))
         {
             _store.MarkState(key, PeripheralBatteryState.Off);
+            _store.Rename(key, NameOf(key, listed));
             _rawLogged.Remove(key);
         }
+    }
+
+    private void Register(string key, string name)
+    {
+        if (_names.TryGetValue(key, out var known) && known.Name == name)
+        {
+            return;
+        }
+        var number = 1;
+        while (_names.Any(kv => kv.Key != key && kv.Value.Name == name && kv.Value.Number == number))
+        {
+            number++;
+        }
+        _names[key] = (name, number);
+    }
+
+    // "<name> <number>" while another controller of that name is listed (connected or off), so two pads of one model can be told apart.
+    private string NameOf(string key, HashSet<string> listed)
+    {
+        if (!_names.TryGetValue(key, out var own))
+        {
+            return XboxBatteryMapping.DefaultName;
+        }
+        var twins = _names.Count(kv => kv.Value.Name == own.Name && (kv.Key == key || listed.Contains(kv.Key)));
+        return twins > 1 ? $"{own.Name} {own.Number}" : own.Name;
     }
 
     // The raw report, so a support bundle shows whether the controller sent a fixed step or a real capacity, and over what link.
@@ -82,5 +121,6 @@ public sealed class XboxBatteryIngest
     {
         _store.RemoveSource(PeripheralBatteryStore.SourceXbox);
         _rawLogged.Clear();
+        _names.Clear();
     }
 }

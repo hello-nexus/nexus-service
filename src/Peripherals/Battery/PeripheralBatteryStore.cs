@@ -103,6 +103,20 @@ public sealed class PeripheralBatteryStore
         RaiseChanged();
     }
 
+    /// <summary>Renames a known device without touching its readings or state. No-op for an unknown key.</summary>
+    public void Rename(string key, string name)
+    {
+        lock (_lock)
+        {
+            if (!_entries.TryGetValue(key, out var prior) || prior.Name == name)
+            {
+                return;
+            }
+            _entries = new Dictionary<string, Entry>(_entries, StringComparer.Ordinal) { [key] = prior with { Name = name } };
+        }
+        RaiseChanged();
+    }
+
     public bool Contains(string key)
     {
         lock (_lock)
