@@ -3963,6 +3963,100 @@ public partial class Slv3HubTests
         Assert.Equal(Slv3Protocol.EncodeDuty(50), fan.Pwm[1]);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(9)]
+    public void A_brief_zero_fan_count_does_not_hand_the_ports_nothing_has_set_to_a_live_header(int zeroTicks)
+    {
+        var clock = new ManualClock();
+        var (hub, net, fan) = ChainWithOneSetPort(clock);
+        net.HeaderPercent = 40;
+
+        fan.FanCount = 0;
+        TicksOneSecondApart(hub, clock, zeroTicks);
+        fan.FanCount = 3;
+        TicksOneSecondApart(hub, clock, 3);
+
+        AssertOnePortSet(fan);
+    }
+
+    // Two low counts with a zero between them are not a repeat.
+    [Theory]
+    [InlineData(new[] { 1, 0, 0, 0 })]
+    [InlineData(new[] { 1, 0, 1 })]
+    [InlineData(new[] { 1, 0, 0, 1 })]
+    public void A_garbled_lower_count_around_a_brief_zero_leaves_every_fan_as_it_runs(int[] counts)
+    {
+        var clock = new ManualClock();
+        var (hub, net, fan) = ChainWithOneSetPort(clock);
+        net.HeaderPercent = 40;
+
+        foreach (var count in counts)
+        {
+            fan.FanCount = (byte)count;
+            TicksOneSecondApart(hub, clock, 1);
+            AssertOnePortSet(fan);
+        }
+        fan.FanCount = 3;
+        TicksOneSecondApart(hub, clock, 3);
+
+        AssertOnePortSet(fan);
+    }
+
+    [Fact]
+    public void A_fan_count_that_stays_zero_is_a_real_removal()
+    {
+        var clock = new ManualClock();
+        var (hub, net, fan) = ChainWithOneSetPort(clock);
+        net.HeaderPercent = 40;
+
+        fan.FanCount = 0;
+        TicksOneSecondApart(hub, clock, 15);
+        fan.FanCount = 3;
+        TicksOneSecondApart(hub, clock, 3);
+
+        Assert.Equal(Slv3Protocol.EncodeDuty(20), fan.Pwm[0]);
+        Assert.Equal(Slv3Protocol.PwmFollowMotherboard, fan.Pwm[1]);
+        Assert.Equal(Slv3Protocol.PwmFollowMotherboard, fan.Pwm[2]);
+    }
+
+    [Fact]
+    public void A_zero_fan_count_with_another_fan_type_is_not_held()
+    {
+        var clock = new ManualClock();
+        var (hub, net, fan) = ChainWithOneSetPort(clock);
+        net.HeaderPercent = 40;
+
+        fan.FanCount = 0;
+        fan.FansType = 0;
+        TicksOneSecondApart(hub, clock, 3);
+        fan.FanCount = 3;
+        fan.FansType = 20;
+        TicksOneSecondApart(hub, clock, 3);
+
+        Assert.Equal(Slv3Protocol.PwmFollowMotherboard, fan.Pwm[1]);
+    }
+
+    private static (Slv3Hub Hub, FakeSlv3Network Net, SimulatedFan Fan) ChainWithOneSetPort(ManualClock clock)
+    {
+        var (hub, net, _, _) = CreateConnectedHub(clock.NowMs);
+        var duty = Slv3Protocol.EncodeDuty(50);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 25, FanCount = 3, FansType = 20, Pwm = new[] { duty, duty, duty, duty } };
+        net.Fans.Add(fan);
+        TicksOneSecondApart(hub, clock, 2);
+        Assert.True(hub.SetPortDuty(Convert.ToHexString(FanMac), 0, 20));
+        TicksOneSecondApart(hub, clock, 3);
+        AssertOnePortSet(fan);
+        return (hub, net, fan);
+    }
+
+    private static void AssertOnePortSet(SimulatedFan fan)
+    {
+        var held = Slv3Protocol.EncodeDuty(50);
+        Assert.Equal(new[] { Slv3Protocol.EncodeDuty(20), held, held }, fan.Pwm.Take(3).ToArray());
+    }
+
     // While the header reads a signal the board may be what keeps the fan turning, so those polls prove nothing.
     [Fact]
     public void A_header_that_comes_and_goes_does_not_prove_that_a_fan_turns_without_it()
@@ -5671,6 +5765,7 @@ public partial class Slv3HubTests
         public byte? ReportedRx { get; set; }
         public byte DevType { get; set; } = 25;
         public byte FanCount { get; set; } = 1;
+        public byte FansType { get; set; }
         public int Rpm { get; set; }
         // The chain echoes the last bind-frame duty tuple (fans_pwm) and the
         // last sequenced command's seq (cmd_seq), as the Y70 firmware does.
@@ -5893,6 +5988,7 @@ public partial class Slv3HubTests
                 rec[13] = fan.ReportedRx ?? fan.RxType;
                 rec[18] = fan.DevType;
                 rec[19] = fan.FanCount;
+                rec.Slice(24, 4).Fill(fan.FansType);
                 for (var p = 0; p < Slv3Protocol.PortsPerRecord; p++)
                 {
                     rec[28 + p * 2] = (byte)(fan.Rpm >> 8);
