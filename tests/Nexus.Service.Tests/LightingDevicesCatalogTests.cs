@@ -39,6 +39,7 @@ public class LightingDevicesCatalogTests
     // PIDs the extractor must resolve from sibling headers, not the detector file.
     [InlineData("Corsair K70 RGB PRO", "0x1B1C", "0x1BC4")]
     [InlineData("Corsair K70 Core RGB", "0x1B1C", "0x1BFD")]
+    [InlineData("Corsair K70 Core SE RGB", "0x1B1C", "0x2B09")]
     public void Catalog_OpenRgbRowsKeepPidsDefinedInHeaders(string name, string vid, string pid)
     {
         var device = LightingDevicesCatalog.All.SingleOrDefault(

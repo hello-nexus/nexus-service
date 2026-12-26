@@ -649,7 +649,7 @@ public sealed class RgbBridge : IDisposable
     /// Uses what remains of the teardown cap; falls back to an immediate kill only when too little
     /// budget remains for a graceful exit plus its kill tail. Full release runs only when an uninstall
     /// marker is present; normal exits send a drain exit so the daemon hands back Corsair V2 mice
-    /// without releasing other controllers.
+    /// and the K70 Core SE RGB without releasing other controllers.
     /// </summary>
     internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonForShutdownAsync(
         bool osShutdown,
@@ -3079,6 +3079,11 @@ public sealed class RgbBridge : IDisposable
         }
 
         _store.Update(s => OpenRgbDetectorExclusions.Apply(s, delta));
+        // Marking a held-off card uncontrolled again changes no detector, so there is nothing to re-detect.
+        if (delta.Add.Count == 0 && delta.Remove.Count == 0)
+        {
+            return;
+        }
         ServiceLog.Info($"[rgb-bridge] detector exclusions changed (+{delta.Add.Count}/-{delta.Remove.Count}), applying");
         Interlocked.Exchange(ref _lastBounceTicks, DateTime.UtcNow.Ticks);
         Redetect("detector-exclusions", detectorsChanged: true, release: delta.Add.Count > 0);

@@ -3338,6 +3338,14 @@
       "type": "keyboard"
     },
     {
+      "name": "Corsair K70 Core SE RGB",
+      "vid": "0x1B1C",
+      "pid": "0x2B09",
+      "controller": "CorsairPeripheralV2Controller",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
       "name": "Corsair K70 PRO MINI WIRELESS Black",
       "vid": "0x1B1C",
       "pid": "0x1BB6",

@@ -339,6 +339,7 @@ public static class OpenRgbZoneSupport
                     DeviceId = baseId,
                     ZoneCustomizable = d.LedCount > 1,
                     ConflictAppIds = new List<string>(conflictAppIds),
+                    LightingStopsVolumeDial = d.IsCorsairK70CoreSe,
                 });
                 cardSlot++;
                 continue;
@@ -459,6 +460,7 @@ public static class OpenRgbZoneSupport
                     DeviceId = baseId,
                     ZoneCustomizable = true,
                     ConflictAppIds = new List<string>(conflictAppIds),
+                    LightingStopsVolumeDial = d.IsCorsairK70CoreSe,
                 });
                 cardSlot++;
             }
@@ -517,6 +519,7 @@ public static class OpenRgbZoneSupport
                     DeviceId = key,
                     ZoneCustomizable = false,
                     ConflictAppIds = Conflicts.ConflictDeviceOwnership.AppIdsForVendor(snap.Vendor),
+                    LightingStopsVolumeDial = snapDevice.IsCorsairK70CoreSe,
                 });
                 cardSlot++;
             }

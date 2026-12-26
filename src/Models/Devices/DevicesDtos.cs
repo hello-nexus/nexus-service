@@ -296,6 +296,10 @@ public class LightingDevice
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? WriteHealth { get; set; }
 
+    /// <summary>True on a keyboard whose volume dial is dead while Nexus drives its lighting; omitted from the wire otherwise.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool LightingStopsVolumeDial { get; set; }
+
     public const string ReasonFirmware = "firmware";
     public const string ReasonArgbInput = "argbInput";
 }
