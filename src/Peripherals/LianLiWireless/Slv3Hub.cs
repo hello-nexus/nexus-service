@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Linq;
+using Nexus.Service.Cooling;
 using Nexus.Service.Lighting;
 using System.Collections.Generic;
 using System.Threading;
@@ -97,10 +98,30 @@ public sealed partial class Slv3Hub : IDisposable
     internal bool ConfirmNewChains { get; init; } = true;
 
     // Per-chain PWM port targets keyed by fan MAC hex; a missing key or a
-    // null element means that port follows the motherboard PWM header. Read
-    // by the PWM sync, written by SetPortDuty; both hold _lock.
+    // null element is a port with no duty (UnsetPwmLocked says what it is sent).
+    // Read by the PWM sync, written by SetPortDuty; both hold _lock.
     private readonly Dictionary<string, int?[]> _dutyTargets = new(StringComparer.Ordinal);
+    // Ports handed back on purpose (Auto, not controlled, a release), as against ports nothing has set yet.
+    private readonly Dictionary<string, bool[]> _releasedPorts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PwmEcho> _pwmEchoes = new(StringComparer.Ordinal);
+    // Longer than a fan coasts, so one that still turns is really driven by the byte it follows.
+    private const int FollowProvenPolls = 20;
+
+    /// <summary>What a chain bound to us reports about its fan ports.</summary>
+    private sealed class PwmEcho
+    {
+        public int[] Last = Array.Empty<int>();
+        /// <summary>The tuple repeated on two fresh polls: records garble in passing, often around a slot change.</summary>
+        public int[] Steady = Array.Empty<int>();
+        /// <summary>Follows a lower count only once it repeats: a passing one is a garbled record.</summary>
+        public int FanCount;
+        public int LastFanCount;
+        public readonly int[] FollowSpins = new int[Slv3Protocol.PortsPerRecord];
+        /// <summary>The byte each port ran before Nexus drove it, 0 when unknown; the follow byte only once the fan was seen turning on it with no header reading.</summary>
+        public readonly byte[] Before = new byte[Slv3Protocol.PortsPerRecord];
+    }
     private const int HydroShiftFanRetries = 2;
+    private const long HydroShiftFanLateRetryMs = 60_000;
     // The last fan tuple sent per HydroShift II with its send count, so a change goes out once plus bounded retries.
     private readonly Dictionary<string, (byte[] Pwm, long SentMs, int Sends)> _hydroShiftFanSends = new(StringComparer.Ordinal);
     // HydroShift IIs whose radiator fans Nexus has written, until the follow-motherboard hand-back is confirmed.
@@ -118,6 +139,10 @@ public sealed partial class Slv3Hub : IDisposable
     /// <summary>Radio MAC hex of the HydroShift II on the USB link, or null; read once per tick, outside the hub lock.</summary>
     public Func<string?>? UsbAioMac { get; set; }
     private volatile string? _usbAioMac;
+
+    /// <summary>The USB HydroShift II is being written right now; read once per <see cref="DriveTick"/>, outside the hub lock.</summary>
+    public Func<bool>? UsbAioWriting { get; set; }
+    private volatile bool _usbAioWriting;
     private volatile string? _lastUsbAioMac;
 
     /// <summary>A HydroShift II is enumerated on USB, opened or not; read once per tick, outside the hub lock.</summary>
@@ -1079,6 +1104,7 @@ public sealed partial class Slv3Hub : IDisposable
         _blindSinceMs = null;
         _blindTotalMs = 0;
         _unconfirmedPwm.Clear();
+        _pwmEchoes.Clear();
         _hydroShiftFansDriven.Clear();
         _hydroShiftFanSends.Clear();
         foreach (var control in _aioControl.Values)
@@ -1542,6 +1568,7 @@ public sealed partial class Slv3Hub : IDisposable
         var usbAioMac = ReadUsbAioMac();
         _usbAioMac = usbAioMac;
         _usbAioPresent = ReadUsbAioPresent();
+        _usbAioWriting = ReadUsbAioWriting();
         ExpireSuspendLatch();
         // A held save still needs the lock state after its AIO dropped off the list.
         var usbAioLockDark = (_anyAioControlled || _anyAioBound || Volatile.Read(ref _saveHeld)) && ReadUsbAioLockDark();
@@ -2441,18 +2468,22 @@ public sealed partial class Slv3Hub : IDisposable
     // chain gets nothing. A chain still being bound or unbound is left to the
     // control pass. L-Connect skips a chain that enumerates no fans; here such
     // a chain is still driven once the user sets a port duty on it (the cooling
-    // provider exposes its ports), and left alone on the mobo-sync default.
+    // provider exposes its ports), and left alone otherwise. A chain nothing has set
+    // yet is left at the duty it runs (UnsetPwmLocked).
     // A Strimer has no fan ports at all and is never re-bound from here. A HydroShift II
     // is synced only for its radiator fans, and only after Nexus drove one.
     private void SyncPwmLocked()
     {
         foreach (var record in _lastFanRecords)
         {
+            var key = Convert.ToHexString(record.Mac);
             if (!IsBoundToUsLocked(record) || record.IsStrimer)
             {
+                // Another controller can change its duty, so what it ran under us no longer counts.
+                _pwmEchoes.Remove(key);
                 continue;
             }
-            var key = Convert.ToHexString(record.Mac);
+            NotePwmEchoLocked(key, record);
             if (_intents.TryGetValue(key, out var intent) && (intent.Unbinding || NeedsBind(intent, record)))
             {
                 continue;
@@ -2470,11 +2501,11 @@ public sealed partial class Slv3Hub : IDisposable
                 {
                     continue;
                 }
-                else if (State.MotherboardPwmPercent is not > 0)
-                {
-                    // Handing the fans back means the follow byte; with no live header signal that could stop them, so they keep their last duty.
-                    continue;
-                }
+            }
+            else if (!manual && !_releasedPorts.ContainsKey(key) && HoldsDuty(SteadyPwmLocked(key, record), record.FanCount))
+            {
+                // Nothing has set this chain yet and it runs a duty of its own: a follow byte could stop it, so it is left as it runs.
+                continue;
             }
             if (record.FanCount <= 0 && !manual)
             {
@@ -2485,17 +2516,17 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 _unconfirmedPwm.Remove(key);
                 _hydroShiftFanSends.Remove(key);
-                if (record.IsHydroShift && !manual)
+                if (record.IsHydroShift && !manual && State.MotherboardPwmPercent is > 0)
                 {
                     _hydroShiftFansDriven.Remove(key);
                 }
                 continue;
             }
-            if (record.IsHydroShift && !_stopFlush && !HydroShiftFanSendDue(key, pwm))
+            var confirmable = _blindSinceMs is null && _knownChains.TryGetValue(key, out var chain) && chain.Poll == _devicePolls;
+            if (record.IsHydroShift && !_stopFlush && !HydroShiftFanSendDue(key, pwm, confirmable))
             {
                 continue;
             }
-            var confirmable = _blindSinceMs is null && _knownChains.TryGetValue(key, out var chain) && chain.Poll == _devicePolls;
             if (confirmable)
             {
                 _unconfirmedPwm.Remove(key);
@@ -2778,6 +2809,19 @@ public sealed partial class Slv3Hub : IDisposable
         {
             ServiceLog.Warn($"[lianli-wireless] USB AIO lookup failed: {ex.Message}");
             return null;
+        }
+    }
+
+    private bool ReadUsbAioWriting()
+    {
+        try
+        {
+            return UsbAioWriting?.Invoke() ?? false;
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[lianli-wireless] USB AIO busy check failed: {ex.Message}");
+            return true;
         }
     }
 
@@ -3347,6 +3391,7 @@ public sealed partial class Slv3Hub : IDisposable
                 _bindingLogs.Remove(key);
                 _identityLogs.Remove(key);
                 _unconfirmedPwm.Remove(key);
+                _pwmEchoes.Remove(key);
                 _hydroShiftFansDriven.Remove(key);
                 _hydroShiftFanSends.Remove(key);
                 if (_aioControl.TryGetValue(key, out var control))
@@ -3792,20 +3837,153 @@ public sealed partial class Slv3Hub : IDisposable
     private byte[] PwmTupleLocked(Slv3DeviceRecord record)
     {
         var targets = DutyTargetsLocked(record.Mac);
+        // A lower count not yet repeated may be a garbled record, and the filler for the missing ports would reach real fans.
+        var fanCount = Math.Max(record.FanCount, _pwmEchoes.GetValueOrDefault(Convert.ToHexString(record.Mac))?.FanCount ?? 0);
         return record.IsHydroShift
-            ? Slv3Protocol.BuildHydroShiftPwmTuple(targets, record.FanCount)
-            : Slv3Protocol.BuildPwmTuple(targets, record.FanCount, record.Family);
+            ? Slv3Protocol.BuildHydroShiftPwmTuple(targets, fanCount, UnsetPwmLocked(record))
+            : Slv3Protocol.BuildPwmTuple(targets, fanCount, record.Family, UnsetPwmLocked(record));
+    }
+
+    // What a port with no duty is sent. The follow byte can stop a fan, and neither the header reading nor the
+    // chain's cable flag predicts it, so a port nothing has set yet keeps the duty it runs. A released port follows
+    // the header while that reads a signal; without one it goes back to what it ran before Nexus drove it, but never
+    // below the safe duty. A port that already follows stays so, and one nothing has set that reports no duty (a chain that has just restarted) gets
+    // the follow byte, or a fan cabled to the board would lose it at every cold boot. A duty below the lowest any app
+    // sets is a garbled record. Caller holds _lock.
+    private byte[] UnsetPwmLocked(Slv3DeviceRecord record)
+    {
+        var key = Convert.ToHexString(record.Mac);
+        var steady = SteadyPwmLocked(key, record);
+        var released = _releasedPorts.GetValueOrDefault(key);
+        var before = _pwmEchoes.GetValueOrDefault(key)?.Before;
+        var headerLive = State.MotherboardPwmPercent is > 0;
+        var safe = Slv3Protocol.EncodeDuty(ShutdownHandBack.SafeFanDuty);
+        var unset = new byte[Slv3Protocol.PortsPerRecord];
+        for (var port = 0; port < unset.Length; port++)
+        {
+            var echo = port < steady.Length ? steady[port] : 0;
+            var runsOwnDuty = echo > 0 && echo != Slv3Protocol.PwmFollowMotherboard;
+            unset[port] = released is not null && released[port]
+                ? headerLive || echo == Slv3Protocol.PwmFollowMotherboard || before?[port] == Slv3Protocol.PwmFollowMotherboard
+                    ? Slv3Protocol.PwmFollowMotherboard
+                    : (byte)Math.Clamp(before is not null && before[port] > 0 ? before[port] : echo, safe, byte.MaxValue)
+                : !runsOwnDuty ? Slv3Protocol.PwmFollowMotherboard
+                : echo < Slv3Protocol.EncodeDuty(Slv3Protocol.MinDutyPercentFor(record.Family)) ? safe
+                : (byte)echo;
+        }
+        return unset;
+    }
+
+    private static bool HoldsDuty(int[] echo, int fanCount)
+    {
+        for (var port = 0; port < Math.Min(fanCount, echo.Length); port++)
+        {
+            if (echo[port] > 0 && echo[port] != Slv3Protocol.PwmFollowMotherboard)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Caller holds _lock.
+    private int[] SteadyPwmLocked(string key, Slv3DeviceRecord record) =>
+        _pwmEchoes.TryGetValue(key, out var echo) ? echo.Steady : EchoOf(record);
+
+    private static int[] EchoOf(Slv3DeviceRecord record) => record.ReportsNoDuty ? new int[Slv3Protocol.PortsPerRecord] : record.Pwm;
+
+    // Only a record from this poll counts: a kept one would confirm itself. Caller holds _lock.
+    private void NotePwmEchoLocked(string key, Slv3DeviceRecord record)
+    {
+        if (!_knownChains.TryGetValue(key, out var chain) || chain.Poll != _devicePolls)
+        {
+            return;
+        }
+        var pwm = EchoOf(record);
+        if (!_pwmEchoes.TryGetValue(key, out var echo))
+        {
+            _pwmEchoes[key] = echo = new PwmEcho { Last = pwm, Steady = pwm, FanCount = record.FanCount };
+        }
+        else if (echo.Last.AsSpan().SequenceEqual(pwm))
+        {
+            echo.Steady = pwm;
+        }
+        echo.Last = pwm;
+
+        var targets = DutyTargetsLocked(record.Mac);
+        if (record.FanCount > echo.FanCount)
+        {
+            // Ports past the fan count echo the filler Nexus sent them, not a duty of their own, so a fan added there counts as released.
+            for (var port = echo.FanCount; port < Math.Min(record.FanCount, Slv3Protocol.PortsPerRecord); port++)
+            {
+                if (targets[port] is null && HasManualTarget(targets))
+                {
+                    NotePortReleaseLocked(key, port, released: true);
+                }
+            }
+            echo.FanCount = record.FanCount;
+        }
+        else if (record.FanCount == echo.LastFanCount)
+        {
+            echo.FanCount = record.FanCount;
+        }
+        echo.LastFanCount = record.FanCount;
+
+        var released = _releasedPorts.GetValueOrDefault(key);
+        for (var port = 0; port < Math.Min(record.FanCount, echo.Steady.Length); port++)
+        {
+            var runs = echo.Steady[port];
+            if (runs != Slv3Protocol.PwmFollowMotherboard)
+            {
+                echo.FollowSpins[port] = 0;
+                if (targets[port] is null && released?[port] != true && runs >= Slv3Protocol.EncodeDuty(Slv3Protocol.MinDutyPercentFor(record.Family)))
+                {
+                    echo.Before[port] = (byte)runs;
+                }
+            }
+            else if (record.Rpm[port] <= 0)
+            {
+                echo.FollowSpins[port] = 0;
+                echo.Before[port] = 0;
+            }
+            else if (State.MotherboardPwmPercent is > 0)
+            {
+                echo.FollowSpins[port] = 0;
+            }
+            else if (++echo.FollowSpins[port] >= FollowProvenPolls)
+            {
+                echo.Before[port] = Slv3Protocol.PwmFollowMotherboard;
+            }
+        }
+    }
+
+    // Caller holds _lock.
+    private void NotePortReleaseLocked(string key, int port, bool released)
+    {
+        if (!_releasedPorts.TryGetValue(key, out var ports))
+        {
+            if (!released)
+            {
+                return;
+            }
+            _releasedPorts[key] = ports = new bool[Slv3Protocol.PortsPerRecord];
+        }
+        ports[port] = released;
     }
 
     // A HydroShift II's fan frame goes out when its tuple changes, then at most HydroShiftFanRetries more
     // times a resend interval apart while the echo still differs: a frame per poll would starve the AIO's USB
-    // stream, which stalls whenever the unit is busy on RF. Caller holds _lock.
-    private bool HydroShiftFanSendDue(string key, byte[] pwm)
+    // stream, which stalls whenever the unit is busy on RF. After those, a rare one while the unit itself reports the
+    // wrong speed and its USB link is idle, or a speed lost to a bad link would never arrive. Caller holds _lock.
+    private bool HydroShiftFanSendDue(string key, byte[] pwm, bool freshReport)
     {
         var nowMs = _nowMs();
         if (_hydroShiftFanSends.TryGetValue(key, out var last) && last.Pwm.AsSpan().SequenceEqual(pwm))
         {
-            if (last.Sends > HydroShiftFanRetries || nowMs - last.SentMs < UnconfirmedPwmResendMs)
+            var due = last.Sends > HydroShiftFanRetries
+                ? nowMs - last.SentMs >= HydroShiftFanLateRetryMs && freshReport && !_usbAioWriting
+                : nowMs - last.SentMs >= UnconfirmedPwmResendMs;
+            if (!due)
             {
                 return false;
             }
@@ -4812,8 +4990,8 @@ public sealed partial class Slv3Hub : IDisposable
 
     /// <summary>
     /// Sets a fan chain's port duty target for the next PWM sync: null
-    /// follows the
-    /// motherboard PWM header, otherwise a manual percent (0..100). Takes
+    /// releases the port (UnsetPwmLocked says what it is
+    /// sent), otherwise a manual percent (0..100). Takes
     /// effect on the connection worker's next DriveTick, where the reported
     /// duty's drift from the new target sends the bind/PWM frame. Returns
     /// false for a malformed MAC or a port outside
@@ -4842,6 +5020,7 @@ public sealed partial class Slv3Hub : IDisposable
                 _dutyTargets[key] = targets;
             }
             targets[port] = percent is null ? null : Math.Clamp(percent.Value, 0, 100);
+            NotePortReleaseLocked(key, port, percent is null);
         }
         return true;
     }
@@ -4926,7 +5105,7 @@ public sealed partial class Slv3Hub : IDisposable
 
     /// <summary>
     /// Sets one duty for every radiator fan slot of a HydroShift II under a single lock, so a
-    /// poll never sees a partial tuple. Null follows the header. False for a malformed MAC.
+    /// poll never sees a partial tuple. Null releases them. False for a malformed MAC.
     /// </summary>
     public bool SetRadiatorFanDuty(string macHex, int? percent)
     {
@@ -4946,12 +5125,13 @@ public sealed partial class Slv3Hub : IDisposable
             for (var port = 0; port < Slv3Protocol.HydroShiftPumpPort; port++)
             {
                 targets[port] = value;
+                NotePortReleaseLocked(key, port, value is null);
             }
         }
         return true;
     }
 
-    /// <summary>Current duty target for a chain's port (null = unset/motherboard-sync).</summary>
+    /// <summary>Current duty target for a chain's port (null = none).</summary>
     public int? GetPortDuty(string macHex, int port)
     {
         if (!TryParseMac(macHex, out var mac) || port < 0 || port >= Slv3Protocol.PortsPerRecord)

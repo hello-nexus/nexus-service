@@ -601,7 +601,8 @@ public static class Slv3Protocol
     /// count (0) treats every port as in play; the hub only sends such a chain a
     /// tuple once a manual target exists for it.
     /// </summary>
-    public static byte[] BuildPwmTuple(IReadOnlyList<int?> targets, int fanCount, Slv3FanFamily family = Slv3FanFamily.Slv3Lcd)
+    /// <param name="unset">Bytes for the ports with no target; empty sends them the follow byte.</param>
+    public static byte[] BuildPwmTuple(IReadOnlyList<int?> targets, int fanCount, Slv3FanFamily family = Slv3FanFamily.Slv3Lcd, ReadOnlySpan<byte> unset = default)
     {
         var pwm = new byte[PortsPerRecord];
         var occupied = fanCount <= 0 ? PortsPerRecord : Math.Min(fanCount, PortsPerRecord);
@@ -612,7 +613,7 @@ public static class Slv3Protocol
                 var target = port < targets.Count ? targets[port] : null;
                 pwm[port] = target is not null
                     ? EncodeDuty(FloorDuty(target.Value, family))
-                    : PwmFollowMotherboard;
+                    : port < unset.Length ? unset[port] : PwmFollowMotherboard;
             }
             else
             {
@@ -631,7 +632,8 @@ public static class Slv3Protocol
     /// A fan with no target follows the motherboard header; the pump slot always stays on the
     /// follow byte, as Nexus has sent it all along, because the pump runs from the param block timer.
     /// </summary>
-    public static byte[] BuildHydroShiftPwmTuple(IReadOnlyList<int?> targets, int fanCount)
+    /// <param name="unset">Bytes for the fan slots with no target; empty sends them the follow byte.</param>
+    public static byte[] BuildHydroShiftPwmTuple(IReadOnlyList<int?> targets, int fanCount, ReadOnlySpan<byte> unset = default)
     {
         var pwm = new byte[PortsPerRecord];
         Array.Fill(pwm, PwmFollowMotherboard);
@@ -640,6 +642,10 @@ public static class Slv3Protocol
         {
             if (targets[port] is not { } percent)
             {
+                if (port < unset.Length)
+                {
+                    pwm[port] = unset[port];
+                }
                 continue;
             }
             var clamped = Math.Clamp(percent, 0, 100);
@@ -760,7 +766,8 @@ public static class Slv3Protocol
         }
         // A spinning chain reporting all-zero fans_pwm reads as 100 (L-Connect
         // RefreshList's rule, on the same 0..255 scale as the rest of the bytes).
-        if (anyRpm && pwm[0] == 0 && pwm[1] == 0 && pwm[2] == 0 && pwm[3] == 0)
+        var noDuty = pwm[0] == 0 && pwm[1] == 0 && pwm[2] == 0 && pwm[3] == 0;
+        if (anyRpm && noDuty)
         {
             for (var k = 0; k < PortsPerRecord; k++) pwm[k] = 100;
         }
@@ -774,6 +781,7 @@ public static class Slv3Protocol
         {
             Flags = flags,
             RfVersion = rfVersion,
+            ReportsNoDuty = noDuty,
             WirelessThemeSwitch = (byte)(rec[30] >> 4),
         };
         return true;
@@ -831,6 +839,9 @@ public readonly record struct Slv3DeviceRecord(
 
     /// <summary>Cable flag nibble: bit 3 ARGB sync cable, bit 2 playing the motherboard ARGB input, bit 1 PWM cable, bit 0 tach output.</summary>
     public byte Flags { get; init; }
+
+    /// <summary>The chain sent an all-zero duty tuple, as one that has just restarted does; <see cref="Pwm"/> hides that while its fans turn.</summary>
+    public bool ReportsNoDuty { get; init; }
 
     /// <summary>Chain RF firmware version; 0 when not reported.</summary>
     public int RfVersion { get; init; }

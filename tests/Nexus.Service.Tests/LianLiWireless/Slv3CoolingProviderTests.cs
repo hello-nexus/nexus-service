@@ -45,6 +45,7 @@ public class Slv3CoolingProviderTests
             },
         };
         hub.State.MotherboardPwmPercent = 35;
+        Assert.True(hub.SetPortDuty(Mac, 1, 16));
         var provider = new Slv3CoolingProvider(hub);
 
         var channels = provider.GetFanChannels();
