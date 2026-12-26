@@ -111,11 +111,11 @@ public static partial class WingmanWidgetValidator
     /// Validates a complete widget. On update, pass the merged spec. <paramref name="requireSamplePreview"/> is false for
     /// an update that leaves the code alone, so an older widget can still change its name, settings or capabilities.
     /// </summary>
-    public static WingmanWidgetValidation Validate(WingmanWidgetSpec spec, bool requireSamplePreview = true)
+    public static WingmanWidgetValidation Validate(WingmanWidgetSpec spec, bool requireSamplePreview = true, bool restoring = false)
     {
         var v = new WingmanWidgetValidation();
         ValidateName(spec, v);
-        ValidateSizes(spec, v);
+        ValidateSizes(spec, v, restoring);
         ValidateCapabilities(spec, v);
         ValidateSettings(spec, v);
         ValidateCode(spec, v, requireSamplePreview);
@@ -138,7 +138,7 @@ public static partial class WingmanWidgetValidator
         else if (name.Any(char.IsControl)) v.Errors.Add("'name' must not contain control characters.");
     }
 
-    private static void ValidateSizes(WingmanWidgetSpec spec, WingmanWidgetValidation v)
+    private static void ValidateSizes(WingmanWidgetSpec spec, WingmanWidgetValidation v, bool restoring)
     {
         var sizes = spec.Sizes;
         if (sizes is null || sizes.Count == 0)
@@ -148,6 +148,8 @@ public static partial class WingmanWidgetValidator
         }
         foreach (var size in sizes.Where(s => !AllowedSizes.Contains(s)))
         {
+            // Undo can reinstate a saved grid size that is no longer offered for new widgets.
+            if (restoring && size is [>= '1' and <= '9', 'x', >= '1' and <= '9']) continue;
             v.Errors.Add($"Size '{size}' is not allowed for a Wingman widget. Use only {string.Join(", ", AllowedSizes)} in 'sizes' and 'default_size'. A widget made when more sizes were allowed must resend both fields without '{size}'.");
         }
         if (sizes.Distinct(StringComparer.Ordinal).Count() != sizes.Count) v.Errors.Add("'sizes' must not repeat a size.");

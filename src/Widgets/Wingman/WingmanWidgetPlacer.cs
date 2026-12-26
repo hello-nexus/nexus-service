@@ -33,7 +33,7 @@ public sealed class WingmanWidgetPlacer
     private readonly DashboardLayoutRevision _revision;
     private readonly ITelemetry? _telemetry;
     private readonly object _recentGate = new();
-    private readonly List<(long Revision, PanelWidgetDto Widget)> _recent = new();
+    private readonly List<(long Revision, string PageId, PanelWidgetDto Widget)> _recent = new();
     private readonly DeletedWidgetTypes _deleted;
 
     public WingmanWidgetPlacer(IConfigStore store, MultiplexHub hub, DashboardLayoutRevision? revision = null, ITelemetry? telemetry = null, DeletedWidgetTypes? deleted = null)
@@ -79,7 +79,7 @@ public sealed class WingmanWidgetPlacer
             var revision = _revision.Bump();
             lock (_recentGate)
             {
-                _recent.Add((revision, CloneWidget(added)));
+                _recent.Add((revision, next.Pages[0].Id, CloneWidget(added)));
                 if (_recent.Count > MaxRecent)
                 {
                     _recent.RemoveAt(0);
@@ -97,59 +97,76 @@ public sealed class WingmanWidgetPlacer
         return result;
     }
 
-    /// <summary>
-    /// Drops a deleted widget from the desktop dashboard and from every saved dashboard and panel preset, where activating
-    /// the preset would bring back a tile with nothing behind it, and from layout saves still on their way. The panels'
-    /// live layouts are <see cref="PanelDeviceRegistry.RemoveWidgetType"/>'s.
-    /// </summary>
+    internal List<WingmanWidgetPlacement> Capture(string type)
+    {
+        var saved = new List<WingmanWidgetPlacement>();
+        _store.Read(s =>
+        {
+            foreach (var slot in WingmanWidgetPlacement.Slots(s))
+            {
+                if (slot.Layout is { } layout && WingmanWidgetPlacement.Contains(layout, type))
+                    saved.Add(WingmanWidgetPlacement.Capture(slot, type));
+            }
+        });
+        return saved;
+    }
+
     public void RemoveEverywhere(string type)
     {
-        // Before the layouts are cleaned: a save that lands in between is then dropped or cleaned, never kept.
         _deleted.Add(type);
+        Restore(type, null);
+    }
+
+    internal void Restore(string type, List<WingmanWidgetPlacement>? saved)
+    {
         PanelLayoutDto? before = null;
         PanelLayoutDto? after = null;
+        var devices = new HashSet<string>();
         var changed = _store.TryUpdate(s =>
         {
             before = s.Panel.DashboardLayout;
             var any = false;
-            // Each changed layout is replaced, not edited: a settings read may be serializing the old one.
-            PanelLayoutDto? Without(PanelLayoutDto? layout)
+            foreach (var slot in WingmanWidgetPlacement.Slots(s))
             {
-                if (layout is null || !PanelDeviceRegistry.HasWidgetType(layout, type))
-                {
-                    return layout;
-                }
-                any = true;
+                if (slot.Layout is not { } layout) continue;
+                var prior = saved?.Find(p => p.Device == slot.Device && p.Preset == slot.Preset && p.Portrait == slot.Portrait);
+                if (saved is null ? !WingmanWidgetPlacement.Contains(layout, type) : prior is null) continue;
                 var next = PanelPresets.CloneLayout(layout)!;
-                PanelDeviceRegistry.RemoveFromLayout(next, type);
-                return next;
-            }
-            s.Panel.DashboardLayout = Without(s.Panel.DashboardLayout);
-            foreach (var preset in s.Panel.DashboardPresets ?? new List<DashboardPreset>())
-            {
-                preset.Layout = Without(preset.Layout);
-            }
-            foreach (var preset in s.PanelDevices.Values.SelectMany(d => d.Presets ?? new List<PanelPreset>()))
-            {
-                preset.Layout = Without(preset.Layout);
-                preset.PortraitLayout = Without(preset.PortraitLayout);
+                if (prior is null)
+                {
+                    PanelDeviceRegistry.RemoveFromLayout(next, type);
+                    next.SingleWidgetConfigs?.Remove(type);
+                }
+                else
+                {
+                    prior.Restore(next, type);
+                }
+                slot.Set(next);
+                if (slot.Device is { } device) devices.Add(device);
+                any = true;
             }
             after = s.Panel.DashboardLayout;
             if (any)
             {
-                _revision.Bump();
+                var revision = _revision.Bump();
+                lock (_recentGate)
+                {
+                    _recent.RemoveAll(r => r.Widget.Type == type);
+                    foreach (var page in after?.Pages ?? [])
+                    {
+                        foreach (var tile in page.Widgets.Where(w => w.Type == type))
+                            _recent.Add((revision, page.Id, CloneWidget(tile)));
+                    }
+                    if (_recent.Count > MaxRecent) _recent.RemoveRange(0, _recent.Count - MaxRecent);
+                }
             }
             return any;
         });
-        if (!changed)
-        {
-            return;
-        }
-        if (_telemetry is not null && after is not null)
-        {
+        if (!changed) return;
+        if (_telemetry is not null && after is not null && before != after)
             AppLifecycleTelemetry.LayoutChanged(_telemetry, before, after, PanelSurfaces.Desktop);
-        }
         PanelTopics.BroadcastPrefs(_hub);
+        foreach (var device in devices) PanelTopics.BroadcastPanelDevice(_hub, device);
     }
 
     /// <summary>
@@ -167,21 +184,21 @@ public sealed class WingmanWidgetPlacer
         }
         var inStored = stored.Pages.SelectMany(p => p.Widgets).Select(w => w.Id).ToHashSet(StringComparer.Ordinal);
         var inIncoming = incoming.Pages.SelectMany(p => p.Widgets).Select(w => w.Id).ToHashSet(StringComparer.Ordinal);
-        List<PanelWidgetDto> missing;
+        List<(string PageId, PanelWidgetDto Widget)> missing;
         lock (_recentGate)
         {
             missing = _recent
                 .Where(r => r.Revision > seen && inStored.Contains(r.Widget.Id) && !inIncoming.Contains(r.Widget.Id))
-                .Select(r => CloneWidget(r.Widget))
+                .Select(r => (r.PageId, CloneWidget(r.Widget)))
                 .ToList();
         }
-        foreach (var widget in missing)
+        foreach (var (pageId, widget) in missing)
         {
             if (incoming.Pages.Count == 0)
             {
                 incoming.Pages.Add(new PanelPageDto { Id = Guid.NewGuid().ToString() });
             }
-            var page = incoming.Pages[0];
+            var page = incoming.Pages.Find(p => p.Id == pageId) ?? incoming.Pages[0];
             var (cols, span) = Span(widget.Size);
             if (widget.Col + cols <= GridCols && !Overlaps(page.Widgets, widget.Col, widget.Row, cols, span))
             {

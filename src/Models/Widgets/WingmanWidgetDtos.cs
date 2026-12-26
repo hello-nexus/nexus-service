@@ -23,6 +23,7 @@ public sealed class WingmanWidgetDto
     public string Name { get; set; } = "";
     public string Version { get; set; } = "";
     public string? Revision { get; set; }
+    public bool CanUndo { get; set; }
     public List<string> Sizes { get; set; } = new();
     public string? DefaultSize { get; set; }
     public List<string> SensorsRead { get; set; } = new();
@@ -69,8 +70,11 @@ public sealed class WingmanWidgetUsageResponse
     public List<WingmanWidgetUse> Uses { get; set; } = new();
 }
 
+public sealed record WingmanDeletedWidget(string Id, string Name, string Revision);
+
 public sealed class WingmanWidgetListResponse
 {
+    public WingmanDeletedWidget? LastDeleted { get; set; }
     public List<WingmanWidgetDto> Widgets { get; set; } = new();
 }
 

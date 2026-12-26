@@ -103,6 +103,84 @@ public sealed class WingmanWidgetUsageTests : IDisposable
         Assert.Equal(new[] { "clock" }, Types(s.PanelDevices["a"].Layout));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Undo_restores_only_this_widgets_tiles_settings_presets_and_playlist(bool delete)
+    {
+        PlaceEverywhere();
+        _config.Update(s =>
+        {
+            var home = s.Panel.DashboardLayout!;
+            var widget = home.Pages[0].Widgets.Single(w => w.Type == Type);
+            widget.Config = new() { ["city"] = System.Text.Json.JsonSerializer.SerializeToElement("Home") };
+            home.ImmersiveOnLoadWidgetId = widget.Id;
+            var panel = s.PanelDevices["b"].Layout!;
+            panel.SingleWidgetConfigs = new() { [Type] = new(widget.Config) };
+            panel.WidgetPlaylist = new() { Enabled = true, Types = { "clock", Type }, Order = { Type, "clock" }, Cursor = new() { Type = Type, At = 10 } };
+        });
+        var original = _store.Entries().Single();
+        var revision = original.ContentHash!;
+        if (delete)
+        {
+            Assert.True(_store.Delete(Id, revision).Ok);
+            Assert.False(_config.Load().PanelDevices["b"].Layout!.SingleWidgetConfigs!.ContainsKey(Type));
+        }
+        else
+        {
+            Assert.True(_store.Update(Id, new WingmanWidgetSpec { Name = "Oops" }).Ok);
+            revision = _store.Entries().Single().ContentHash!;
+            _config.Update(s =>
+            {
+                var tile = s.Panel.DashboardLayout!.Pages[0].Widgets.Single(w => w.Type == Type);
+                tile.Col = 8;
+                tile.Config!.Clear();
+            });
+        }
+        _config.Update(s => s.Panel.DashboardLayout!.Pages[0].Widgets.Single(w => w.Type == "clock").Row = 7);
+        var stale = _revision.Current;
+        Assert.True(_store.Undo(Id, revision).Ok);
+        var state = _config.Load();
+        var restored = state.Panel.DashboardLayout!;
+        var active = restored.Pages[0].Widgets.Single(w => w.Type == Type);
+        Assert.Equal(2, active.Col);
+        Assert.Equal("Home", active.Config!["city"].GetString());
+        Assert.Equal(active.Id, restored.ImmersiveOnLoadWidgetId);
+        Assert.Equal(7, restored.Pages[0].Widgets.Single(w => w.Type == "clock").Row);
+        Assert.Equal(new[] { Type, "clock" }, Types(state.Panel.DashboardPresets![0].Layout));
+        Assert.Equal(new[] { Type, "clock" }, Types(state.PanelDevices["b"].PortraitLayout));
+        Assert.Equal(new[] { Type, "clock" }, Types(state.PanelDevices["a"].Presets![0].Layout));
+        var panel = state.PanelDevices["b"].Layout!;
+        Assert.Equal("Home", panel.SingleWidgetConfigs![Type]["city"].GetString());
+        Assert.Equal(new[] { "clock", Type }, panel.WidgetPlaylist!.Types);
+        Assert.Equal(new[] { Type, "clock" }, panel.WidgetPlaylist.Order);
+        Assert.Equal(Type, panel.WidgetPlaylist.Cursor!.Type);
+        var delayed = Layout("clock");
+        _placer.KeepRecent(delayed, stale, restored);
+        Assert.Contains(Type, Types(delayed));
+        Assert.Null(_store.LastDeleted);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Undo_does_not_remove_new_instances_placed_after_an_edit(bool placed)
+    {
+        _config.Update(s => s.Panel.DashboardLayout = placed ? Layout(Type) : Layout("clock"));
+        var edit = _store.Update(Id, new WingmanWidgetSpec { Name = "Changed" });
+        _config.Update(s =>
+        {
+            s.Panel.DashboardLayout!.Pages[0].Widgets.Add(new() { Id = "extra", Type = Type, Size = "2x2", Col = 6 });
+            s.PanelDevices["new"] = new PanelDeviceRecord { Id = "new", Layout = Layout(Type) };
+        });
+        Assert.True(_store.Undo(Id, edit.Revision!).Ok);
+        var settings = _config.Load();
+        var tiles = settings.Panel.DashboardLayout!.Pages[0].Widgets;
+        Assert.Equal(2, tiles.Count);
+        Assert.Contains(tiles, w => w.Type == Type && w.Id == "extra" && w.Col == 6);
+        Assert.Equal(new[] { Type }, Types(settings.PanelDevices["new"].Layout));
+    }
+
     [Fact]
     public void A_dashboard_save_made_before_the_delete_cannot_bring_the_widget_back()
     {

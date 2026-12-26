@@ -123,12 +123,13 @@ public sealed class AppRegistry
     private static void LoadRoot(AppInstallPaths.Root root, IAppLoadSession? session, Snapshot snap, HashSet<string> reserved)
     {
         if (!Directory.Exists(root.Path)) return;
-        foreach (var dir in Directory.EnumerateDirectories(root.Path))
+        foreach (var folder in Directory.EnumerateDirectories(root.Path))
         {
-            var manifestPath = Path.Combine(dir, "manifest.json");
-            if (!File.Exists(manifestPath)) continue;
             try
             {
+                var dir = root.Source == AppInstallPaths.Source.Wingman ? WingmanWidgetRevisions.Resolve(folder) : folder;
+                var manifestPath = Path.Combine(dir, "manifest.json");
+                if (!File.Exists(manifestPath)) continue;
                 using var stream = File.OpenRead(manifestPath);
                 var manifest = JsonSerializer.Deserialize(stream, AppJsonContext.Default.AppManifest);
                 if (manifest is null) continue;
@@ -136,7 +137,7 @@ public sealed class AppRegistry
                 // Bundle id must match folder name; refusing the mismatch
                 // prevents one bundle from impersonating another via folder
                 // rename (and keeps URL → disk-path resolution unambiguous).
-                var folderName = Path.GetFileName(dir);
+                var folderName = Path.GetFileName(folder);
                 if (!string.Equals(folderName, manifest.Id, StringComparison.Ordinal)) continue;
                 if (root.Source == AppInstallPaths.Source.Wingman && !WingmanWidgetIds.IsWingmanId(manifest.Id)) continue;
                 // nexus.app/1 is the current schema; nexus.widget/2 is the legacy
@@ -230,7 +231,7 @@ public sealed class AppRegistry
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // One bad folder (unreadable or malformed manifest, a corrupt receipt) is skipped; it must never take the scan down.
-                Console.Error.WriteLine($"[widgets] skipping {dir}: {ex.GetType().Name}: {ex.Message}");
+                Console.Error.WriteLine($"[widgets] skipping {folder}: {ex.GetType().Name}: {ex.Message}");
             }
         }
     }

@@ -63,7 +63,7 @@ public sealed class WingmanWidgetStoreTests : IDisposable
         var path = Path.Combine(entry.RootPath, "manifest.json");
         var node = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject();
         node["sizes"] = new System.Text.Json.Nodes.JsonArray("1x1", "2x2");
-        node["defaultSize"] = "1x1";
+        node["default_size"] = "1x1";
         File.WriteAllText(path, node.ToJsonString());
         _registry.Refresh();
         Assert.True(_registry.TryGet("local.wingman.cpu", out entry));
@@ -92,6 +92,138 @@ public sealed class WingmanWidgetStoreTests : IDisposable
         Assert.Contains(result.Errors, e => e.Contains("1x1") && e.Contains("without"));
         var fixedUp = _store.Update("local.wingman.cpu", new WingmanWidgetSpec { Sizes = new List<string> { "2x2" } });
         Assert.True(fixedUp.Ok, string.Join("; ", fixedUp.Errors));
+        Assert.True(_store.Undo("local.wingman.cpu", fixedUp.Revision!).Ok);
+        Assert.Equal("1x1", Current("local.wingman.cpu").Manifest.DefaultSize);
+    }
+
+    [Fact]
+    public void A_failed_pointer_write_and_an_abandoned_stage_leave_the_complete_old_pair_and_undo()
+    {
+        var id = _store.Create(null, Spec()).Id!;
+        var folder = Path.Combine(_wingmanRoot, id);
+        Assert.True(_store.Update(id, new WingmanWidgetSpec { Name = "Second" }).Ok);
+        var before = Current(id);
+        var revision = before.ContentHash!;
+        Directory.CreateDirectory(Path.Combine(folder, "current.tmp"));
+        var failed = _store.Update(id, new WingmanWidgetSpec { Name = "Never", Code = WingmanWidgetValidatorTests.GoodCode + "// broken" });
+        Assert.False(failed.Ok);
+        Directory.Delete(Path.Combine(folder, "current.tmp"));
+        var abandoned = Path.Combine(folder, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(abandoned);
+        File.WriteAllText(Path.Combine(abandoned, "widget.mjs"), "partial");
+        var orphan = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".undo");
+        File.WriteAllText(orphan, "partial");
+        var retired = Path.Combine(_wingmanRoot, ".removed-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(retired);
+        var unrelated = Path.Combine(_wingmanRoot, ".removed-other");
+        Directory.CreateDirectory(unrelated);
+        var registry = new AppRegistry(() => [new AppInstallPaths.Root(_wingmanRoot, AppInstallPaths.Source.Wingman)]);
+        var restarted = new WingmanWidgetStore(registry, _approvals, new WingmanWidgetErrors(), new MultiplexHub(), rootOverride: () => _wingmanRoot);
+        var live = restarted.Entries().Single();
+        Assert.Equal(revision, live.ContentHash);
+        Assert.Equal("Second", live.Manifest.Name);
+        Assert.Equal(WingmanWidgetValidatorTests.GoodCode, restarted.ReadCode(live));
+        Assert.True(restarted.Undo(id, revision).Ok);
+        Assert.Equal("CPU", restarted.Entries().Single().Manifest.Name);
+        Assert.Single(Directory.GetDirectories(folder));
+        Assert.False(File.Exists(orphan));
+        Assert.False(Directory.Exists(retired));
+        Assert.True(Directory.Exists(unrelated));
+    }
+
+    [Theory]
+    [InlineData(false, "{")]
+    [InlineData(true, "{}")]
+    public void A_damaged_backup_cannot_block_edit_or_delete_and_the_next_undo(bool delete, string content)
+    {
+        var id = _store.Create(null, Spec()).Id!;
+        var edited = _store.Update(id, new WingmanWidgetSpec { Name = "Second" });
+        File.WriteAllText(Current(id).RootPath + ".undo", content);
+        Assert.False(_store.Undo(id, edited.Revision!).Ok);
+        var changed = delete ? _store.Delete(id, edited.Revision)
+            : _store.Update(id, new WingmanWidgetSpec { Name = "Third" }, expectedRevision: edited.Revision);
+        Assert.True(changed.Ok);
+        Assert.True(_store.Undo(id, (delete ? edited : changed).Revision!).Ok);
+        Assert.Equal("Second", Current(id).Manifest.Name);
+    }
+
+    [Fact]
+    public void A_clean_live_render_advances_the_recovery_point_and_stale_reports_do_not()
+    {
+        var first = _store.Create(null, Spec());
+        var id = first.Id!;
+        var second = _store.Update(id, new WingmanWidgetSpec { Name = "Second" });
+        Assert.False(_store.RecordRender(id, first.Revision, working: true, capture: false));
+        Assert.True(_store.RecordRender(id, second.Revision, working: true, capture: false));
+        var third = _store.Update(id, new WingmanWidgetSpec { Name = "Third" });
+        Assert.False(_store.RecordRender(id, second.Revision, working: true, capture: false));
+        var fourth = _store.Update(id, new WingmanWidgetSpec { Name = "Fourth" }, expectedRevision: third.Revision);
+        Assert.True(_store.Undo(id, fourth.Revision!).Ok);
+        Assert.Equal("Second", Current(id).Manifest.Name);
+    }
+
+    [Fact]
+    public void Undo_is_fresh_and_rechecks_grants_after_repeated_failed_edits()
+    {
+        var id = _store.Create(null, Spec(s =>
+        {
+            s.NetFetch = ["api.example.com"];
+            s.Dispatch = ["system.sendKeys"];
+            s.Page = true;
+            s.AppData = true;
+        })).Id!;
+        var first = Current(id);
+        _approvals.Approve(first, null, all: true);
+        Assert.True(_approvals.GrantInput(first));
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.True(_store.Update(id, new WingmanWidgetSpec { Code = WingmanWidgetValidatorTests.GoodCode + "const bad = ;", Page = false }).Ok);
+            _store.Errors.Add(id, new WingmanWidgetErrorReport { Kind = "boot-error", Message = "syntax" });
+        }
+        var broken = Current(id);
+        Assert.True(_store.ToDto(broken).CanUndo);
+        Assert.True(_store.Undo(id, first.ContentHash!).Conflict);
+        var restored = _store.Undo(id, broken.ContentHash!);
+        Assert.True(restored.Ok, string.Join(", ", restored.Errors));
+        Assert.Equal("1.0.4", restored.Version);
+        var live = Current(id);
+        Assert.False(_store.ToDto(live).CanUndo);
+        Assert.NotEqual(first.ContentHash, live.ContentHash);
+        Assert.Equal(WingmanWidgetValidatorTests.GoodCode, _store.ReadCode(live));
+        Assert.True(live.Manifest.Page);
+        Assert.True(live.Manifest.Capabilities.AppData);
+        Assert.Single(_approvals.State(live).PendingHosts);
+        Assert.False(_approvals.InputGranted(live));
+        Assert.Equal(0, _store.Errors.Count(id));
+        Assert.False(_store.Undo(id, broken.ContentHash!).Ok);
+        Assert.Empty(Directory.GetFiles(Path.Combine(_wingmanRoot, id), "*.undo"));
+    }
+
+    [Fact]
+    public void A_recreated_id_cannot_consume_an_old_delete_or_undo()
+    {
+        var id = _store.Create(null, Spec()).Id!;
+        var revision = Current(id).ContentHash!;
+        Assert.True(_store.Delete(id, revision).Ok);
+        Assert.True(_store.Create(null, Spec()).Ok);
+        Assert.Null(_store.LastDeleted);
+        Assert.True(_store.Delete(id, revision).Conflict);
+        Assert.True(_store.Undo(id, revision).Conflict);
+        Assert.NotEqual(revision, Current(id).ContentHash);
+    }
+
+    [Fact]
+    public void A_flat_install_upgrades_on_edit_and_remains_recoverable()
+    {
+        const string id = "local.wingman.cpu";
+        var path = Directory.CreateDirectory(Path.Combine(_wingmanRoot, id)).FullName;
+        File.WriteAllText(Path.Combine(path, "manifest.json"), """{"schema":"nexus.app/1","id":"local.wingman.cpu","name":"CPU","version":"1.0.3","runtime":"sdk","sizes":["2x2"],"capabilities":{"sensors.read":["cpu.*"]}}""");
+        File.WriteAllText(Path.Combine(path, "widget.mjs"), WingmanWidgetValidatorTests.GoodCode);
+        _registry.Refresh();
+        Assert.True(_store.Update(id, new WingmanWidgetSpec { Name = "Modern" }).Ok);
+        Assert.True(_store.Undo(id, Current(id).ContentHash!).Ok);
+        Assert.Equal("CPU", Current(id).Manifest.Name);
+        Assert.Equal("1.0.5", Current(id).Manifest.Version);
     }
 
     [Fact]
@@ -143,6 +275,8 @@ public sealed class WingmanWidgetStoreTests : IDisposable
     public void BumpPatch_increments_only_the_patch_number(string from, string to) =>
         Assert.Equal(to, WingmanWidgetStore.BumpPatch(from));
 
+    private AppEntry Current(string id) => _store.Entries().Single(e => e.Id == id);
+
     [Fact]
     public void Listing_is_last_modified_first_with_name_as_the_tie_break()
     {
@@ -150,9 +284,9 @@ public sealed class WingmanWidgetStoreTests : IDisposable
             .Select(name => _store.Create(null, Spec(s => s.Name = name)).Id!).ToArray();
         var stamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         // Alpha and Charlie share a time, Bravo is newer.
-        File.SetLastWriteTimeUtc(Path.Combine(_wingmanRoot, ids[0], "manifest.json"), stamp);
-        File.SetLastWriteTimeUtc(Path.Combine(_wingmanRoot, ids[1], "manifest.json"), stamp.AddHours(1));
-        File.SetLastWriteTimeUtc(Path.Combine(_wingmanRoot, ids[2], "manifest.json"), stamp);
+        File.SetLastWriteTimeUtc(Path.Combine(Current(ids[0]).RootPath, "manifest.json"), stamp);
+        File.SetLastWriteTimeUtc(Path.Combine(Current(ids[1]).RootPath, "manifest.json"), stamp.AddHours(1));
+        File.SetLastWriteTimeUtc(Path.Combine(Current(ids[2]).RootPath, "manifest.json"), stamp);
         _registry.Refresh();
 
         var names = WingmanWidgetStore.NewestFirst(_store.Entries().Select(_store.ToDto)).Select(w => w.Name);
@@ -165,8 +299,8 @@ public sealed class WingmanWidgetStoreTests : IDisposable
         var first = _store.Create(null, Spec(s => s.Name = "Alpha")).Id!;
         var second = _store.Create(null, Spec(s => s.Name = "Bravo")).Id!;
         var old = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        File.SetLastWriteTimeUtc(Path.Combine(_wingmanRoot, first, "manifest.json"), old);
-        File.SetLastWriteTimeUtc(Path.Combine(_wingmanRoot, second, "manifest.json"), old);
+        File.SetLastWriteTimeUtc(Path.Combine(Current(first).RootPath, "manifest.json"), old);
+        File.SetLastWriteTimeUtc(Path.Combine(Current(second).RootPath, "manifest.json"), old);
         Assert.True(_store.Update(first, new WingmanWidgetSpec { Name = "Alpha 2" }, renameOnly: true).Ok);
 
         var ids2 = WingmanWidgetStore.NewestFirst(_store.Entries().Select(_store.ToDto)).Select(w => w.Id);
@@ -177,7 +311,7 @@ public sealed class WingmanWidgetStoreTests : IDisposable
     {
         var id = _store.Create(null, Spec()).Id!;
         // A widget saved before sample data was required: its source never calls usePreview().
-        File.WriteAllText(Path.Combine(_wingmanRoot, id, "widget.mjs"), WingmanWidgetValidatorTests.GoodCode.Replace("usePreview", "usePreviewless"));
+        File.WriteAllText(Path.Combine(Current(id).RootPath, "widget.mjs"), WingmanWidgetValidatorTests.GoodCode.Replace("usePreview", "usePreviewless"));
         _registry.Refresh();
         return id;
     }
@@ -433,7 +567,7 @@ public sealed class WingmanWidgetStoreTests : IDisposable
     }
 
     [Fact]
-    public void Delete_clears_approvals_even_when_the_folder_cannot_be_removed()
+    public void Failed_delete_keeps_the_live_widget_and_its_approvals()
     {
         if (OperatingSystem.IsWindows()) return;
         _store.Create(null, Spec(s => s.NetFetch = new List<string> { "a.example.com" }));
@@ -449,7 +583,22 @@ public sealed class WingmanWidgetStoreTests : IDisposable
         {
             File.SetUnixFileMode(_wingmanRoot, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
-        Assert.Empty(_config.Load().WingmanWidgetApprovals);
+        Assert.True(_store.TryGet(entry.Id, out var stillLive));
+        Assert.Single(_approvals.State(stillLive).ApprovedHosts);
+        Assert.Null(_store.LastDeleted);
+    }
+
+    [Fact]
+    public async Task Concurrent_edits_with_the_same_read_can_only_commit_once()
+    {
+        var created = _store.Create(null, Spec());
+        Assert.NotNull(created.Revision);
+        var results = await Task.WhenAll(Enumerable.Range(0, 3).Select(i => Task.Run(() =>
+            _store.Update(created.Id!, new WingmanWidgetSpec { Name = $"Change {i}" }, expectedRevision: created.Revision))));
+        var winner = Assert.Single(results, r => r.Ok);
+        Assert.Equal(2, results.Count(r => r.Conflict));
+        Assert.Equal(winner.Revision, Current(created.Id!).ContentHash);
+        Assert.Equal("1.0.1", winner.Version);
     }
 
     [Fact]

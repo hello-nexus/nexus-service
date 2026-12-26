@@ -5,12 +5,12 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Nexus.Service.Models.Widgets;
-using Nexus.Service.Serialization;
+using Nexus.Service.Persistence;
 using Nexus.Service.Sockets;
 
 namespace Nexus.Service.Widgets.Wingman;
 
-public sealed record WingmanWidgetWriteResult(bool Ok, string? Id, string? Version, IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings, bool NameTaken = false, bool NotFound = false, bool Conflict = false)
+public sealed record WingmanWidgetWriteResult(bool Ok, string? Id, string? Version, IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings, bool NameTaken = false, bool NotFound = false, bool Conflict = false, string? Revision = null)
 {
     public static WingmanWidgetWriteResult Stale() => new(false, null, null, new[] { "Conflict. Refetch the selected widget with list_widgets(id) and reapply the requested changes to that revision." }, Array.Empty<string>(), Conflict: true);
     public static WingmanWidgetWriteResult Missing(string error) => new(false, null, null, new[] { error }, Array.Empty<string>(), NotFound: true);
@@ -21,8 +21,7 @@ public sealed record WingmanWidgetWriteResult(bool Ok, string? Id, string? Versi
 /// <summary>
 /// Creates, updates, lists and deletes the widgets Wingman authors, under the Wingman install root.
 /// The service owns manifest.json (the model supplies fields, never raw manifest text), so the schema,
-/// id namespace, version bump and capability ceiling cannot be skipped. The web caches a bundle per
-/// id and version, so every update bumps the patch number.
+/// id namespace, version bump and capability ceiling cannot be skipped.
 /// </summary>
 public sealed class WingmanWidgetStore
 {
@@ -36,11 +35,19 @@ public sealed class WingmanWidgetStore
     private readonly object _gate = new();
     private readonly Nexus.Service.Wingman.WingmanSessionStore? _sessions;
     private readonly WingmanWidgetPlacer? _placer;
+    private readonly ProfileManager? _profiles;
+    private (WingmanDeletedWidget Info, WingmanWidgetBackup Saved, WingmanWidgetBackup? Previous)? _deleted;
+
+    public WingmanDeletedWidget? LastDeleted
+    {
+        get { lock (_gate) return _deleted?.Info; }
+    }
 
     public WingmanWidgetStore(AppRegistry registry, WingmanWidgetApprovals approvals, WingmanWidgetErrors errors, MultiplexHub hub,
         Nexus.Service.Panel.PanelDeviceRegistry? panels = null, Func<string?>? rootOverride = null, BuiltinWidgetNames? builtinNames = null,
-        Nexus.Service.Wingman.WingmanSessionStore? sessions = null, WingmanWidgetPlacer? placer = null)
+        Nexus.Service.Wingman.WingmanSessionStore? sessions = null, WingmanWidgetPlacer? placer = null, ProfileManager? profiles = null)
     {
+        _profiles = profiles;
         _placer = placer;
         _sessions = sessions;
         _builtinNames = builtinNames ?? BuiltinWidgetNames.Empty;
@@ -95,36 +102,31 @@ public sealed class WingmanWidgetStore
             if (NameClash(spec.Name!, null) is { } clash) return WingmanWidgetWriteResult.Taken(clash);
             // A rename leaves the id behind, so a new name can slug to an id another widget still holds: take a fresh one.
             // An id the caller named with 'id' is theirs to change, so it is refused instead.
-            if (File.Exists(Path.Combine(root, id, "manifest.json")))
+            if (WingmanWidgetRevisions.Exists(root, id))
             {
                 if (WingmanWidgetIds.Slugify(slugInput) is not null)
                     return WingmanWidgetWriteResult.Fail($"The id '{id}' is already used. Pick a different id.");
                 var fresh = Enumerable.Range(2, 98).Select(n => WingmanWidgetIds.MakeId($"{slug}-{n}"))
-                    .FirstOrDefault(c => AppIds.IsValid(c) && !File.Exists(Path.Combine(root, c, "manifest.json")));
+                    .FirstOrDefault(c => AppIds.IsValid(c) && !WingmanWidgetRevisions.Exists(root, c));
                 if (fresh is null) return WingmanWidgetWriteResult.Fail("Could not derive a free id for this name. Pick a different name.");
                 id = fresh;
             }
-            var dir = Path.Combine(root, id);
-            // The id comes from the name, so a new widget must not inherit approvals an earlier one of
-            // that name left behind.
-            _approvals.Remove(id);
-            _errors.Clear(id);
-            // Likewise the conversation: a half-deleted widget can leave its session, and the id is reused.
-            _sessions?.Reset(id);
+            var manifest = BuildManifest(id, "1.0.0", spec);
             try
             {
-                // A leftover folder with no manifest is debris from a failed write or delete.
-                if (Directory.Exists(dir) && !IsReparsePoint(dir)) Directory.Delete(dir, recursive: true);
-                if (Write(root, id, BuildManifest(id, "1.0.0", spec), spec.Code!) is { } refusal) return WingmanWidgetWriteResult.Fail(refusal);
+                Publish(root, manifest, spec.Code!, null, clearGrants: true);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 return WingmanWidgetWriteResult.Fail($"Could not write the widget: {ex.Message}");
             }
-            _registry.Refresh();
+            _errors.Clear(id);
+            _sessions?.Reset(id);
+            if (_deleted?.Info.Id == id) _deleted = null;
+            AfterChange("created", id);
+            return new(true, id, manifest.Version, Array.Empty<string>(), validation.Warnings,
+                Revision: TryGet(id, out var created) ? created.ContentHash : null);
         }
-        AfterChange("created", id);
-        return new WingmanWidgetWriteResult(true, id, "1.0.0", Array.Empty<string>(), validation.Warnings);
     }
 
     public WingmanWidgetWriteResult Update(string id, WingmanWidgetSpec patch, bool renameOnly = false, string? expectedRevision = null)
@@ -135,9 +137,13 @@ public sealed class WingmanWidgetStore
         // the same version and an update cannot resurrect a widget a delete just removed.
         lock (_gate)
         {
-            if (expectedRevision is not null && (!TryGet(id, out var current) || current.ContentHash != expectedRevision))
-                return WingmanWidgetWriteResult.Stale();
-            if (!TryGet(id, out var entry)) return WingmanWidgetWriteResult.Missing($"No Wingman widget '{id}'. Call list_widgets for the ids.");
+            if (!TryGet(id, out var entry))
+            {
+                return expectedRevision is null
+                    ? WingmanWidgetWriteResult.Missing($"No Wingman widget '{id}'. Call list_widgets for the ids.")
+                    : WingmanWidgetWriteResult.Stale();
+            }
+            if (expectedRevision is not null && entry.ContentHash != expectedRevision) return WingmanWidgetWriteResult.Stale();
             WingmanWidgetSpec merged;
             try
             {
@@ -159,53 +165,139 @@ public sealed class WingmanWidgetStore
             var version = BumpPatch(entry.Manifest.Version);
             try
             {
-                if (Write(root, id, BuildManifest(id, version, merged), merged.Code!) is { } refusal) return WingmanWidgetWriteResult.Fail(refusal);
+                // Repeated repairs of an unverified edit must keep the last working fallback.
+                var undo = _errors.Count(id) == 0 && WingmanWidgetRevisions.Verified(entry)
+                    ? Capture(entry) : WingmanWidgetRevisions.Previous(entry) ?? Capture(entry);
+                Publish(root, BuildManifest(id, version, merged), merged.Code!, undo);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
                 return WingmanWidgetWriteResult.Fail($"Could not write the widget: {ex.Message}");
             }
-            _registry.Refresh();
             // The widget's code is unchanged by a rename, so what it reported still applies.
             if (!renameOnly) _errors.Clear(id);
-            if (_registry.TryGet(id, out var updated)) _approvals.Prune(updated);
+            if (TryGet(id, out var updated)) _approvals.Prune(updated);
             AfterChange("updated", id);
-            return new WingmanWidgetWriteResult(true, id, version, Array.Empty<string>(), validation.Warnings);
+            return new(true, id, version, Array.Empty<string>(), validation.Warnings, Revision: updated?.ContentHash);
         }
     }
 
-    public WingmanWidgetWriteResult Delete(string id)
+    private WingmanWidgetBackup Capture(AppEntry entry) => new(entry.Manifest.Version, Merge(entry, new WingmanWidgetSpec()),
+        _profiles?.ActiveProfileId, _placer?.Capture(WidgetSettingsService.AppTypePrefix + entry.Id) ?? []);
+
+    private void Publish(string root, AppManifest manifest, string code, WingmanWidgetBackup? undo, bool clearGrants = false)
+    {
+        WingmanWidgetRevisions.Publish(root, manifest, code, undo);
+        if (clearGrants) _approvals.Remove(manifest.Id);
+        _registry.Refresh();
+        WingmanWidgetRevisions.RetirePrevious(root, manifest.Id, manifest.WingmanRevision!);
+    }
+
+    internal bool RecordRender(string id, string? revision, bool working, bool capture)
     {
         lock (_gate)
         {
-            if (!TryGet(id, out var entry)) return WingmanWidgetWriteResult.Fail($"No Wingman widget '{id}'.");
-            // Approvals go first and regardless of the folder: a delete that fails halfway must not
-            // leave the id approved for whatever is created under that name next.
-            _approvals.Remove(id);
-            _errors.Clear(id);
-            _sessions?.Remove(id);
-            string? failure = null;
+            if (revision is null || !TryGet(id, out var entry) || entry.ContentHash != revision || (working && _errors.Count(id) != 0))
+            {
+                return false;
+            }
             try
             {
-                Directory.Delete(entry.RootPath, recursive: true);
+                return WingmanWidgetRevisions.RecordRender(entry, working, capture);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                failure = $"Could not delete: {ex.Message}";
+                return false;
+            }
+        }
+    }
+
+    public WingmanWidgetWriteResult Delete(string id, string? expectedRevision = null)
+    {
+        var root = _root();
+        if (root is null) return WingmanWidgetWriteResult.Fail("No data directory is available for widgets.");
+        lock (_gate)
+        {
+            if (!TryGet(id, out var entry)) return WingmanWidgetWriteResult.Missing($"No Wingman widget '{id}'.");
+            if (entry.ContentHash is null || (expectedRevision is not null && expectedRevision != entry.ContentHash))
+                return WingmanWidgetWriteResult.Stale();
+            try
+            {
+                var saved = Capture(entry);
+                var previous = WingmanWidgetRevisions.Previous(entry);
+                WingmanWidgetRevisions.Delete(root, id);
+                _deleted = (new WingmanDeletedWidget(id, entry.Manifest.Name, entry.ContentHash), saved, previous);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                return WingmanWidgetWriteResult.Fail($"Could not delete: {ex.Message}");
             }
             _registry.Refresh();
-            // Placements go either way: a half-deleted widget must not leave a dangling cell on a dashboard.
-            _placer?.RemoveEverywhere(WidgetSettingsService.AppTypePrefix + id);
-            if (_panels is not null)
+            _approvals.Remove(id);
+            _errors.Clear(id);
+            _sessions?.Remove(id);
+            var type = WidgetSettingsService.AppTypePrefix + id;
+            if (_placer is not null)
             {
-                foreach (var deviceId in _panels.RemoveWidgetType(WidgetSettingsService.AppTypePrefix + id))
-                {
-                    PanelTopics.BroadcastPanelDevice(_hub, deviceId);
-                }
+                _placer.RemoveEverywhere(type);
             }
-            if (failure is not null) return WingmanWidgetWriteResult.Fail(failure);
+            else if (_panels is not null)
+            {
+                foreach (var deviceId in _panels.RemoveWidgetType(type)) PanelTopics.BroadcastPanelDevice(_hub, deviceId);
+            }
             AfterChange("deleted", id);
             return new WingmanWidgetWriteResult(true, id, null, Array.Empty<string>(), Array.Empty<string>());
+        }
+    }
+
+    public WingmanWidgetWriteResult Undo(string id, string expectedRevision)
+    {
+        var root = _root();
+        if (root is null) return WingmanWidgetWriteResult.Fail("No data directory is available for widgets.");
+        lock (_gate)
+        {
+            try
+            {
+                var installed = TryGet(id, out var entry);
+                WingmanWidgetBackup? saved;
+                WingmanWidgetBackup? previous = null;
+                if (installed && entry.ContentHash == expectedRevision)
+                {
+                    saved = WingmanWidgetRevisions.Previous(entry);
+                }
+                else if (!installed && _deleted is { } deleted && deleted.Info.Id == id && deleted.Info.Revision == expectedRevision
+                    && !WingmanWidgetRevisions.Exists(root, id) && !_registry.TryGet(id, out _))
+                {
+                    saved = deleted.Saved;
+                    previous = deleted.Previous;
+                }
+                else
+                {
+                    return WingmanWidgetWriteResult.Stale();
+                }
+                if (saved is null) return WingmanWidgetWriteResult.Missing("Nothing to undo.");
+                if (saved.ProfileId != _profiles?.ActiveProfileId)
+                    return WingmanWidgetWriteResult.Fail("Switch back to the profile where this change was made.");
+                var spec = saved.Spec;
+                var validation = WingmanWidgetValidator.Validate(spec, requireSamplePreview: false, restoring: true);
+                if (!validation.Ok) return new(false, id, null, validation.Errors, validation.Warnings);
+                if (NameClash(spec.Name!, id) is { } clash) return WingmanWidgetWriteResult.Taken(clash);
+                var version = BumpPatch(installed ? entry.Manifest.Version : saved.Version);
+                Publish(root, BuildManifest(id, version, spec), spec.Code!, previous, clearGrants: true);
+                if (!installed)
+                {
+                    _deleted = null;
+                    _sessions?.Reset(id);
+                }
+                _errors.Clear(id);
+                _placer?.Restore(WidgetSettingsService.AppTypePrefix + id, saved.Placements);
+                AfterChange(installed ? "updated" : "created", id);
+                return new(true, id, version, Array.Empty<string>(), validation.Warnings);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                return WingmanWidgetWriteResult.Fail($"Could not restore the widget: {ex.Message}");
+            }
         }
     }
 
@@ -233,6 +325,7 @@ public sealed class WingmanWidgetStore
             Name = entry.Manifest.Name,
             Version = entry.Manifest.Version,
             Revision = entry.ContentHash,
+            CanUndo = WingmanWidgetRevisions.HasUndo(entry),
             Sizes = new List<string>(entry.Manifest.Sizes),
             DefaultSize = entry.Manifest.DefaultSize,
             SensorsRead = new List<string>(caps.SensorsRead),
@@ -399,28 +492,5 @@ public sealed class WingmanWidgetStore
             return $"{major}.{minor}.{patch + 1}";
         }
         return "1.0.1";
-    }
-
-    /// <summary>Writes the widget; returns a refusal text when the root or an existing file is a link, null on success.</summary>
-    private static string? Write(string root, string id, AppManifest manifest, string code)
-    {
-        var dir = Path.Combine(root, id);
-        var widgetPath = Path.Combine(dir, "widget.mjs");
-        var manifestPath = Path.Combine(dir, "manifest.json");
-        if (IsReparsePoint(root) || IsReparsePoint(dir) || IsReparsePoint(widgetPath) || IsReparsePoint(manifestPath))
-            return "Refusing to write through a link in the widget folder.";
-        Directory.CreateDirectory(dir);
-        // The manifest lands last: the registry skips a folder without one, and a reader that
-        // sees the new version always finds the matching widget.mjs.
-        AtomicWrite(widgetPath, code);
-        AtomicWrite(manifestPath, JsonSerializer.Serialize(manifest, AppJsonContext.Default.AppManifest));
-        return null;
-    }
-
-    private static void AtomicWrite(string path, string text)
-    {
-        var temp = path + ".tmp";
-        File.WriteAllText(temp, text, new System.Text.UTF8Encoding(false));
-        File.Move(temp, path, overwrite: true);
     }
 }

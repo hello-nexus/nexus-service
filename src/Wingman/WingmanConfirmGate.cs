@@ -35,6 +35,7 @@ public sealed class WingmanConfirmRequest
 public static class WingmanActionCodes
 {
     public const string Kind = "wingman-action";
+    public const string DeleteWidget = "widget.delete";
     public const string ObsStreaming = "obs.streaming";
     public const string ObsRecording = "obs.recording";
     public const string HomeAssistantControl = "ha.control";

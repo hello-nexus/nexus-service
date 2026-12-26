@@ -128,7 +128,7 @@ public sealed class WingmanWidgetNamesTests : IDisposable
         Assert.Contains("Pick a different name", refused.Text);
 
         Assert.True(_store.Create(null, Spec("CPU Load")).Ok);
-        var renamed = await update.ExecuteAsync(JsonSerializer.SerializeToElement(new { id = "local.wingman.cpu-load", name = "clock" }), CancellationToken.None);
+        var renamed = await update.ExecuteAsync(JsonSerializer.SerializeToElement(new { id = "local.wingman.cpu-load", expected_revision = _store.Entries().Single().ContentHash, name = "clock" }), CancellationToken.None);
         Assert.True(renamed.IsError);
         Assert.Contains("taken", renamed.Text);
     }

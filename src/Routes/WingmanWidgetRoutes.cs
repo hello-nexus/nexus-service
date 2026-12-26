@@ -23,7 +23,7 @@ public static class WingmanWidgetRoutes
     {
         app.MapGet("/wingman/widgets", (WingmanWidgetStore store) =>
         {
-            var response = new WingmanWidgetListResponse();
+            var response = new WingmanWidgetListResponse { LastDeleted = store.LastDeleted };
             response.Widgets.AddRange(WingmanWidgetStore.NewestFirst(store.Entries().Select(store.ToDto)));
             return Results.Json(response, AppJsonContext.Default.WingmanWidgetListResponse);
         });
@@ -71,13 +71,15 @@ public static class WingmanWidgetRoutes
             return Results.Json(usage, AppJsonContext.Default.WingmanWidgetUsageResponse);
         });
 
-        app.MapDelete("/wingman/widgets/{id}", (string id, WingmanWidgetStore store) =>
-        {
-            var result = store.Delete(id);
-            return result.Ok
-                ? Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse)
-                : NotFound();
-        });
+        app.MapDelete("/wingman/widgets/{id}", (string id, string revision, WingmanWidgetStore store) =>
+            MutationResult(store.Delete(id, revision)));
+
+        app.MapPost("/wingman/widgets/{id}/undo", (string id, string revision, WingmanWidgetStore store) =>
+            MutationResult(store.Undo(id, revision)));
+
+        // A live desktop tile passed its first nonempty contract scan. A later error still disqualifies it.
+        app.MapPost("/wingman/widgets/{id}/working", (string id, string revision, WingmanWidgetStore store) =>
+            store.RecordRender(id, revision, working: true, capture: false) ? Results.NoContent() : Results.Conflict());
 
         app.MapGet("/wingman/widgets/{id}/errors", (string id, WingmanWidgetStore store) =>
         {
@@ -127,6 +129,12 @@ public static class WingmanWidgetRoutes
                 _ => Results.Json(ApiResponse.Fail("Unknown state."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest),
             };
         });
+    }
+
+    private static IResult MutationResult(WingmanWidgetWriteResult result)
+    {
+        var (status, body) = RenameOutcome(result);
+        return Results.Json(body, AppJsonContext.Default.ApiResponse, statusCode: result.Conflict ? StatusCodes.Status409Conflict : status);
     }
 
     /// <summary>The rename route's answer: 200, 404 for a widget that is gone (user-facing text, since a delete can

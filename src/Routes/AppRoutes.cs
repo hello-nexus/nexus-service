@@ -780,6 +780,11 @@ public static class AppRoutes
         // a session for a widget that lost the capability mid-session stops
         // serving.
         if (!entry.Manifest.Capabilities.WorkerCode) return Results.NotFound();
+        if (entry.Source == AppInstallPaths.Source.Wingman && ctx.Request.Query.TryGetValue("revision", out var revision)
+            && !string.Equals(revision.ToString(), entry.ContentHash, StringComparison.Ordinal))
+        {
+            return Results.Conflict();
+        }
 
         var resolved = ResolveBundleFile(entry.RootPath, path);
         if (resolved is null) return Results.NotFound();
@@ -1003,18 +1008,20 @@ public static class AppRoutes
     }
 
     // The source is read again only when the file changes, since the listing is polled.
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Stamp, bool Result)> SamplePreviewCache = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Revision, bool Result)> SamplePreviewCache = new();
 
     private static bool HasSamplePreview(AppEntry entry)
     {
         try
         {
             var path = System.IO.Path.Combine(entry.RootPath, "widget.mjs");
-            var info = new System.IO.FileInfo(path);
-            var stamp = info.LastWriteTimeUtc.Ticks ^ info.Length;
-            if (SamplePreviewCache.TryGetValue(path, out var hit) && hit.Stamp == stamp) return hit.Result;
+            if (entry.ContentHash is not null && SamplePreviewCache.TryGetValue(entry.Id, out var hit)
+                && hit.Revision == entry.ContentHash)
+            {
+                return hit.Result;
+            }
             var result = Nexus.Service.Widgets.Wingman.WingmanWidgetValidator.DeclaresSamplePreview(System.IO.File.ReadAllText(path));
-            SamplePreviewCache[path] = (stamp, result);
+            if (entry.ContentHash is not null) SamplePreviewCache[entry.Id] = (entry.ContentHash, result);
             return result;
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)

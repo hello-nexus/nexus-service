@@ -579,12 +579,29 @@ public sealed class WidgetRenderToolTests : IDisposable
     }
 
     [Fact]
+    public async Task Only_a_clean_render_can_replace_the_working_fallback()
+    {
+        await CreateWidget("2x2", "4x2");
+        Assert.True(_store.Update(Id, new WingmanWidgetSpec { Name = "Working" }).Ok);
+        await Render(new { id = Id });
+        var broken = _store.Update(Id, new WingmanWidgetSpec { Name = "Broken" });
+        await Render(new { id = Id, sizes = new[] { "2x2" } });
+        Assert.True(_store.RecordRender(Id, broken.Revision, working: true, capture: false));
+        _capturer.Ready = WidgetReadyKind.MountError;
+        await Render(new { id = Id, sizes = new[] { "4x2" } });
+        Assert.False(_store.RecordRender(Id, broken.Revision, working: true, capture: false));
+        Assert.True(_store.Update(Id, new WingmanWidgetSpec { Name = "Another repair" }).Ok);
+        Assert.True(_store.Undo(Id, _store.Entries().Single().ContentHash!).Ok);
+        Assert.Equal("Working", _store.Entries().Single().Manifest.Name);
+    }
+
+    [Fact]
     public async Task The_version_reported_is_the_one_after_the_render()
     {
         await CreateWidget("2x2");
         _capturer.OnCapture = _ =>
         {
-            var update = _update.ExecuteAsync(JsonSerializer.SerializeToElement(new { id = Id, code = WingmanWidgetValidatorTests.GoodCode + "// edit\n" }), CancellationToken.None).GetAwaiter().GetResult();
+            var update = _update.ExecuteAsync(JsonSerializer.SerializeToElement(new { id = Id, expected_revision = _store.Entries().Single().ContentHash, code = WingmanWidgetValidatorTests.GoodCode + "// edit\n" }), CancellationToken.None).GetAwaiter().GetResult();
             Assert.False(update.IsError, update.Text);
         };
 

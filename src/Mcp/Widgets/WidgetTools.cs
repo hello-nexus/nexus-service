@@ -580,6 +580,17 @@ public sealed class RenderWidgetTool : WidgetToolBase
         var attempted = results.SelectMany(r => r.AttemptedActions).Distinct().ToList();
         var standIns = results.SelectMany(r => r.StandInActions).Distinct().ToList();
         var version = _store.TryGet(id, out var current) ? current.Manifest.Version : entry.Manifest.Version;
+        static bool Clean(WidgetRenderResult r) => r.Status == WidgetRenderStatus.Rendered
+            && r.Ready == WidgetReadyKind.Ready && !r.LooksEmpty && r.Errors.Count == 0
+            && r.ContractIssues is not { Count: > 0 } && r.DroppedContractIssues == 0;
+        if (sizes.Count == declared.Distinct().Count() && results.All(Clean))
+        {
+            _store.RecordRender(entry.Id, entry.ContentHash, working: true, capture: true);
+        }
+        else if (results.Any(r => !r.IsInfrastructureFailure && !Clean(r)))
+        {
+            _store.RecordRender(entry.Id, entry.ContentHash, working: false, capture: true);
+        }
         var text = Json(w =>
         {
             w.WriteString("id", id);
@@ -688,8 +699,11 @@ public sealed class DeleteWidgetTool : WidgetToolBase
 {
     private readonly WingmanWidgetStore _store;
 
-    public DeleteWidgetTool(WingmanAuthoringGate gate, WingmanWidgetStore store) : base(gate)
+    private readonly WingmanConfirmGate _confirm;
+
+    public DeleteWidgetTool(WingmanAuthoringGate gate, WingmanWidgetStore store, WingmanConfirmGate confirm) : base(gate)
     {
+        _confirm = confirm;
         _store = store;
     }
 
@@ -699,13 +713,16 @@ public sealed class DeleteWidgetTool : WidgetToolBase
     public override bool ReadOnly => false;
     public override string InputSchemaJson => "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"additionalProperties\":false}";
 
-    protected override Task<McpToolExecutionResult> RunAsync(JsonElement? args, CancellationToken ct)
+    protected override async Task<McpToolExecutionResult> RunAsync(JsonElement? args, CancellationToken ct)
     {
         var id = McpArgs.StringArg(args, "id") ?? "";
-        var result = _store.Delete(id);
-        return Task.FromResult(result.Ok
-            ? McpToolExecutionResult.Ok(Json(w => w.WriteBoolean("deleted", true)))
-            : Failure(result));
+        if (!_gate.CanEdit(id) || !_store.TryGet(id, out var entry) || entry.ContentHash is null)
+            return Failure(WingmanWidgetWriteResult.Stale());
+        var refusal = await WingmanActionCodes.AskAsync(_confirm, Name, WingmanActionCodes.DeleteWidget,
+            entry.Manifest.Name, "deleting this widget", ct).ConfigureAwait(false);
+        if (refusal is not null) return McpToolExecutionResult.Error(refusal);
+        var result = _store.Delete(id, entry.ContentHash);
+        return result.Ok ? McpToolExecutionResult.Ok(Json(w => w.WriteBoolean("deleted", true))) : Failure(result);
     }
 }
 
@@ -796,6 +813,7 @@ internal static class WidgetResults
             w.WriteBoolean("ok", true);
             w.WriteString("id", result.Id);
             w.WriteString("version", result.Version);
+            w.WriteString("revision", result.Revision);
             if (result.Warnings.Count > 0)
             {
                 w.WriteStartArray("warnings");
@@ -812,7 +830,6 @@ internal static class WidgetResults
             if (result.Id is not null && store.TryGet(result.Id, out var entry))
             {
                 var dto = store.ToDto(entry);
-                w.WriteString("revision", dto.Revision);
                 if (dto.Pending.Hosts.Count > 0)
                 {
                     w.WriteString("approvalNeeded", "These internet hosts stay inert until the user approves them in Nexus. Tell the user.");

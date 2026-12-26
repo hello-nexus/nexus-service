@@ -13,6 +13,7 @@ public sealed class WingmanWidgetToolsTests : IDisposable
 {
     private readonly TempDir _dir = new();
     private readonly WingmanAuthoringGate _gate = new();
+    private readonly WingmanConfirmGate _confirm = new(null, TimeSpan.FromSeconds(3));
     private readonly WingmanWidgetStore _store;
     private readonly WingmanWidgetPlacer _placer;
     private readonly TestableConfigStore _config;
@@ -30,7 +31,7 @@ public sealed class WingmanWidgetToolsTests : IDisposable
         _tools = new IMcpTool[]
         {
             new GetWidgetAuthoringGuideTool(_gate), new CreateWidgetTool(_gate, _store, _placer), new UpdateWidgetTool(_gate, _store),
-            new ListWidgetsTool(_gate, _store), new GetWidgetErrorsTool(_gate, _store), new DeleteWidgetTool(_gate, _store), new PlaceWidgetTool(_gate, _store, _placer),
+            new ListWidgetsTool(_gate, _store), new GetWidgetErrorsTool(_gate, _store), new DeleteWidgetTool(_gate, _store, _confirm), new PlaceWidgetTool(_gate, _store, _placer),
         };
     }
 
@@ -269,11 +270,39 @@ public sealed class WingmanWidgetToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task Delete_removes_the_widget()
+    public async Task Delete_requires_a_Nexus_confirmation_for_the_exact_revision()
+    {
+        const string id = "local.wingman.cpu-chart";
+        await Call("create_widget", CreateArgs());
+        var decline = Call("delete_widget", new { id });
+        Assert.Equal("widget.delete", _confirm.Current!.Action);
+        Assert.Equal("CPU Chart", _confirm.Current.Target);
+        Assert.True(_confirm.Answer(_confirm.Current.Id, false));
+        Assert.True((await decline).IsError);
+        Assert.Single(_store.Entries());
+        var stale = Call("delete_widget", new { id });
+        Assert.True(_store.Update(id, new WingmanWidgetSpec { Name = "Changed" }).Ok);
+        Assert.True(_confirm.Answer(_confirm.Current!.Id, true));
+        Assert.True((await stale).IsError);
+        Assert.Null(_store.LastDeleted);
+        var approved = Call("delete_widget", new { id });
+        Assert.True(_confirm.Answer(_confirm.Current!.Id, true));
+        Assert.False((await approved).IsError);
+        Assert.Empty(_store.Entries());
+        Assert.True(_store.Undo(id, _store.LastDeleted!.Revision).Ok);
+        Assert.Equal("Changed", _store.Entries().Single().Manifest.Name);
+    }
+
+    [Fact]
+    public async Task Cancelling_a_deletion_preserves_the_widget()
     {
         await Call("create_widget", CreateArgs());
-        Assert.False((await Call("delete_widget", new { id = "local.wingman.cpu-chart" })).IsError);
-        Assert.True((await Call("delete_widget", new { id = "local.wingman.cpu-chart" })).IsError);
+        using var stop = new CancellationTokenSource();
+        var pending = Tool("delete_widget").ExecuteAsync(JsonSerializer.SerializeToElement(new { id = "local.wingman.cpu-chart" }), stop.Token);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        Assert.Single(_store.Entries());
+        Assert.Null(_store.LastDeleted);
     }
 
     [Fact]
