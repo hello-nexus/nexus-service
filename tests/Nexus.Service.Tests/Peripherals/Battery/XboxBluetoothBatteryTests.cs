@@ -96,8 +96,8 @@ public class XboxBluetoothBatteryTests
     private static readonly BluetoothBatteryNode PadANode = new(@"BTHLE\DEV_A\1", PadA, 77);
     private static readonly BluetoothBatteryNode PadBNode = new(@"BTHLE\DEV_B\1", PadB, 23);
 
-    private static List<XboxBatteryRow> Assign(Dictionary<string, Guid> known, XboxPad[] pads, XboxHidNode[] hid, params BluetoothBatteryNode[] nodes)
-        => XboxBluetoothBattery.Assign(pads, hid, nodes, known);
+    private static List<XboxBatteryRow> Assign(XboxAssignState state, XboxPad[] pads, XboxHidNode[] hid, params BluetoothBatteryNode[] nodes)
+        => XboxBluetoothBattery.Assign(pads, hid, nodes, state);
 
     [Fact]
     public void One_pad_of_a_model_takes_its_container_percent()
@@ -132,7 +132,7 @@ public class XboxBluetoothBatteryTests
     [Fact]
     public void A_pad_keeps_its_row_id_when_a_second_pad_connects_leaves_and_returns()
     {
-        var known = new Dictionary<string, Guid>();
+        var known = new XboxAssignState();
         var alone = Assert.Single(Assign(known, new[] { PadAWgi }, new[] { PadAHid }, PadANode));
 
         // B connects before its battery is read: A keeps its row and pad, B gets none yet.
@@ -158,7 +158,7 @@ public class XboxBluetoothBatteryTests
     [Fact]
     public void Row_ids_of_two_unknown_pads_stay_the_same_when_one_leaves()
     {
-        var known = new Dictionary<string, Guid>();
+        var known = new XboxAssignState();
         var both = Assign(known, new[] { PadAWgi, PadBWgi }, new[] { PadAHid, PadBHid }, PadANode, PadBNode);
         var bId = both.Single(r => r.Match!.Value.Node.ContainerId == PadB).Id;
         var bAlone = Assert.Single(Assign(known, new[] { PadBWgi }, new[] { PadBHid }, PadBNode));
@@ -187,6 +187,28 @@ public class XboxBluetoothBatteryTests
         Assert.Equal(2, rows.Count);
         Assert.Equal(("aaaa0001", 77, "bluetooth-container"), (rows[0].PadKey, rows[0].Match!.Value.Node.Percent, rows[0].Match!.Value.Source));
         Assert.Equal(("bbbb0002", 23), (rows[1].PadKey, rows[1].Match!.Value.Node.Percent));
+    }
+
+    [Fact]
+    public void A_pad_seen_before_its_bluetooth_battery_keeps_its_first_row_id()
+    {
+        var state = new XboxAssignState();
+        var early = Assert.Single(Assign(state, new[] { PadAWgi }, new[] { PadAHid }));
+        var later = Assert.Single(Assign(state, new[] { PadAWgi }, new[] { PadAHid }, PadANode));
+        Assert.Equal(77, later.Match!.Value.Node.Percent);
+        Assert.Equal(early.Id, later.Id);
+        var withB = Assign(state, new[] { PadAWgi, PadBWgi }, new[] { PadAHid, PadBHid }, PadANode, PadBNode);
+        Assert.Equal(early.Id, withB.Single(r => r.Match!.Value.Node.ContainerId == PadA).Id);
+    }
+
+    [Fact]
+    public void A_wired_pad_keeps_its_own_report_beside_a_bluetooth_pad_of_the_same_model()
+    {
+        var wired = new XboxPad("cccc0003", 0x0B13, Guid.Empty, Wired: true);
+        var rows = Assign(new(), new[] { wired, PadBWgi }, new[] { PadBHid }, PadBNode);
+        Assert.Equal(2, rows.Count);
+        Assert.Contains(rows, r => r.PadKey == "cccc0003" && r.Match is null && r.Id == "cccc0003");
+        Assert.Contains(rows, r => r.PadKey == "bbbb0002" && r.Match!.Value.Node.Percent == 23);
     }
 
     [Fact]

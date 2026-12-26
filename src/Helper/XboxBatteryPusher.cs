@@ -144,8 +144,7 @@ public sealed class XboxBatteryPusher : IDisposable
         });
     }
 
-    // Pad key to device container, kept across snapshots so a pad keeps its row when a second pad of its model connects.
-    private readonly Dictionary<string, Guid> _knownContainers = new(StringComparer.Ordinal);
+    private readonly XboxAssignState _assign = new();
 
     private XboxBatterySnapshotPayload BuildSnapshot()
     {
@@ -189,7 +188,7 @@ public sealed class XboxBatteryPusher : IDisposable
                     container = Nexus.Service.Platform.Windows.WindowsDevnodes.ReadContainerIdOf(instanceId);
                 }
                 byKey[key] = controller;
-                pads.Add(new XboxPad(key, controller.HardwareProductId, container));
+                pads.Add(new XboxPad(key, controller.HardwareProductId, container, controller.IsWireless == false));
             }
             catch (Exception ex)
             {
@@ -198,9 +197,9 @@ public sealed class XboxBatteryPusher : IDisposable
         }
         var payload = new XboxBatterySnapshotPayload();
         List<XboxBatteryRow> rows;
-        lock (_knownContainers)
+        lock (_assign)
         {
-            rows = XboxBluetoothBattery.Assign(pads, hid, nodes, _knownContainers);
+            rows = XboxBluetoothBattery.Assign(pads, hid, nodes, _assign);
         }
         foreach (var row in rows)
         {

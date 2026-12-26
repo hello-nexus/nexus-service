@@ -13,8 +13,39 @@ public readonly record struct BluetoothBatteryNode(string InstanceId, Guid Conta
 /// <summary>A positive match of a controller to its Bluetooth battery node, and which rule made it.</summary>
 public readonly record struct BluetoothBatteryMatch(BluetoothBatteryNode Node, string Source);
 
-/// <summary>A connected Xbox controller: its short id (hash of the non-roamable id), product id, and its own device container when its id converts to an instance id (otherwise Guid.Empty).</summary>
-public readonly record struct XboxPad(string Key, int ProductId, Guid OwnContainer);
+/// <summary>A connected Xbox controller: its short id (hash of the non-roamable id), product id, its own device container when its id converts to an instance id (otherwise Guid.Empty), and whether it reports a cable.</summary>
+public readonly record struct XboxPad(string Key, int ProductId, Guid OwnContainer, bool Wired = false);
+
+/// <summary>What Assign learns across snapshots: which container each pad sat in, and the row id each pad and container was first published under, so an id never changes while the helper runs.</summary>
+public sealed class XboxAssignState
+{
+    public Dictionary<string, Guid> Containers { get; } = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _padIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<Guid, string> _containerIds = new();
+
+    internal string IdFor(string? padKey, Guid container)
+    {
+        string? id = null;
+        if (padKey is not null)
+        {
+            _padIds.TryGetValue(padKey, out id);
+        }
+        if (id is null && container != Guid.Empty)
+        {
+            _containerIds.TryGetValue(container, out id);
+        }
+        id ??= container != Guid.Empty ? XboxBluetoothBattery.ShortId("container:" + container.ToString("D")) : padKey!;
+        if (padKey is not null)
+        {
+            _padIds[padKey] = id;
+        }
+        if (container != Guid.Empty)
+        {
+            _containerIds[container] = id;
+        }
+        return id;
+    }
+}
 
 /// <summary>A battery row: PadKey is null when two pads of one model cannot be told apart, Match is null when the pad's own report is the reading.</summary>
 public readonly record struct XboxBatteryRow(string Id, int ProductId, string? PadKey, BluetoothBatteryMatch? Match);
@@ -156,15 +187,31 @@ public static class XboxBluetoothBattery
 
     /// <summary>
     /// Rows to publish, one per connected pad. A Bluetooth row's id comes from its device container so it survives a second pad of the
-    /// model connecting; <paramref name="known"/> (updated in place) remembers pad-to-container ties across snapshots. A Bluetooth pad
-    /// left without a container gets no row: its Windows.Gaming.Input report is the same wrong step for every pad of the model.
+    /// model connecting; <paramref name="state"/> (updated in place) remembers pad-to-container ties and published ids across snapshots.
+    /// A Bluetooth pad left without a container gets no row: its Windows.Gaming.Input report is the same wrong step for every pad of the model.
     /// </summary>
-    public static List<XboxBatteryRow> Assign(IReadOnlyList<XboxPad> pads, IReadOnlyList<XboxHidNode> hidNodes, IReadOnlyList<BluetoothBatteryNode> nodes, IDictionary<string, Guid> known)
+    public static List<XboxBatteryRow> Assign(IReadOnlyList<XboxPad> pads, IReadOnlyList<XboxHidNode> hidNodes, IReadOnlyList<BluetoothBatteryNode> nodes, XboxAssignState state)
     {
+        var known = state.Containers;
         var rows = new List<XboxBatteryRow>();
+        void Add(int productId, string? padKey, Guid container, BluetoothBatteryMatch? match)
+            => rows.Add(new XboxBatteryRow(state.IdFor(padKey, container), productId, padKey, match));
+        Guid KnownContainer(XboxPad pad) => known.TryGetValue(pad.Key, out var c) ? c : Guid.Empty;
+
         foreach (var group in pads.GroupBy(p => p.ProductId))
         {
-            var model = group.ToList();
+            var model = new List<XboxPad>();
+            foreach (var pad in group)
+            {
+                if (pad.Wired)
+                {
+                    Add(group.Key, pad.Key, KnownContainer(pad), null);
+                }
+                else
+                {
+                    model.Add(pad);
+                }
+            }
             var claimed = new HashSet<Guid>();
             var rest = new List<XboxPad>();
             foreach (var pad in model)
@@ -176,7 +223,7 @@ public static class XboxBluetoothBattery
                 }
                 known[pad.Key] = pad.OwnContainer;
                 claimed.Add(pad.OwnContainer);
-                rows.Add(new XboxBatteryRow(ContainerRowId(pad.OwnContainer), group.Key, pad.Key, MatchLiveContainer(pad.OwnContainer, hidNodes, nodes)));
+                Add(group.Key, pad.Key, pad.OwnContainer, MatchLiveContainer(pad.OwnContainer, hidNodes, nodes));
             }
             if (rest.Count == 0)
             {
@@ -193,7 +240,7 @@ public static class XboxBluetoothBattery
                 {
                     known[pad.Key] = hit.Node.ContainerId;
                 }
-                rows.Add(new XboxBatteryRow(PadRowId(pad, known), group.Key, pad.Key, match));
+                Add(group.Key, pad.Key, KnownContainer(pad), match);
                 continue;
             }
             var open = new List<XboxPad>();
@@ -201,7 +248,7 @@ public static class XboxBluetoothBattery
             {
                 if (known.TryGetValue(pad.Key, out var container) && live.Remove(container))
                 {
-                    rows.Add(new XboxBatteryRow(ContainerRowId(container), group.Key, pad.Key, MatchContainer(container, nodes, SourceContainerByProduct)));
+                    Add(group.Key, pad.Key, container, MatchContainer(container, nodes, SourceContainerByProduct));
                 }
                 else
                 {
@@ -211,18 +258,18 @@ public static class XboxBluetoothBattery
             if (open.Count == 1 && live.Count == 1)
             {
                 known[open[0].Key] = live[0];
-                rows.Add(new XboxBatteryRow(ContainerRowId(live[0]), group.Key, open[0].Key, MatchContainer(live[0], nodes, SourceContainerByProduct)));
+                Add(group.Key, open[0].Key, live[0], MatchContainer(live[0], nodes, SourceContainerByProduct));
                 continue;
             }
             foreach (var container in live)
             {
-                rows.Add(new XboxBatteryRow(ContainerRowId(container), group.Key, null, MatchContainer(container, nodes, SourceContainerByProduct)));
+                Add(group.Key, null, container, MatchContainer(container, nodes, SourceContainerByProduct));
             }
             if (!hasBluetooth)
             {
                 foreach (var pad in open)
                 {
-                    rows.Add(new XboxBatteryRow(PadRowId(pad, known), group.Key, pad.Key, null));
+                    Add(group.Key, pad.Key, KnownContainer(pad), null);
                 }
             }
         }
@@ -232,11 +279,6 @@ public static class XboxBluetoothBattery
     /// <summary>Short hash used as a row id; the hashed text never leaves the helper.</summary>
     public static string ShortId(string text)
         => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)), 0, 4).ToLowerInvariant();
-
-    private static string ContainerRowId(Guid container) => ShortId("container:" + container.ToString("D"));
-
-    private static string PadRowId(XboxPad pad, IDictionary<string, Guid> known)
-        => known.TryGetValue(pad.Key, out var container) ? ContainerRowId(container) : pad.Key;
 
     // Containers of present HID nodes with this Microsoft product id that hold a Bluetooth battery node, in a stable order.
     private static List<Guid> LiveContainers(int productId, IReadOnlyList<XboxHidNode> hidNodes, IReadOnlyList<BluetoothBatteryNode> nodes)
