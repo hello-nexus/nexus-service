@@ -396,6 +396,12 @@ public sealed class CloudAccountService
             return (null, false);
         }
 
+        // The rotated token could not be saved, and the next start would present the retired one and be signed out.
+        if (_store.SavingStopped)
+        {
+            return (null, true);
+        }
+
         // Never cancelled by the caller, only by the client's own timeout: an
         // abort after the server rotated would lose the new token, and the next
         // refresh would present the old one and trip reuse detection.

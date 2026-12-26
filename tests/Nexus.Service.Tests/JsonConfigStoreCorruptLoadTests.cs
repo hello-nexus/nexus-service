@@ -255,4 +255,146 @@ public sealed class JsonConfigStoreCorruptLoadTests : IDisposable
 
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(_path + ".bak"));
     }
+
+    private const string Stored = """{ "lighting": { "globalBrightness": 0.4 } }""";
+    private const string StoredWithSignIn = """
+        { "lighting": { "globalBrightness": 0.4 },
+          "auth": { "cloudAccounts": [ { "accountId": "a", "username": "n", "refreshToken": "r1" } ], "activeCloudAccountId": "a" } }
+        """;
+
+    [UnprivilegedUnixFact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void A_file_that_cannot_be_opened_is_moved_aside_and_the_sign_in_survives()
+    {
+        File.WriteAllText(_path, Stored);
+        File.WriteAllText(_path + ".bak", StoredWithSignIn);
+        File.SetUnixFileMode(_path, UnixFileMode.None);
+
+        using var store = new JsonConfigStore(_path);
+        Assert.Equal("r1", Assert.Single(store.Load().Auth!.CloudAccounts).RefreshToken);
+        store.Update(s => s.Lighting.GlobalBrightness = 0.7f);
+        Assert.True(store.TryFlushNow());
+
+        var kept = Assert.Single(Directory.GetFiles(_dir, "settings.json.unreadable-*"));
+        File.SetUnixFileMode(kept, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        Assert.Equal(Stored, File.ReadAllText(kept));
+        Assert.Contains("r1", File.ReadAllText(_path + ".bak"));
+        using var reopened = new JsonConfigStore(_path);
+        Assert.Equal(0.7f, reopened.Load().Lighting.GlobalBrightness);
+        Assert.Single(reopened.Load().Auth!.CloudAccounts);
+    }
+
+    [UnprivilegedUnixFact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void A_file_that_can_be_neither_opened_nor_moved_is_never_written_over()
+    {
+        File.WriteAllText(_path, Stored);
+        File.WriteAllText(_path + ".bak", StoredWithSignIn);
+        File.SetUnixFileMode(_path, UnixFileMode.None);
+        var mode = File.GetUnixFileMode(_dir);
+        File.SetUnixFileMode(_dir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            using var store = new JsonConfigStore(_path);
+            Assert.Single(store.Load().Auth!.CloudAccounts);
+            // Writable again: the file must stay untouched for the rest of this run all the same.
+            File.SetUnixFileMode(_dir, mode);
+            store.Update(s => s.Lighting.GlobalBrightness = 0.7f);
+            Assert.Equal(0.7f, store.Load().Lighting.GlobalBrightness);
+            Assert.False(store.TryFlushNow());
+        }
+        finally
+        {
+            File.SetUnixFileMode(_dir, mode);
+        }
+
+        File.SetUnixFileMode(_path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        Assert.Equal(Stored, File.ReadAllText(_path));
+        using var next = new JsonConfigStore(_path);
+        Assert.Equal(0.4f, next.Load().Lighting.GlobalBrightness);
+    }
+
+    [UnprivilegedUnixFact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void Profile_files_keep_what_they_hold_while_nothing_can_be_saved()
+    {
+        string first, second;
+        using (var store = new JsonConfigStore(_path))
+        using (var profiles = new ProfileManager(store, autosave: false))
+        {
+            profiles.Initialize();
+            store.Update(s => s.Lighting.GlobalBrightness = 0.4f);
+            first = profiles.GetManifest().ActiveProfileId!;
+            second = profiles.CreateProfile("Second").Id;
+            profiles.SwitchProfile(first);
+            profiles.FlushNow();
+            store.FlushNow();
+        }
+        Dictionary<string, string> Files() => Directory.GetFiles(_dir, "profile*.json").ToDictionary(f => f, File.ReadAllText);
+        var before = Files();
+        Assert.Equal(3, before.Count);
+
+        File.SetUnixFileMode(_path, UnixFileMode.None);
+        var mode = File.GetUnixFileMode(_dir);
+        File.SetUnixFileMode(_dir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            using var store = new JsonConfigStore(_path);
+            store.Load();
+            Assert.True(store.SavingStopped);
+            File.SetUnixFileMode(_dir, mode);
+            using var profiles = new ProfileManager(store, autosave: false);
+            profiles.Initialize();
+            store.Update(s => s.Lighting.GlobalBrightness = 0.7f);
+            profiles.FlushNow();
+            Assert.Null(profiles.ExportProfileForSync(first));
+            profiles.SwitchProfile(second);
+            store.Update(s => s.Lighting.GlobalBrightness = 0.6f);
+            profiles.FlushNow();
+        }
+        finally
+        {
+            File.SetUnixFileMode(_dir, mode);
+            File.SetUnixFileMode(_path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
+        Assert.Equal(before, Files());
+    }
+
+    [UnprivilegedUnixFact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void A_file_that_opens_again_within_the_retry_time_loads_as_usual()
+    {
+        File.WriteAllText(_path, Stored);
+        File.SetUnixFileMode(_path, UnixFileMode.None);
+        using var unlock = new Timer(_ => File.SetUnixFileMode(_path, UnixFileMode.UserRead | UnixFileMode.UserWrite), null, 150, Timeout.Infinite);
+
+        using var store = new JsonConfigStore(_path);
+
+        Assert.Equal(0.4f, store.Load().Lighting.GlobalBrightness);
+        Assert.Empty(Directory.GetFiles(_dir, "settings.json.unreadable-*"));
+    }
+
+    [UnprivilegedUnixFact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void A_migration_whose_write_fails_keeps_the_migrated_settings_and_writes_them_later()
+    {
+        File.WriteAllText(_path, "{ \"schemaVersion\": 5, \"theme\": { \"themeMode\": \"dark\" } }");
+        var mode = File.GetUnixFileMode(_dir);
+        File.SetUnixFileMode(_dir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        using var store = new JsonConfigStore(_path);
+        try
+        {
+            Assert.Equal("dark", store.Load().Theme.ThemeMode);
+        }
+        finally
+        {
+            File.SetUnixFileMode(_dir, mode);
+        }
+        Assert.True(store.TryFlushNow());
+
+        Assert.Matches("\"schemaVersion\":\\s*" + NexusSettings.CurrentSchemaVersion, File.ReadAllText(_path));
+        using var reopened = new JsonConfigStore(_path);
+        Assert.Equal("dark", reopened.Load().Theme.ThemeMode);
+    }
 }
