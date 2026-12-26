@@ -91,6 +91,8 @@ public sealed class LinuxTrayService : IHostedService
         try
         {
             await _dbus.StartAsync();
+            // A reconnect in the line above has already built one through OnReconnected.
+            _host?.Dispose();
             _host = new LinuxTrayHost(_dbus, _url, () => _lifetime.StopApplication());
             await _host.StartAsync();
             StartAccentWatch();
