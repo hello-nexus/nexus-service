@@ -1235,7 +1235,17 @@ static void FastServiceShutdown(WebApplication app)
                 () => sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.FenceWalks(),
                 // First pass, parallel with the daemon stop: the SMBus mutex is taken per transaction, not across pages, so the
                 // reset does not starve the daemon's last DIMM writes (measured: nothing pending on T1 while it ran).
-                () => { try { sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPages(maxSpdBudget); } catch { } },
+                () =>
+                {
+                    try
+                    {
+                        var spd = sp.GetService<Nexus.Service.Sensors.ISpdPageReset>();
+                        // At the start, so a hanging light or fan cannot keep RAM detection running until the process ends.
+                        spd?.StopDetection();
+                        spd?.ResetSpdPages(maxSpdBudget);
+                    }
+                    catch { }
+                },
                 budget => sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPagesFinal(budget),
                 () => sw.Elapsed,
                 cap,
