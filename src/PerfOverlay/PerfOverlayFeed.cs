@@ -33,10 +33,10 @@ public sealed class PerfOverlayFeed
     private const long GameRecheckMs = 30_000;
 
     public PerfOverlayFeed(ISensorProvider sensors, IFpsProvider fps, IConfigStore store,
-        IFocusDetailsProvider? focus = null, GameCatalog? catalog = null, PerfOverlayEditing? editing = null)
+        IFocusDetailsProvider? focus = null, GameCatalog? catalog = null, PerfOverlayEditing? editing = null, Func<long>? nowMs = null)
     {
         _sensors = sensors;
-        SensorIndex = new PerfOverlaySensorIndex(sensors, PreferredGpu);
+        SensorIndex = new PerfOverlaySensorIndex(sensors, PreferredGpu, nowMs);
         _fps = fps;
         _store = store;
         _focus = focus;
@@ -62,6 +62,7 @@ public sealed class PerfOverlayFeed
     private void OnSettingsChanged()
     {
         lock (_readGate) _compiled = null;
+        SensorIndex.NoteSettingsChanged();
         UpdateDemand();
     }
 
@@ -81,11 +82,7 @@ public sealed class PerfOverlayFeed
         var settings = _store.Load();
         var s = PerfOverlayRules.Normalized(settings.PerfOverlay);
         var items = s.Items!.ToArray();
-        // A settings change is the moment a sensor id the index does not know may have appeared; the tick never rebuilds it.
-        foreach (var item in items)
-        {
-            if (item.Sensor is { } sensor) SensorIndex.Find(sensor);
-        }
+        if (Array.Exists(items, i => i.Sensor is not null)) SensorIndex.EnsureBuilt();
         var compiled = new Compiled(s.Mode, items, Needs.Of(items), PerfOverlayRules.WantsFps(s), settings.Cooling?.PreferredGpuId);
         // Games mode needs PresentMon running to know whether the focused game is presenting, even without an fps item.
         _fps.SetDemand(FpsDemandSource, compiled.Active && (compiled.WantsFps || compiled.GamesOnly));
@@ -155,12 +152,22 @@ public sealed class PerfOverlayFeed
             response.MedianMs = Round(pacing.MedianMs, 2);
         }
 
+        var unknown = false;
+        var unknownVolume = false;
+        var unknownIds = new HashCode();
         foreach (var item in items)
         {
             PerfOverlayReading reading;
             if (item.Sensor is { } sensor)
             {
-                reading = ReadSensor(sensor, tick);
+                if (SensorIndex.Find(sensor) is not { } entry)
+                {
+                    unknown = true;
+                    unknownVolume |= sensor.StartsWith("storage/", StringComparison.Ordinal);
+                    unknownIds.Add(sensor);
+                    continue;
+                }
+                reading = ReadSensor(sensor, entry, tick);
             }
             else if (item.Metric is { } metric)
             {
@@ -175,14 +182,14 @@ public sealed class PerfOverlayFeed
             if (reading.V is not null || reading.Cores is not null)
                 response.Items.Add(reading);
         }
+        if (unknown) SensorIndex.SearchInBackground(unknownIds.ToHashCode(), unknownVolume);
         return response;
     }
 
-    private PerfOverlayReading ReadSensor(string sensorId, PerfOverlayTickSources tick)
+    private static PerfOverlayReading ReadSensor(string sensorId, PerfOverlaySensorIndex.Entry entry, PerfOverlayTickSources tick)
     {
         var reading = new PerfOverlayReading();
-        // A sensor the index does not know has no reading; only a settings change or the picker rebuilds the index.
-        if (SensorIndex.Find(sensorId, allowRebuild: false) is not { } entry || tick.ListFor(entry.Source) is not { } list) return reading;
+        if (tick.ListFor(entry.Source) is not { } list) return reading;
         foreach (var sensor in list)
         {
             if (sensor.Id != sensorId) continue;

@@ -29,6 +29,10 @@ runtime data directory).
   setting. The feed reuses the FPS ETW session (demand source `perf-overlay`,
   dropped while off) and a fixed present-timestamp ring for frame times,
   average and 1% low; temperature colors follow the built-in alert limits.
+  `PerfOverlaySensorIndex` maps a shown sensor id to its hardware. A shown id it
+  does not know is searched for in the background once the sensors are open, a
+  few times per change of `ISensorProvider.GetHardwareRevision()`, so hardware
+  that arrives late fills in without a rebuild on the tick.
 - Built-in hotkeys are seeded once (`HotkeySettings.DefaultsSeeded`); one added
   later is listed in `HotkeyDefaults.AddedLater` and seeded once more per
   install (`SeededLaterDefaults`), unbound if its combo is already taken, so a
