@@ -165,6 +165,17 @@ public class PerfOverlayLateSensorTests
         Assert.Contains(PsuPower, new[] { rig.Tick(), rig.Tick() }.SelectMany(shown => shown));
     }
 
+    [Theory]
+    [InlineData("ghost/1", false)]
+    [InlineData("storage/D:/free", true)]
+    public void Only_a_search_for_a_volume_reads_the_volumes(string missing, bool reads)
+    {
+        var rig = new Rig(missing, "cpu/load");
+        Assert.Equal(1, rig.Sensors.StorageReads);
+        rig.Ticks(600);
+        Assert.Equal(reads ? 1 + PerfOverlaySensorIndex.MaxSearches : 1, rig.Sensors.StorageReads);
+    }
+
     [Fact]
     public void A_failing_hardware_revision_still_ends_the_search()
     {
@@ -234,12 +245,12 @@ public class PerfOverlayLateSensorTests
         Volatile.Write(ref block, true);
 
         now += 60_000;
-        index.SearchInBackground(1);
+        index.SearchInBackground(1, volumes: false);
         Assert.True(await entered.WaitAsync(TimeSpan.FromSeconds(10)));
         for (var i = 0; i < 20; i++)
         {
             now += 60_000;
-            index.SearchInBackground(1);
+            index.SearchInBackground(1, volumes: false);
         }
         var picker = Task.Run(index.Rebuild);
         Assert.False(await entered.WaitAsync(100));

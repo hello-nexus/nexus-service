@@ -153,6 +153,7 @@ public sealed class PerfOverlayFeed
         }
 
         var unknown = false;
+        var unknownVolume = false;
         var unknownIds = new HashCode();
         foreach (var item in items)
         {
@@ -162,6 +163,7 @@ public sealed class PerfOverlayFeed
                 if (SensorIndex.Find(sensor) is not { } entry)
                 {
                     unknown = true;
+                    unknownVolume |= sensor.StartsWith("storage/", StringComparison.Ordinal);
                     unknownIds.Add(sensor);
                     continue;
                 }
@@ -180,7 +182,7 @@ public sealed class PerfOverlayFeed
             if (reading.V is not null || reading.Cores is not null)
                 response.Items.Add(reading);
         }
-        if (unknown) SensorIndex.SearchInBackground(unknownIds.ToHashCode());
+        if (unknown) SensorIndex.SearchInBackground(unknownIds.ToHashCode(), unknownVolume);
         return response;
     }
 

@@ -62,7 +62,7 @@ public sealed class PerfOverlaySensorIndex
         lock (_rebuildGate) return RebuildLocked();
     }
 
-    private List<PerfOverlayHardware> RebuildLocked()
+    private List<PerfOverlayHardware> RebuildLocked(bool volumes = true)
     {
         var hardware = new List<PerfOverlayHardware>();
         void Add(PerfSourceRef source, string key, string name, string kind, IReadOnlyList<HardwareSensor>? sensors)
@@ -82,7 +82,7 @@ public sealed class PerfOverlaySensorIndex
         var mobo = Safe(_sensors.GetMotherboardSensorsCached);
         if (mobo is not null) mobo = mobo.Where(x => !PerfOverlayExclusions.IsMotherboardNic(x.Id)).ToList();
         Add(new PerfSourceRef(PerfSourceKind.Motherboard), "mobo", Safe(_sensors.GetMotherboardModel, "Motherboard") ?? "Motherboard", "motherboard", mobo);
-        var storage = Safe(() => _sensors.GetStorageComponents(true));
+        var storage = volumes ? Safe(() => _sensors.GetStorageComponents(true)) : null;
         if (storage is not null)
         {
             foreach (var (key, component) in storage)
@@ -158,7 +158,8 @@ public sealed class PerfOverlaySensorIndex
     /// times until the hardware or the unknown ids change, then once per settings change. The hardware revision covers what the provider can tell cheaply; the retries cover the rest.
     /// </summary>
     /// <param name="unknownIds">Hash of the unknown ids.</param>
-    public void SearchInBackground(int unknownIds)
+    /// <param name="volumes">True when one of them is a volume's. Reading free space can wake a sleeping drive, so no other search does it.</param>
+    public void SearchInBackground(int unknownIds, bool volumes)
     {
         if (!_sensors.ReadyAsync().IsCompleted) return;
         long? revision = null;
@@ -188,7 +189,10 @@ public sealed class PerfOverlaySensorIndex
             _settingsChanged = false;
             _search = Task.Run(() =>
             {
-                try { Rebuild(); }
+                try
+                {
+                    lock (_rebuildGate) RebuildLocked(volumes);
+                }
                 catch (Exception ex) { Console.Error.WriteLine($"[perf-overlay] sensor search failed: {ex.Message}"); }
             });
         }
