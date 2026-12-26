@@ -218,6 +218,8 @@ public abstract class WidgetToolBase : IWingmanAuthoringTool
                 Type = McpArgs.StringArg(item, "type") ?? "",
                 Label = McpArgs.StringArg(item, "label"),
                 Filter = McpArgs.StringArg(item, "filter"),
+                OptionLabels = item.TryGetProperty("optionLabels", out var labels) ? StringList(labels, "settings.optionLabels", errors) : null,
+                OptionIcons = item.TryGetProperty("optionIcons", out var icons) ? StringList(icons, "settings.optionIcons", errors) : null,
                 Min = McpArgs.NumberArg(item, "min"),
                 Max = McpArgs.NumberArg(item, "max"),
                 Step = McpArgs.NumberArg(item, "step"),

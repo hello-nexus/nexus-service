@@ -552,11 +552,20 @@ public sealed class CustomEffectStore
             var idx = next.FindIndex(x => x.Id == id);
             created = idx < 0;
             // An empty expected revision means create only. Other callers retain their unconditional Put.
-            if (expectedRevision is not null &&
-                ((created ? "" : next[idx].EditRevision) != expectedRevision ||
-                 next.Any(e => e.Id != id && NameKey(e.Name) == NameKey(name))))
+            if (expectedRevision is not null)
             {
-                return (null, RevisionConflict, false);
+                if (expectedRevision.Length != 0 && (created || next[idx].EditRevision != expectedRevision))
+                {
+                    return (null, RevisionConflict, false);
+                }
+                if (next.Any(e => (expectedRevision.Length == 0 || e.Id != id) && NameKey(e.Name) == NameKey(name)))
+                {
+                    return (null, NameTakenMessage, false);
+                }
+                if (expectedRevision.Length == 0 && !created)
+                {
+                    return (null, RevisionConflict, false);
+                }
             }
             if (created && next.Count >= MaxEntries)
             {

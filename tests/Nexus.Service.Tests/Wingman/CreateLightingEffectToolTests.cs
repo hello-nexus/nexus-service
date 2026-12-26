@@ -162,8 +162,24 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         var second = await Run(new { name = "pulse", source = LightingEffectGuide.Rings });
         Assert.Contains("\"created\"", first.Text);
         Assert.True(second.IsError);
-        Assert.Contains("Conflict", second.Text);
+        Assert.Contains("name is taken", second.Text);
         Assert.EndsWith(LightingEffectGuide.Sweep, Assert.Single(_store.List()).Frag);
+    }
+
+    [Fact]
+    public async Task A_studio_name_collision_on_create_or_rename_does_not_ask_to_refetch_an_uneditable_id()
+    {
+        Assert.Null(_store.Put("fxuser1", "Mine", "", "#version 330 core\nvoid main() { }\n").Error);
+        var create = await Run(new { name = "MINE", source = LightingEffectGuide.Sweep });
+        Assert.True(create.IsError);
+        Assert.Contains("name is taken", create.Text);
+        Assert.DoesNotContain("Refetch", create.Text);
+        await Run(new { name = "Pulse", source = LightingEffectGuide.Sweep });
+        var pulse = _store.List().Single(e => e.Name == "Pulse");
+        var rename = await Run(new { id = pulse.Id, expected_revision = pulse.EditRevision, name = "Mine", source = LightingEffectGuide.Rings });
+        Assert.True(rename.IsError);
+        Assert.Contains("name is taken", rename.Text);
+        Assert.Equal(pulse.EditRevision, _store.Get(pulse.Id)!.EditRevision);
     }
 
     [Fact]
@@ -751,7 +767,7 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         await Run(new { name = "Fire", source = LightingEffectGuide.Sweep });
         var again = await Run(new { name = "  FIRE ", source = LightingEffectGuide.Rings });
         Assert.True(again.IsError);
-        Assert.Contains("Conflict", again.Text);
+        Assert.Contains("name is taken", again.Text);
         Assert.Single(_store.List());
     }
 

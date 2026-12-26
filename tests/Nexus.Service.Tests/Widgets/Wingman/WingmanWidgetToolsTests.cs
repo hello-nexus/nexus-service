@@ -200,9 +200,15 @@ public sealed class WingmanWidgetToolsTests : IDisposable
         args["sizes"] = new[] { "2x2", "4x2" };
         args["default_size"] = "4x2";
         args["page"] = true;
-        args["settings"] = new[] { new { key = "sensor", type = "sensor", filter = "cpu.*", label = "CPU" } };
+        args["settings"] = new object[]
+        {
+            new { key = "sensor", type = "sensor", filter = "cpu.*", label = "CPU" },
+            new { key = "mode", type = "select", options = new[] { "sun", "moon" },
+                optionLabels = new[] { "Day", "Night" }, optionIcons = new[] { "Sun", "Moon" }, @default = "moon" },
+        };
         args["place"] = true;
-        Assert.False((await Call("create_widget", args)).IsError);
+        var created = await Call("create_widget", args);
+        Assert.False(created.IsError, created.Text);
         var id = _store.Entries().Single().Id;
         var tile = _config.Load().Panel.DashboardLayout!.Pages.SelectMany(p => p.Widgets).Single(w => w.Type == "app:" + id);
         tile.Config = new() { ["sensor"] = JsonSerializer.SerializeToElement("private-selection") };
@@ -219,7 +225,10 @@ public sealed class WingmanWidgetToolsTests : IDisposable
         var m = _store.Entries().Single().Manifest;
         Assert.Equal("4x2", m.DefaultSize);
         Assert.True(m.Page);
-        Assert.Equal("cpu.*", Assert.Single(m.Settings).Filter);
+        Assert.Equal("cpu.*", m.Settings[0].Filter);
+        Assert.Equal(new[] { "Day", "Night" }, m.Settings[1].OptionLabels);
+        Assert.Equal(new[] { "Sun", "Moon" }, m.Settings[1].OptionIcons);
+        Assert.Equal("moon", m.Settings[1].Default?.GetString());
         Assert.Equal("cpu.*", Assert.Single(m.Capabilities.SensorsRead));
         Assert.Equal("b.example.com", Assert.Single(m.Capabilities.NetFetch));
         Assert.Equal("lighting.setColor", Assert.Single(m.Capabilities.Dispatch));

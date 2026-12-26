@@ -225,6 +225,10 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         ct.ThrowIfCancellationRequested();
         var (entry, error, created) = _store.Put(id, name, recipe, frag, expectedRevision: expected ?? "");
         if (error == CustomEffectStore.RevisionConflict) return Conflict();
+        if (error == CustomEffectStore.NameTakenMessage)
+        {
+            return McpToolExecutionResult.Error("Nothing was saved. That name is taken. Choose a different name. To edit an existing Wingman effect, read it by id first.");
+        }
         if (entry is null)
         {
             return McpToolExecutionResult.Error(
