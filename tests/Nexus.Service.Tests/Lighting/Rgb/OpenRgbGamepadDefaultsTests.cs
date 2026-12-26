@@ -453,4 +453,51 @@ public class OpenRgbGamepadDefaultsTests
         var typeInfo = Nexus.Service.Serialization.PersistenceJsonContext.Default.NexusSettings;
         return System.Text.Json.JsonSerializer.Deserialize(System.Text.Json.JsonSerializer.Serialize(s, typeInfo), typeInfo)!;
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task K70_core_se_turns_on_only_for_a_client_that_showed_its_volume_dial_notice(bool noticeShown)
+    {
+        using var factory = new Nexus.Service.Tests.Integration.NexusAppFactory();
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+            "Bearer", Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<Nexus.Service.Auth.TokenService>(factory.Services).Token);
+        var store = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<IConfigStore>(factory.Services);
+        store.Update(s => OpenRgbGamepadDefaults.ApplyPresence(s, Present(K70Se, "Sony DualSense")));
+        var cards = OpenRgbZoneSupport.BuildCards(Array.Empty<RgbDevice>(), store.Load(), isInit: false).Devices;
+
+        var response = await Send(client, cards.Single(c => c.Name == K70Se).Id, noticeShown ? ",\"volumeDialNoticeShown\":true" : "");
+
+        Assert.Equal(noticeShown, response.IsSuccessStatusCode);
+        Assert.Equal(!noticeShown, OpenRgbGamepadDefaults.IsHeldOff(store.Load(), 0x1B1C, 0x2B09));
+
+        // Every other held-off device still turns on from any client.
+        Assert.True((await Send(client, cards.Single(c => c.Name != K70Se).Id, "")).IsSuccessStatusCode);
+        Assert.DoesNotContain("Sony DualSense", OpenRgbGamepadDefaults.HeldOffDetectors(store.Load()));
+
+        // Turning it off never needs the notice.
+        Assert.True((await Send(client, cards.Single(c => c.Name == K70Se).Id, "", on: false)).IsSuccessStatusCode);
+    }
+
+    private static async Task<HttpResponseMessage> Send(HttpClient client, string id, string extra, bool on = true)
+    {
+        using var body = new StringContent($$"""{"id":"{{id}}","controlled":{{(on ? "true" : "false")}}{{extra}}}""", System.Text.Encoding.UTF8, "application/json");
+        return await client.PostAsync("/devices/lighting-devices/controlled", body);
+    }
+
+    [Fact]
+    public void K70_core_se_turned_off_from_its_live_card_needs_the_notice_again()
+    {
+        var live = LiveKeyboard(K70Se);
+        var settings = new NexusSettings();
+        settings.Devices.OpenRgbGamepadDetectorsAllowed = new List<string> { K70Se };
+        Assert.False(OpenRgbGamepadDefaults.IsHeldOffKeyboardCard(settings, new[] { live }, live.StableId));
+
+        settings.Devices.UncontrolledLightingDevices = new List<string> { live.StableId };
+        OpenRgbGamepadDefaults.HoldOffAgain(settings, new[] { live }, live.StableId);
+
+        Assert.True(OpenRgbGamepadDefaults.IsHeldOffKeyboardCard(settings, new[] { live }, live.StableId));
+        Assert.False(OpenRgbGamepadDefaults.IsHeldOffKeyboardCard(settings, new[] { live }, "openrgb-other"));
+    }
 }

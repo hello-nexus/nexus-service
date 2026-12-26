@@ -359,7 +359,13 @@ public class SetDeviceStacksBody
 }
 
 public class SetLightingDevicePowerBody { public string Id { get; set; } = ""; public bool On { get; set; } }
-public class SetLightingDeviceControlledBody { public string Id { get; set; } = ""; public bool Controlled { get; set; } }
+public class SetLightingDeviceControlledBody
+{
+    public string Id { get; set; } = "";
+    public bool Controlled { get; set; }
+    /// <summary>Set by a client that showed the card's volume dial notice; without it a keyboard held off for its dial is not turned on.</summary>
+    public bool VolumeDialNoticeShown { get; set; }
+}
 /// <summary>POST /devices/lighting-devices/save-to-device. <see cref="Id"/> is the owning device id (the card's <c>deviceId</c>).</summary>
 public class SetLightingDeviceSaveToDeviceBody { public string Id { get; set; } = ""; public bool Enabled { get; set; } }
 /// <summary>Rename one lighting card. An empty name clears the rename and the card falls back to its hardware name.</summary>
