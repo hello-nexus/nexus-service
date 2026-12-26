@@ -354,6 +354,13 @@ public sealed class CurveEngine : BackgroundService
             return;
         }
 
+        // A duty that did not reach its device is written again this tick, curve or manual.
+        var unsent = _fans.TakeUnsentWrites();
+        if (unsent.Count > 0)
+        {
+            InvalidateManual(unsent);
+        }
+
         // Snapshots: the store hands back its live objects and route threads edit them.
         var curves = CoolingSnapshots.Curves(settings.Cooling);
         var manualSnapshot = CoolingSnapshots.ManualSpeeds(settings.Cooling);

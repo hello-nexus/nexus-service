@@ -31,6 +31,7 @@ namespace Nexus.Service.Cooling;
 public sealed class Np50CoolingProvider : IFanControlProvider, ICoolingProvider
 {
     private readonly Np50Hub _hub;
+    private readonly UnsentWrites _unsent = new();
 
     // Per-port last-applied duty per fan slot. Index 0 → port 1, etc.
     // The inner array is exactly Np50Protocol.MaxDevicesPerPort entries; fan
@@ -194,6 +195,8 @@ public sealed class Np50CoolingProvider : IFanControlProvider, ICoolingProvider
         ApplyChannelWrite(channelId, clamped, isUserIntent: false);
     }
 
+    public IReadOnlyCollection<string> TakeUnsentWrites() => _unsent.Take();
+
     public void ReleaseFan(string channelId)
     {
         // NP50 cooling mode is hub-level; hand back only when every channel on
@@ -306,6 +309,8 @@ public sealed class Np50CoolingProvider : IFanControlProvider, ICoolingProvider
         if (!channelId.StartsWith("np50:", StringComparison.Ordinal)) return;
         if (!_hub.IsConnected)
         {
+            // The next lighting write can reconnect the hub before the engine sees the channel gone.
+            _unsent.Add(channelId);
             ServiceLog.Warn($"[np50-cooling] write to {channelId} dropped: hub not connected");
             return;
         }
@@ -392,7 +397,7 @@ public sealed class Np50CoolingProvider : IFanControlProvider, ICoolingProvider
             // Zero out trailing slots so we don't claim to drive non-existent fans.
             for (var i = connected; i < portList.Length; i++) portList[i] = 0;
         }
-        _hub.SetPortFanSpeeds(port, portList);
+        if (!_hub.SetPortFanSpeeds(port, portList)) _unsent.Add(channelId);
     }
 
     private static bool TryParsePortDev(string channelId, out int port, out int dev)

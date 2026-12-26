@@ -208,8 +208,7 @@ public sealed class SmartHubHeartbeatWorker : BackgroundService
     {
         foreach (var fan in _hub.State.Fans)
         {
-            if (!fan.HostDriven) continue;
-            _hub.WriteFanSpeed(fan.Index, fan.Duty, fan.Enabled);
+            _hub.ReassertFanSpeed(fan.Index);
         }
     }
 

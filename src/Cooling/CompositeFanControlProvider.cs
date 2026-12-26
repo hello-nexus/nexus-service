@@ -222,6 +222,15 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
         Run(source, "a fan write", () => source.DriveFanSpeed(channelId, clamped), gate => SupersedeRelease(gate, channelId), write: true);
     }
 
+    // Reads memory only, so it needs no stall gate.
+    public IReadOnlyCollection<string> TakeUnsentWrites()
+    {
+        var unsent = new List<string>();
+        foreach (var source in GatedSources())
+            unsent.AddRange(source.TakeUnsentWrites());
+        return unsent;
+    }
+
     public bool ReleaseRestoresHardwareControl(string channelId) =>
         Route(channelId).ReleaseRestoresHardwareControl(channelId);
 

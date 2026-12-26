@@ -66,6 +66,12 @@ public interface IFanControlProvider
     /// the override dict and trip preset-derivation logic.</summary>
     void DriveFanSpeed(string channelId, int dutyPercent);
 
+    /// <summary>
+    /// Channels whose last duty write failed without throwing, each reported once. The curve engine skips a duty it
+    /// already wrote, so without this a lost speed increase stays lost until the duty changes again.
+    /// </summary>
+    IReadOnlyCollection<string> TakeUnsentWrites() => Array.Empty<string>();
+
     /// <summary>Release fan channel back to BIOS/automatic control and drop
     /// its Cooling.ManualSpeeds entry - the user's explicit per-fan choice.</summary>
     void ReleaseFan(string channelId);
