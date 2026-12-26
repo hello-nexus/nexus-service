@@ -1,4 +1,5 @@
 using Nexus.Service.Persistence;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Tests;
 
@@ -296,7 +297,8 @@ public sealed class JsonConfigStoreCorruptLoadTests : IDisposable
         try
         {
             using var store = new JsonConfigStore(_path);
-            Assert.Single(store.Load().Auth!.CloudAccounts);
+            var lines = Logged(() => Assert.Single(store.Load().Auth!.CloudAccounts));
+            Assert.Single(lines, l => l.EndsWith($"the file was left where it is, at {_path}", StringComparison.Ordinal));
             // Writable again: the file must stay untouched for the rest of this run all the same.
             File.SetUnixFileMode(_dir, mode);
             store.Update(s => s.Lighting.GlobalBrightness = 0.7f);
@@ -312,6 +314,28 @@ public sealed class JsonConfigStoreCorruptLoadTests : IDisposable
         Assert.Equal(Stored, File.ReadAllText(_path));
         using var next = new JsonConfigStore(_path);
         Assert.Equal(0.4f, next.Load().Lighting.GlobalBrightness);
+    }
+
+    // The file may be written over next, so the line must not say it stays.
+    [Fact]
+    public void A_failed_copy_of_a_file_that_was_read_does_not_claim_the_file_stays()
+    {
+        File.WriteAllText(_path, "a file where the copy needs a folder");
+        var path = Path.Combine(_path, "inner.json");
+
+        var lines = Logged(() => Assert.Null(LoadProblems.Report(path, "{ broken", [])));
+
+        Assert.Single(lines, l => l.Contains("inner.json could not be read in full") && l.EndsWith("no copy of the original could be made", StringComparison.Ordinal));
+    }
+
+    private static List<string> Logged(Action act)
+    {
+        var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        void Note(string line) => lines.Enqueue(line);
+        ServiceLog.LineWritten += Note;
+        try { act(); }
+        finally { ServiceLog.LineWritten -= Note; }
+        return lines.ToList();
     }
 
     [UnprivilegedUnixFact]
