@@ -53,6 +53,8 @@ public sealed class OpenRgbProcessManager : IDisposable
     private readonly Nexus.Service.Persistence.IConfigStore? _store;
     private readonly Nexus.Service.Devices.DeviceControlGate? _gate;
     private Process? _proc;
+    // Daemons whose kill failed or did not end them in time.
+    private readonly List<Process> _unconfirmedExits = new();
     private DateTime _startedUtc;
     private long _startedTicks; // _startedUtc.Ticks, readable without _lock
     private TimeSpan _backoff = InitialBackoff;
@@ -994,11 +996,54 @@ public sealed class OpenRgbProcessManager : IDisposable
             return;
         }
         try
-        { if (!proc.HasExited) { proc.Kill(entireProcessTree: true); proc.WaitForExit((int)PostKillWait.TotalMilliseconds); } }
+        { if (!proc.HasExited) { KillAndWait(proc); } }
         catch { }
+        lock (_lock) { ReleaseStoppedLocked(proc); }
+    }
+
+    /// <summary>Test seam: a kill the OS refuses.</summary>
+    internal Action<Process> KillDaemon { get; init; } = static p => p.Kill(entireProcessTree: true);
+
+    // A kill that throws can still have ended the daemon, for example when only a child could not be killed.
+    private bool KillAndWait(Process proc)
+    {
+        try
+        { KillDaemon(proc); }
+        catch (Exception ex)
+        { ServiceLog.Warn($"[openrgb-proc] kill failed: {ex.GetType().Name}: {ex.Message}"); }
+        return proc.WaitForExit((int)PostKillWait.TotalMilliseconds);
+    }
+
+    /// <summary>False while a daemon that a stop could not end may still be running.</summary>
+    internal bool ExitConfirmed
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _unconfirmedExits.TrueForAll(IsConfirmedExited);
+            }
+        }
+    }
+
+    private void ReleaseStoppedLocked(Process proc)
+    {
+        if (!IsConfirmedExited(proc))
+        {
+            _unconfirmedExits.Add(proc);
+            return;
+        }
         try
         { proc.Dispose(); }
         catch { }
+    }
+
+    private static bool IsConfirmedExited(Process proc)
+    {
+        try
+        { return proc.HasExited; }
+        catch (InvalidOperationException) { return true; } // disposed: another stop already confirmed it
+        catch { return false; }
     }
 
     private static bool HasExited(Process proc)
@@ -1047,8 +1092,7 @@ public sealed class OpenRgbProcessManager : IDisposable
             if (_proc is { HasExited: false })
             {
                 var pid = _proc.Id;
-                _proc.Kill(entireProcessTree: true);
-                if (_proc.WaitForExit((int)PostKillWait.TotalMilliseconds))
+                if (KillAndWait(_proc))
                 {
                     ServiceLog.Info($"[openrgb-proc] killed pid={pid}");
                     SmbusMutexReclaimer.Reclaim("after OpenRGB kill");
@@ -1064,9 +1108,10 @@ public sealed class OpenRgbProcessManager : IDisposable
         {
             ServiceLog.Warn($"[openrgb-proc] kill failed: {ex.GetType().Name}: {ex.Message}");
         }
-        try
-        { _proc?.Dispose(); }
-        catch { }
+        if (_proc is not null)
+        {
+            ReleaseStoppedLocked(_proc);
+        }
         _proc = null;
     }
 

@@ -300,9 +300,9 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     /// <summary>True while DIMM reads are paused; the sticks' sensors hold their last value, so callers must not publish them.</summary>
     internal bool DimmReadsPaused => _dimmBackoff.Paused;
 
-    /// <summary>True for a RAM stick whose last read was refused or whose reads are paused; one stick's refusal leaves the others live.</summary>
+    /// <summary>True for a RAM stick whose last read was refused or failed, or whose reads are paused; one stick's loss leaves the others live.</summary>
     internal bool IsDimmReadBlocked(IHardware hw) =>
-        hw is LibreHardwareMonitor.Hardware.Memory.ISpdDimmStatus stick && _dimmBackoff.Blocks(stick.LastReadTimedOut, _walkWatch.SpdQuiesced);
+        hw is LibreHardwareMonitor.Hardware.Memory.ISpdDimmStatus stick && _dimmBackoff.Blocks(stick.LastReadTimedOut, stick.LastReadFailed, _walkWatch.SpdQuiesced);
 
     private void OnWalkStalled(TimeSpan age)
     {
@@ -446,7 +446,11 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     public bool SpdActive => _spdActive;
 
     /// <inheritdoc />
-    public void FenceWalks() => _shuttingDown = true;
+    public void FenceWalks()
+    {
+        _shuttingDown = true;
+        LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(TimeSpan.Zero);
+    }
 
     /// <inheritdoc />
     public int ResetSpdPages(TimeSpan budget) => ResetSpdPagesCore(budget, underBusLock: false);
@@ -454,9 +458,20 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     /// <inheritdoc />
     public int ResetSpdPagesFinal(TimeSpan budget)
     {
-        // No sensor walk may touch the SMBus after the final reset.
+        // No sensor walk and no late RAM detection may touch the SMBus after the final reset.
         _shuttingDown = true;
-        return ResetSpdPagesCore(budget, underBusLock: true);
+        if (!_spdActive)
+        {
+            return 0;
+        }
+        var clock = Stopwatch.StartNew();
+        if (!LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(budget))
+        {
+            Console.WriteLine("[lhm] DIMM SPD page reset skipped: RAM detection busy past the shutdown budget");
+            return 0;
+        }
+        var remaining = budget - clock.Elapsed;
+        return ResetSpdPagesCore(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, underBusLock: true);
     }
 
     private int ResetSpdPagesCore(TimeSpan budget, bool underBusLock)
@@ -961,6 +976,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
         // wait is rare and not on any user-visible path.
         try { _openTask.Wait(); } catch { /* shutdown best-effort */ }
         _disposed = true;
+        LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(TimeSpan.Zero);
         ResetSpdPages(SpdDisposeBudget);
         // Close must not race a drive update still inside LHM; a drive that never returns only costs this bounded wait.
         _storage.Shutdown(StorageShutdownWait);

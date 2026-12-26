@@ -1216,14 +1216,21 @@ static void FastServiceShutdown(WebApplication app)
                 async () =>
                 {
                     var rgb = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
-                    if (rgb is not null)
+                    if (rgb is null)
                     {
-                        var spdActive = sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.SpdActive == true;
-                        await rgb.StopDaemonForShutdownAsync(
-                            osShutdown,
-                            sw.Elapsed,
-                            reserve: spdActive ? Nexus.Service.Lighting.Rgb.DaemonStopBudget.SpdResetReserve : null).ConfigureAwait(false);
+                        return true;
                     }
+                    var spdActive = sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.SpdActive == true;
+                    await rgb.StopDaemonForShutdownAsync(
+                        osShutdown,
+                        sw.Elapsed,
+                        reserve: spdActive ? Nexus.Service.Lighting.Rgb.DaemonStopBudget.SpdResetReserve : null).ConfigureAwait(false);
+                    var exited = rgb.DaemonExitConfirmed;
+                    if (!exited && spdActive)
+                    {
+                        Console.Error.WriteLine("[lhm] final DIMM SPD page reset skipped: OpenRGB may still be running");
+                    }
+                    return exited;
                 },
                 () => sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.FenceWalks(),
                 // First pass, parallel with the daemon stop: the SMBus mutex is taken per transaction, not across pages, so the
