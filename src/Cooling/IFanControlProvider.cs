@@ -47,7 +47,7 @@ public interface IFanControlProvider
     /// <summary>Read current temperature by sensor ID. Returns null if sensor not found.</summary>
     float? ReadTemperature(string sensorId);
 
-    /// <summary><see cref="ReadTemperature(string)"/>, with <paramref name="ramReadsBlocked"/> true when it is null because reads of that RAM stick are refused or paused, not because the sensor is missing.</summary>
+    /// <summary><see cref="ReadTemperature(string)"/>, with <paramref name="ramReadsBlocked"/> true when it is null because reads of that RAM stick are refused, failed or paused, not because the sensor is missing.</summary>
     float? ReadTemperature(string sensorId, out bool ramReadsBlocked)
     {
         ramReadsBlocked = false;
