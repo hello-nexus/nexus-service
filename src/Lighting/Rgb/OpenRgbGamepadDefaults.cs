@@ -245,6 +245,18 @@ public static class OpenRgbGamepadDefaults
         return false;
     }
 
+    /// <summary>True when the card belongs to a keyboard held off by default that the user has not turned on, live or excluded.</summary>
+    public static bool IsHeldOffKeyboardCard(NexusSettings s, IReadOnlyList<RgbDevice>? live, string cardId)
+    {
+        if (OpenRgbDetectorExclusions.ExcludedBaseOf(cardId, s) is { } key
+            && s.Devices.OpenRgbDetectorExclusions.TryGetValue(key, out var snap)
+            && IsHeldOffKeyboard(s, snap.DetectorName))
+        {
+            return true;
+        }
+        return live is not null && LiveKeyboardDetector(live, cardId) is { } detector && IsHeldOffKeyboard(s, detector);
+    }
+
     /// <summary>The keyboard entry's detector behind a live card, or null.</summary>
     private static string? LiveKeyboardDetector(IReadOnlyList<RgbDevice> devices, string cardId)
     {

@@ -254,6 +254,7 @@ public sealed partial class StreamDeckConnectionWorker
                 continue;
             }
             runtime.Down = false;
+            FinishStackHold(surface, i);
             EndDialHold(surface, i);
             if (!runtime.TurnedWhileHeld)
             {
@@ -743,6 +744,17 @@ public sealed partial class StreamDeckConnectionWorker
     {
         runtime.StackIndex = (runtime.StackIndex + 1) % dial.Stack!.Count;
         BeginFeedback(surface, dialIndex, runtime);
+    }
+
+    /// <summary>Advances a stack whose hold was long enough but released before the animation tick saw it, so the release is not a press.</summary>
+    private void FinishStackHold(IStreamDeckSurface surface, int dialIndex)
+    {
+        if (_activeHolds.TryGetValue(surface.Serial, out var holds)
+            && holds.TryGetValue(DialHoldKey(dialIndex), out var hold) && hold.StackCycle
+            && _clock.GetUtcNow() - hold.StartedAt >= TimeSpan.FromMilliseconds(HoldToEditMs))
+        {
+            AdvanceDialHold(surface, dialIndex, hold, 1f);
+        }
     }
 
     /// <summary>Ends a dial's hold on release or turn; only a hold-to-edit drew over the dial and needs it put back.</summary>

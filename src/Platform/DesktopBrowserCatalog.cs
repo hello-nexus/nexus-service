@@ -102,6 +102,7 @@ internal static class DesktopBrowserCatalog
         "msedgewebview2.exe",
         "msedge.exe",
         "chrome.exe",
+        "chromium.exe",
         "brave.exe",
         "firefox.exe",
         "vivaldi.exe",

@@ -42,50 +42,81 @@ public sealed class PerfOverlaySettingsLoadTests : IDisposable
         Assert.Empty(normalized.PresetOverrides);
     }
 
-    [Fact]
-    public void Legacy_enabled_true_migrates_to_always_and_drops_retired_key()
-    {
-        var path = Path.Combine(_dir, "legacy-true.json");
-        File.WriteAllText(path, $$"""
-            {
-              "schemaVersion": {{NexusSettings.CurrentSchemaVersion}},
-              "perfOverlay": { "enabled": true }
-            }
-            """);
-
-        using (var store = new JsonConfigStore(path))
-        {
-            var s = store.Load().PerfOverlay;
-            Assert.Equal("always", s.Mode);
-            Assert.False(s.ExtensionData?.ContainsKey("enabled") == true);
-            store.Update(x => x.PerfOverlay.Corner = "top-right");
-            store.FlushNow();
-        }
-        var written = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!["perfOverlay"]!.AsObject();
-        Assert.False(written.ContainsKey("enabled"));
-        Assert.Equal("always", written["mode"]!.GetValue<string>());
-    }
-
     [Theory]
+    [InlineData("""{ "enabled": true }""", "always")]
     [InlineData("""{ "enabled": false }""", "off")]
     [InlineData("""{}""", "off")]
-    [InlineData("""{ "enabled": true, "mode": "off" }""", "off")]
-    [InlineData("""{ "enabled": true, "mode": "games" }""", "games")]
+    [InlineData("""{ "mode": "games" }""", "games")]
     [InlineData("""{ "enabled": false, "mode": "games" }""", "games")]
-    public void Legacy_enabled_migration_respects_false_missing_and_explicit_mode(string perfOverlayJson, string expectedMode)
+    [InlineData("""{ "enabled": true, "mode": "games" }""", "always")]
+    [InlineData("""{ "enabled": true, "mode": "off" }""", "always")]
+    [InlineData("""{ "enabled": false, "mode": "always" }""", "off")]
+    [InlineData("""{ "mode": "always", "enabled": false }""", "off")]
+    public void A_stored_switch_that_disagrees_with_the_mode_wins(string perfOverlayJson, string expectedMode)
+    {
+        Assert.Equal(expectedMode, Load(perfOverlayJson).Mode);
+    }
+
+    /// <summary>The perfOverlay section as the released build reads and writes it: one switch, every other field carried along.</summary>
+    private sealed class ReleasedSection
+    {
+        public bool Enabled { get; set; }
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+    }
+
+    private static readonly System.Text.Json.JsonSerializerOptions Released = new(System.Text.Json.JsonSerializerDefaults.Web);
+
+    private PerfOverlaySettings Load(string perfOverlayJson, Action<PerfOverlaySettings>? change = null) =>
+        LoadAndWrite(perfOverlayJson, change).Settings;
+
+    private (PerfOverlaySettings Settings, string Json) LoadAndWrite(string perfOverlayJson, Action<PerfOverlaySettings>? change = null)
     {
         var path = Path.Combine(_dir, Guid.NewGuid().ToString("N")[..6] + ".json");
         File.WriteAllText(path, $$"""
-            {
-              "schemaVersion": {{NexusSettings.CurrentSchemaVersion}},
-              "perfOverlay": {{perfOverlayJson}}
-            }
+            { "schemaVersion": {{NexusSettings.CurrentSchemaVersion}}, "perfOverlay": {{perfOverlayJson}} }
             """);
-
         using var store = new JsonConfigStore(path);
-        var s = store.Load().PerfOverlay;
-        Assert.Equal(expectedMode, s.Mode);
-        Assert.False(s.ExtensionData?.ContainsKey("enabled") == true);
+        store.Update(s =>
+        {
+            s.PerfOverlay.Corner = "top-right";
+            change?.Invoke(s.PerfOverlay);
+        });
+        store.FlushNow();
+        return (store.Load().PerfOverlay, System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!["perfOverlay"]!.ToJsonString());
+    }
+
+    // before: the released switch; mode: what the user picks in this build (null keeps it); then the rollback, a change there (null none), and the update again.
+    [Theory]
+    [InlineData(true, null, true, null, "always")]
+    [InlineData(false, null, false, null, "off")]
+    [InlineData(true, null, true, false, "off")]
+    [InlineData(false, null, false, true, "always")]
+    [InlineData(false, "always", true, null, "always")]
+    [InlineData(true, "off", false, null, "off")]
+    [InlineData(true, "off", false, true, "always")]
+    [InlineData(true, "games", false, null, "games")]
+    [InlineData(true, "games", false, true, "always")]
+    public void The_overlay_switch_follows_the_user_through_an_update_a_rollback_and_the_next_update(
+        bool before, string? mode, bool releasedShows, bool? changedTo, string expected)
+    {
+        var updated = LoadAndWrite(before ? """{ "enabled": true }""" : """{ "enabled": false }""", s => { if (mode is not null) s.Mode = mode; });
+        var released = System.Text.Json.JsonSerializer.Deserialize<ReleasedSection>(updated.Json, Released)!;
+        Assert.Equal(releasedShows, released.Enabled);
+        if (changedTo is { } value) released.Enabled = value;
+
+        var again = Load(System.Text.Json.JsonSerializer.Serialize(released, Released));
+
+        Assert.Equal(expected, again.Mode);
+        Assert.Equal("top-right", again.Corner);
+    }
+
+    [Fact]
+    public void Games_only_is_what_the_toggle_returns_to_after_a_rollback_that_changed_nothing()
+    {
+        var off = LoadAndWrite("""{ "enabled": false, "mode": "games" }""", s => { s.LastOnMode = "games"; s.Mode = "off"; });
+
+        Assert.Equal("games", Nexus.Service.PerfOverlay.PerfOverlayRules.Toggle(Load(off.Json)).Mode);
     }
 
     [Fact]
@@ -206,5 +237,35 @@ public sealed class PerfOverlaySettingsLoadTests : IDisposable
         Assert.Equal("#112233", s.Items![0].Color);
         Assert.Equal("strip", Assert.Single(s.SavedPresets).Config.Layout);
         Assert.Equal("u-1", s.Preset);
+    }
+
+    [Theory]
+    [InlineData("off", true, "always")]
+    [InlineData("always", false, "off")]
+    [InlineData("games", true, "always")]
+    public void A_dashboard_from_the_released_build_still_switches_the_overlay(string before, bool enabled, string expected)
+    {
+        using var store = new JsonConfigStore(Path.Combine(_dir, "patch.json"));
+        store.Update(s => s.PerfOverlay.Mode = before);
+        var patch = System.Text.Json.JsonSerializer.Deserialize($$"""{"enabled":{{(enabled ? "true" : "false")}}}""",
+            Nexus.Service.Serialization.AppJsonContext.Default.PerfOverlaySettingsPatch)!;
+
+        Nexus.Service.Routes.PerfOverlayRoutes.ApplyPatch(store, patch);
+
+        Assert.Equal(expected, store.Load().PerfOverlay.Mode);
+    }
+
+    [Theory]
+    [InlineData("always", true)]
+    [InlineData("games", false)]
+    [InlineData("off", false)]
+    public void Clients_of_the_released_build_still_read_the_switch(string mode, bool enabled)
+    {
+        var json = Nexus.Service.Serialization.AppJsonContext.Default;
+        var settings = System.Text.Json.JsonSerializer.Serialize(new Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsResponse { Mode = mode }, json.PerfOverlaySettingsResponse);
+        var state = System.Text.Json.JsonSerializer.Serialize(new Nexus.Service.Models.PerfOverlay.PerfOverlayStateDto { Mode = mode }, json.PerfOverlayStateDto);
+
+        Assert.Equal(enabled, System.Text.Json.Nodes.JsonNode.Parse(settings)!["enabled"]!.GetValue<bool>());
+        Assert.Equal(enabled, System.Text.Json.Nodes.JsonNode.Parse(state)!["enabled"]!.GetValue<bool>());
     }
 }

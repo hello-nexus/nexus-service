@@ -140,6 +140,19 @@ public sealed class CloudAccountServiceTests
     }
 
     [Fact]
+    public async Task RefreshAsync_never_rotates_a_token_it_could_not_save()
+    {
+        var (svc, api, store) = Make();
+        store.Update(s => (s.Auth ??= new AuthSettings()).CloudAccounts.Add(new CloudAccountRecord { AccountId = "acct-1", RefreshToken = "old-refresh" }));
+        store.SavingStopped = true;
+
+        Assert.Null(await svc.RefreshAsync("acct-1", CancellationToken.None));
+
+        Assert.Equal(0, api.RefreshCalls);
+        Assert.Equal("old-refresh", Assert.Single(store.Load().Auth!.CloudAccounts).RefreshToken);
+    }
+
+    [Fact]
     public async Task RefreshAsync_rotated_refresh_token_alone_resumes_the_session_after_a_restart()
     {
         var (svc, api, store) = Make();

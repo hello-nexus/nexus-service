@@ -655,7 +655,8 @@ public sealed class RyujinCoolingWorker : BackgroundService
     /// Content first, brightness last: the content writes (<c>EC 5D</c>/<c>EC 51</c>) carry no brightness, and the
     /// brightness writes re-send the status just read with only bytes 5/9/15 changed, so the last write leaves
     /// the content alone; Armoury Crate's recorded sequences also send <c>EC 51</c> before their final <c>EC 5C</c>.
-    /// The mark is cleared only when both went through, so a failed restore runs again at the next session start.
+    /// The mark is cleared only when both went through and the screen no longer reads the dark level, so a failed
+    /// restore runs once more at the next session start.
     /// </summary>
     private void RestoreAfterSleep(RyujinDisplaySettings wanted)
     {
@@ -690,7 +691,9 @@ public sealed class RyujinCoolingWorker : BackgroundService
         {
             _hub.ReadBackBrightness = reported;
         }
-        if (contentOk && result != RyujinWhiteWrite.Failed)
+        bool stillDark = result == RyujinWhiteWrite.Mismatch && level > StrixLc3Protocol.ScreenDarkBrightness
+            && actual <= StrixLc3Protocol.ScreenDarkBrightness;
+        if (contentOk && result != RyujinWhiteWrite.Failed && !stillDark)
         {
             _store.Update(s =>
             {

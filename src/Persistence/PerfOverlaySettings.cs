@@ -13,32 +13,35 @@ public sealed class PerfOverlaySettings : System.Text.Json.Serialization.IJsonOn
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
     private string _mode = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeOff;
-    private bool _modeSet;
+    private bool? _storedEnabled;
 
     /// <summary>"off" | "always" | "games".</summary>
     public string Mode
     {
         get => _mode;
-        set
-        {
-            _mode = value;
-            _modeSet = true;
-        }
+        set => _mode = value;
     }
 
     /// <summary>Last non-off mode ("always" | "games"), restored by the toggle hotkey, Deck and tray.</summary>
     public string LastOnMode { get; set; } = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeAlways;
 
+    /// <summary>The on/off switch builds before <see cref="Mode"/> read and write; games-only is off there. Only a stored value reaches the setter.</summary>
+    public bool Enabled
+    {
+        get => _mode == Nexus.Service.PerfOverlay.PerfOverlayRules.ModeAlways;
+        set => _storedEnabled = value;
+    }
+
     void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
     {
-        if (!_modeSet && ExtensionData is not null
-            && ExtensionData.TryGetValue("enabled", out var legacy)
-            && legacy.ValueKind == System.Text.Json.JsonValueKind.True)
+        // This build writes the two in agreement, so a difference is a change made in a build that only knows the switch.
+        if (_storedEnabled is { } enabled && enabled != Enabled)
         {
-            _mode = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeAlways;
+            _mode = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeOf(enabled);
         }
-        UnknownFields.Drop(ExtensionData, "enabled");
+        _storedEnabled = null;
     }
+
     /// <summary>Stable display id; empty follows the game's display, else the primary.</summary>
     public string DisplayId { get; set; } = "";
     public bool HideFromCapture { get; set; }

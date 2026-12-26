@@ -250,6 +250,7 @@ public sealed class RgbBridge : IDisposable
             System.Collections.Frozen.FrozenDictionary<int, RgbColor[]>.Empty,
             new HashSet<int>(),
             new Dictionary<string, int>(),
+            new Dictionary<string, int>(),
             new Dictionary<int, string>());
 
         public PhysicalState(
@@ -257,12 +258,14 @@ public sealed class RgbBridge : IDisposable
             IReadOnlyDictionary<int, RgbColor[]> buffers,
             IReadOnlySet<int> saveOnly,
             IReadOnlyDictionary<string, int> defaultRatesHz,
+            IReadOnlyDictionary<string, int> rateCeilingsHz,
             IReadOnlyDictionary<int, string> stableIds)
         {
             Devices = devices;
             Buffers = buffers;
             SaveOnly = saveOnly;
             DefaultRatesHz = defaultRatesHz;
+            RateCeilingsHz = rateCeilingsHz;
             StableIds = stableIds;
         }
 
@@ -270,6 +273,7 @@ public sealed class RgbBridge : IDisposable
         public IReadOnlyDictionary<int, RgbColor[]> Buffers { get; }
         public IReadOnlySet<int> SaveOnly { get; }
         public IReadOnlyDictionary<string, int> DefaultRatesHz { get; }
+        public IReadOnlyDictionary<string, int> RateCeilingsHz { get; }
         public IReadOnlyDictionary<int, string> StableIds { get; }
     }
 
@@ -300,6 +304,7 @@ public sealed class RgbBridge : IDisposable
     internal const int EVisionDefaultCapHz = RgbDevice.EVisionDefaultCapHz;
     internal const int DygmaDefaultCapHz = RgbDevice.DygmaDefaultCapHz;
     internal IReadOnlyDictionary<string, int> DefaultRatesHz => _phys.DefaultRatesHz;
+    internal IReadOnlyDictionary<string, int> RateCeilingsHz => _phys.RateCeilingsHz;
     internal bool IsSaveOnlyPhysical(int physIdx) => _phys.SaveOnly.Contains(physIdx);
     // Physical index -> user cap in Hz for devices that have one, rebuilt every frame.
     private readonly Dictionary<int, int> _physCapsHz = new();
@@ -3152,7 +3157,8 @@ public sealed class RgbBridge : IDisposable
         IReadOnlyDictionary<int, string> physStableIds,
         IReadOnlyDictionary<string, int> maxRates,
         Dictionary<int, int> caps,
-        IReadOnlyDictionary<string, int>? defaultRates = null)
+        IReadOnlyDictionary<string, int>? defaultRates = null,
+        IReadOnlyDictionary<string, int>? ceilings = null)
     {
         caps.Clear();
         if (maxRates.Count == 0 && (defaultRates is null || defaultRates.Count == 0))
@@ -3166,7 +3172,7 @@ public sealed class RgbBridge : IDisposable
                 && (maxRates.TryGetValue(key, out var hz) || (defaultRates?.TryGetValue(key, out hz) ?? false))
                 && hz > 0)
             {
-                caps[f.PhysicalIndex] = hz;
+                caps[f.PhysicalIndex] = ceilings?.TryGetValue(key, out var ceiling) == true ? Math.Min(hz, ceiling) : hz;
             }
         }
     }
@@ -3180,6 +3186,7 @@ public sealed class RgbBridge : IDisposable
         var stableIds = new Dictionary<int, string>();
         var saveOnly = new HashSet<int>();
         var defaultRates = new Dictionary<string, int>();
+        var rateCeilings = new Dictionary<string, int>();
         foreach (var d in devices)
         {
             if (d.LedCount > 0)
@@ -3193,11 +3200,15 @@ public sealed class RgbBridge : IDisposable
                 {
                     defaultRates[d.StableId] = defaultHz;
                 }
+                if (d.MaxRateCeilingHz is int ceilingHz)
+                {
+                    rateCeilings[d.StableId] = ceilingHz;
+                }
             }
         }
         var buffers = new ConcurrentDictionary<int, RgbColor[]>(_phys.Buffers);
         SizePhysicalBuffers(buffers, devices);
-        _phys = new PhysicalState(devices, buffers, saveOnly, defaultRates, stableIds);
+        _phys = new PhysicalState(devices, buffers, saveOnly, defaultRates, rateCeilings, stableIds);
     }
 
     /// <summary>
@@ -3838,7 +3849,7 @@ public sealed class RgbBridge : IDisposable
         _liveStaged.Clear();
         _liveCapped.Clear();
         ComputeFullyUncontrolledPhysicals(deviceFrames, _bridgeFrameIds, uncontrolled, _physFullyUncontrolled);
-        ComputePhysicalCaps(deviceFrames, _bridgeFrameIds, phys.StableIds, settings.Devices.LightingMaxRates, _physCapsHz, phys.DefaultRatesHz);
+        ComputePhysicalCaps(deviceFrames, _bridgeFrameIds, phys.StableIds, settings.Devices.LightingMaxRates, _physCapsHz, phys.DefaultRatesHz, phys.RateCeilingsHz);
 
         var deviceCount = frame[pos++];
         for (int d = 0; d < deviceCount && pos + 3 <= frame.Length; d++)

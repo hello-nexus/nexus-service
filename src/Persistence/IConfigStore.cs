@@ -49,6 +49,9 @@ public interface IConfigStore
         return true;
     }
 
+    /// <summary>True when the settings file could be neither read nor moved aside: nothing is saved until the next start, so nothing durable may be derived from these settings.</summary>
+    bool SavingStopped => false;
+
     /// <summary>Filesystem path of the active settings file (for diagnostics + tests).</summary>
     string SettingsPath { get; }
 

@@ -167,14 +167,43 @@ public sealed class DeckKeyRenderer
         using (source)
         {
             var image = RenderKit.NewImage(width, height, SKColors.Black);
-            var scale = Math.Max((float)width / source.Width, (float)height / source.Height);
-            var w = Math.Max(1, (int)MathF.Round(source.Width * scale));
-            var h = Math.Max(1, (int)MathF.Round(source.Height * scale));
-            using var resized = RenderKit.Resize(source, w, h);
-            using var canvas = new SKCanvas(image);
-            RenderKit.DrawImage(canvas, resized, (int)MathF.Round((width - w) / 2f), (int)MathF.Round((height - h) / 2f));
+            DrawCover(image, source, width, height);
             return image;
         }
+    }
+
+    private static void DrawCover(SKBitmap image, SKBitmap source, int width, int height)
+    {
+        var (shown, w, h) = CoverPlan(source.Width, source.Height, width, height);
+        using var middle = shown.Width == source.Width && shown.Height == source.Height ? null : RenderKit.Crop(source, shown);
+        using var resized = RenderKit.Resize(middle ?? source, w, h);
+        using var canvas = new SKCanvas(image);
+        RenderKit.DrawImage(canvas, resized, (int)MathF.Round((width - w) / 2f), (int)MathF.Round((height - h) / 2f));
+    }
+
+    /// <summary>The part of a source a centered cover scales, and the size it scales to: the whole source, or for a very long, thin one, whose scaled size would be far more than is shown, only its middle.</summary>
+    internal static (SKRectI Source, int Width, int Height) CoverPlan(int sourceWidth, int sourceHeight, int width, int height)
+    {
+        var scale = Math.Max((float)width / sourceWidth, (float)height / sourceHeight);
+        var (cropW, cropH) = (sourceWidth, sourceHeight);
+        if (Scaled(cropW) * Scaled(cropH) > MaxCoverPixels)
+        {
+            cropW = CoverSpan(sourceWidth, width / scale);
+            cropH = CoverSpan(sourceHeight, height / scale);
+        }
+        return (SKRectI.Create((sourceWidth - cropW) / 2, (sourceHeight - cropH) / 2, cropW, cropH), (int)Scaled(cropW), (int)Scaled(cropH));
+
+        long Scaled(int side) => Math.Max(1, (int)MathF.Round(side * scale));
+    }
+
+    /// <summary>The scaled size above which a cover is cropped before it is scaled.</summary>
+    private const long MaxCoverPixels = 4096L * 4096L;
+
+    /// <summary>The source pixels shown along one side plus two for the resampling, kept even or odd like the side so the middle stays the middle.</summary>
+    private static int CoverSpan(int side, float shown)
+    {
+        var span = (int)MathF.Ceiling(shown) + 2;
+        return Math.Min(side, span + ((side - span) & 1));
     }
 
     private static readonly ConcurrentDictionary<string, byte> UndecodableWarned = new(StringComparer.Ordinal);
@@ -631,14 +660,7 @@ public sealed class DeckKeyRenderer
     /// <summary>Cover-fit whole-key-face fill, matching coverFitRect.ts.</summary>
     private static void DrawCover(SKBitmap image, SKBitmap src, int size)
     {
-        var scale = Math.Max((float)size / src.Width, (float)size / src.Height);
-        var w = Math.Max(1, (int)MathF.Round(src.Width * scale));
-        var h = Math.Max(1, (int)MathF.Round(src.Height * scale));
-        using var resized = RenderKit.Resize(src, w, h);
-        var x = (int)MathF.Round((size - w) / 2f);
-        var y = (int)MathF.Round((size - h) / 2f);
-        using var canvas = new SKCanvas(image);
-        RenderKit.DrawImage(canvas, resized, x, y);
+        DrawCover(image, src, size, size);
     }
 
     private readonly record struct ResolvedTitleStyle(bool Show, string Align, SKTypeface Font, float SizePercent, bool Bold, bool Italic, bool Underline, string ColorHex);

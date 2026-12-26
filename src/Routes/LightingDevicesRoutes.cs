@@ -936,6 +936,11 @@ public static partial class DevicesRoutes
             {
                 return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Lighting });
             }
+            if (body.Controlled && !body.VolumeDialNoticeShown
+                && Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.IsHeldOffKeyboardCard(store.Load(), bridge?.Devices, body.Id))
+            {
+                return Results.BadRequest(ApiResponse.Fail("Lighting control stops this keyboard's volume dial; turn it on from its own card in an up-to-date dashboard."));
+            }
             // A chained port is controlled as a whole: the links share one
             // wire, so handing the port to a vendor app while Nexus still
             // drives one link means neither owns it.
@@ -1167,7 +1172,7 @@ public static partial class DevicesRoutes
                 var rates = new Dictionary<string, int>(s.Devices.LightingMaxRates);
                 if (body.MaxRateHz is int hz)
                 {
-                    rates[key] = hz;
+                    rates[key] = target.MaxRateCeilingHz is int ceiling ? Math.Min(hz, ceiling) : hz;
                 }
                 else
                 {

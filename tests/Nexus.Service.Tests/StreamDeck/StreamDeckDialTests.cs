@@ -627,6 +627,23 @@ public sealed class StreamDeckDialTests : IDisposable
     }
 
     [Fact]
+    public void Stack_WithoutATouchStrip_ALongHoldReleasedBeforeTheNextTickIsNotAPress()
+    {
+        Build(Galleon, Dials(StackedDial));
+        _values.Set("volume:a", 10);
+        _values.Set("volume:b", 20);
+
+        _sim!.PokeDialPress(0, true);
+        Drain();
+        _clock.Advance(TimeSpan.FromMilliseconds(900));
+        _sim.PokeDialPress(0, false);
+        Drain();
+
+        Assert.Empty(_values.Mutes);
+        Assert.Equal(1, _worker!.DialStackIndexForTests(Serial, 0));
+    }
+
+    [Fact]
     public void Stack_WithoutATouchStrip_TurningWhileHeldNeitherSwitchesNorActs()
     {
         Build(Galleon, Dials(StackedDial));
