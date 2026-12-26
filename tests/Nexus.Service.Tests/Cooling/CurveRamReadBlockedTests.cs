@@ -8,6 +8,7 @@ using Nexus.Service.Cooling;
 using Nexus.Service.Lifecycle;
 using Nexus.Service.Models.Cooling;
 using Nexus.Service.Persistence;
+using Nexus.Service.Sensors;
 using Nexus.Service.Sockets;
 using Xunit;
 
@@ -26,6 +27,8 @@ public class CurveRamReadBlockedTests
         public readonly Dictionary<string, int> Duty = new();
         public readonly Dictionary<string, float> Temps = new();
         public bool RamBlocked;
+        public bool RamFailed;
+        private readonly LhmDimmBackoff _backoff = new(() => 0);
         public float? GuardCpu;
 
         public IReadOnlyList<FanChannel> GetFanChannels() =>
@@ -40,7 +43,7 @@ public class CurveRamReadBlockedTests
 
         public float? ReadTemperature(string sensorId, out bool ramReadsBlocked)
         {
-            ramReadsBlocked = RamBlocked && sensorId == Ram && Temps.ContainsKey(sensorId);
+            ramReadsBlocked = sensorId == Ram && Temps.ContainsKey(sensorId) && _backoff.Blocks(RamBlocked, RamFailed, quiesced: false);
             return ramReadsBlocked ? null : ReadTemperature(sensorId);
         }
 
@@ -86,9 +89,10 @@ public class CurveRamReadBlockedTests
         }
 
         /// <summary>Runs ticks and returns the duty of "out" after each.</summary>
-        public int[] Run(int ticks, bool blocked = false)
+        public int[] Run(int ticks, bool blocked = false, bool failed = false)
         {
             Fans.RamBlocked = blocked;
+            Fans.RamFailed = failed;
             var duties = new int[ticks];
             for (var i = 0; i < ticks; i++)
             {
@@ -175,6 +179,52 @@ public class CurveRamReadBlockedTests
         Assert.Equal(new[] { 40, 40 }, rig.Run(3)[1..]);
 
         Assert.Equal(new[] { 40, 40, 70, 70, 70 }, rig.Run(5, blocked: true));
+    }
+
+    [Theory]
+    [MemberData(nameof(Types))]
+    public void Failed_reads_hold_for_the_grace_then_run_at_the_safe_duty(string type)
+    {
+        var rig = new Rig(Curve(type, "c", Ram, "out")).Set(ram: 40);
+        Assert.Equal(new[] { 40, 40 }, rig.Run(3)[1..]);
+
+        Assert.Equal(new[] { 40, 40, 70, 70, 70 }, rig.Run(5, failed: true));
+    }
+
+    [Theory]
+    [MemberData(nameof(Types))]
+    public void One_failed_read_does_not_change_the_fan(string type)
+    {
+        var rig = new Rig(Curve(type, "c", Ram, "out")).Set(ram: 40);
+        rig.Run(3);
+
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.Equal(40, rig.Run(1, failed: true)[0]);
+            Assert.All(rig.Run(3), d => Assert.Equal(40, d));
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Mixes))]
+    public void One_failed_read_does_not_change_a_mix(string fn, string[] order, int before)
+    {
+        var rig = MixRig(fn, 0, order).Set(ram: 40, cpu: 60);
+        rig.Run(3);
+
+        Assert.Equal(before, rig.Run(1, failed: true)[0]);
+        Assert.All(rig.Run(3), d => Assert.Equal(before, d));
+    }
+
+    [Theory]
+    [MemberData(nameof(Types))]
+    public void A_stick_that_never_gave_a_reading_keeps_the_plain_missing_source_rule(string type)
+    {
+        var rig = new Rig(Curve(type, "c", Ram, "out"));
+        var other = new Rig(Curve(type, "c", Cpu, "out"));
+
+        Assert.Equal(other.Run(10), rig.Run(10));
+        Assert.Equal(other.Set(cpu: 40).Run(5), rig.Set(ram: 40).Run(5));
     }
 
     [Theory]

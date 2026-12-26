@@ -666,6 +666,9 @@ public sealed class RgbBridge : IDisposable
         return StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: release);
     }
 
+    /// <summary>False while a daemon this service failed to kill may still be running.</summary>
+    internal bool DaemonExitConfirmed => _proc.ExitConfirmed;
+
     /// <summary>
     /// Take the bridge offline: disconnect from the SDK server and stop the
     /// subprocess (<see cref="StopDaemonAsync"/>). Nothing new is written to hardware here - a caller

@@ -152,21 +152,22 @@ public class LhmDimmBackoffTests
     public void A_refused_stick_is_blocked_alone_and_a_pause_blocks_every_stick()
     {
         var b = NewBackoff();
-        Assert.False(b.Blocks(stickTimedOut: false, quiesced: false));
-        Assert.True(b.Blocks(stickTimedOut: false, quiesced: true));
+        Assert.False(b.Blocks(stickTimedOut: false, stickFailed: false, quiesced: false));
+        Assert.True(b.Blocks(stickTimedOut: false, stickFailed: false, quiesced: true));
 
         b.BeginWalk();
         b.RecordStick(1_500, timedOut: true);
         b.RecordStick(30);
         b.EndWalk();
-        Assert.True(b.Blocks(stickTimedOut: true, quiesced: false));
-        Assert.False(b.Blocks(stickTimedOut: false, quiesced: false));
+        Assert.True(b.Blocks(stickTimedOut: true, stickFailed: false, quiesced: false));
+        Assert.True(b.Blocks(stickTimedOut: false, stickFailed: true, quiesced: false));
+        Assert.False(b.Blocks(stickTimedOut: false, stickFailed: false, quiesced: false));
 
         var paused = NewPaused();
-        Assert.True(paused.Blocks(stickTimedOut: false, quiesced: false));
+        Assert.True(paused.Blocks(stickTimedOut: false, stickFailed: false, quiesced: false));
         _now += LhmDimmBackoff.PauseMs;
         Walk(paused, 30);
-        Assert.False(paused.Blocks(stickTimedOut: false, quiesced: false));
+        Assert.False(paused.Blocks(stickTimedOut: false, stickFailed: false, quiesced: false));
     }
 
     [Fact]
@@ -174,6 +175,6 @@ public class LhmDimmBackoffTests
     {
         var b = NewBackoff();
         Walk(b, 4_000);
-        Assert.False(b.Blocks(stickTimedOut: false, quiesced: false));
+        Assert.False(b.Blocks(stickTimedOut: false, stickFailed: false, quiesced: false));
     }
 }

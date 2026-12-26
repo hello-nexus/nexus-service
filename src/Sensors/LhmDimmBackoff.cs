@@ -38,8 +38,8 @@ internal sealed class LhmDimmBackoff
     /// <summary>True from a guard timeout or pause until a walk reads the sticks fast, so readings published meanwhile would be stale.</summary>
     internal bool Paused => _probing || _lastWalkTimedOut;
 
-    /// <summary>True when one stick's value is not a current reading: its own last read was refused, or no stick is being read.</summary>
-    internal bool Blocks(bool stickTimedOut, bool quiesced) => stickTimedOut || quiesced || _probing;
+    /// <summary>True when one stick's value is not a current reading: its own last read was refused or failed, or no stick is being read.</summary>
+    internal bool Blocks(bool stickTimedOut, bool stickFailed, bool quiesced) => stickTimedOut || stickFailed || quiesced || _probing;
 
     /// <summary>Longest stick read in the walk that just ended; for the log line.</summary>
     internal long LastSlowestMs { get; private set; }
