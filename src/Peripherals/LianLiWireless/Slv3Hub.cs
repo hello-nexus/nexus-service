@@ -116,10 +116,14 @@ public sealed partial class Slv3Hub : IDisposable
         /// <summary>Follows a lower count only once it repeats: a passing one is a garbled record.</summary>
         public int FanCount;
         public int LastFanCount;
+        /// <summary>When the chain last reported any fan, and their type; null until it does.</summary>
+        public (long Ms, byte Type)? FansSeen;
         public readonly int[] FollowSpins = new int[Slv3Protocol.PortsPerRecord];
         /// <summary>The byte each port ran before Nexus drove it, 0 when unknown; the follow byte only once the fan was seen turning on it with no header reading.</summary>
         public readonly byte[] Before = new byte[Slv3Protocol.PortsPerRecord];
     }
+    // Records of a running chain can read zero fans for seconds, with the fan type intact.
+    private const long ZeroFanCountHoldMs = 10_000;
     private const int HydroShiftFanRetries = 2;
     private const long HydroShiftFanLateRetryMs = 60_000;
     // The last fan tuple sent per HydroShift II with its send count, so a change goes out once plus bounded retries.
@@ -3911,23 +3915,37 @@ public sealed partial class Slv3Hub : IDisposable
         echo.Last = pwm;
 
         var targets = DutyTargetsLocked(record.Mac);
-        if (record.FanCount > echo.FanCount)
+        var nowMs = _nowMs();
+        var briefZero = record.FanCount <= 0 && echo.FansSeen is { } seen && seen.Type == record.EffectiveFanType && nowMs - seen.Ms < ZeroFanCountHoldMs;
+        if (briefZero)
         {
-            // Ports past the fan count echo the filler Nexus sent them, not a duty of their own, so a fan added there counts as released.
-            for (var port = echo.FanCount; port < Math.Min(record.FanCount, Slv3Protocol.PortsPerRecord); port++)
+            // The fans that come back are not added ones, and a lower count from before the zero has to repeat again.
+            echo.LastFanCount = echo.FanCount;
+        }
+        else
+        {
+            if (record.FanCount > echo.FanCount)
             {
-                if (targets[port] is null && HasManualTarget(targets))
+                // Ports past the fan count echo the filler Nexus sent them, not a duty of their own, so a fan added there counts as released.
+                for (var port = echo.FanCount; port < Math.Min(record.FanCount, Slv3Protocol.PortsPerRecord); port++)
                 {
-                    NotePortReleaseLocked(key, port, released: true);
+                    if (targets[port] is null && HasManualTarget(targets))
+                    {
+                        NotePortReleaseLocked(key, port, released: true);
+                    }
                 }
+                echo.FanCount = record.FanCount;
             }
-            echo.FanCount = record.FanCount;
+            else if (record.FanCount == echo.LastFanCount)
+            {
+                echo.FanCount = record.FanCount;
+            }
+            echo.LastFanCount = record.FanCount;
         }
-        else if (record.FanCount == echo.LastFanCount)
+        if (record.FanCount > 0)
         {
-            echo.FanCount = record.FanCount;
+            echo.FansSeen = (nowMs, record.EffectiveFanType);
         }
-        echo.LastFanCount = record.FanCount;
 
         var released = _releasedPorts.GetValueOrDefault(key);
         for (var port = 0; port < Math.Min(record.FanCount, echo.Steady.Length); port++)
