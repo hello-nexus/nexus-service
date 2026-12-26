@@ -282,6 +282,36 @@ public class FanSafetyTests
         Assert.Equal(60, port.SmartDuty[1]);
     }
 
+    [Fact]
+    public void A_fan_following_a_channel_that_disappears_does_not_stay_at_its_old_low_speed()
+    {
+        var store = Store();
+        var source = SmartHubCoolingProvider.FanId(Serial, 0);
+        store.Update(s =>
+        {
+            s.Cooling.ManualSpeeds[source] = 20;
+            s.Cooling.Curves.Add(new CurveDocument
+            {
+                Id = "sync",
+                Name = "sync",
+                Type = "Sync",
+                Outputs = { new CurveOutputDocument { Id = "board:fan", Type = "Fan" } },
+                Sync = new SyncCurveData { SourceChannelId = source, Proportional = true },
+            });
+        });
+        var fans = new TwoFans(source, "board:fan");
+        var engine = new CurveEngine(fans, store, new MultiplexHub());
+        long now = 0;
+        Tick(engine, ref now);
+        Tick(engine, ref now);
+        Assert.Equal(20, fans.Duty["board:fan"]);
+
+        fans.Present.Remove(source);
+        for (var i = 0; i < 5; i++) Tick(engine, ref now);
+
+        Assert.True(fans.Duty["board:fan"] >= CurveEngine.MissingSourceDuty, $"follower left at {fans.Duty["board:fan"]}%");
+    }
+
     // The first write overruns the budget, so the composite skips the second fan's write; both answer again before the next tick.
     [Fact]
     public void A_write_skipped_while_a_device_was_slow_is_retried_on_the_next_tick()
