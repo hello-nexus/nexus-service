@@ -122,8 +122,6 @@ public sealed partial class Slv3Hub : IDisposable
         /// <summary>The byte each port ran before Nexus drove it, 0 when unknown; the follow byte only once the fan was seen turning on it with no header reading.</summary>
         public readonly byte[] Before = new byte[Slv3Protocol.PortsPerRecord];
     }
-    // Records of a running chain can read zero fans for seconds, with the fan type intact.
-    private const long ZeroFanCountHoldMs = 10_000;
     private const int HydroShiftFanRetries = 2;
     private const long HydroShiftFanLateRetryMs = 60_000;
     // The last fan tuple sent per HydroShift II with its send count, so a change goes out once plus bounded retries.
