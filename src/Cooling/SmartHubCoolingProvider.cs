@@ -213,7 +213,7 @@ public sealed class SmartHubCoolingProvider : IFanControlProvider, ICoolingProvi
         }
     }
 
-    private bool IsSoftwareControlled(string id)
+    internal bool IsSoftwareControlled(string id)
     {
         lock (_ctrlLock) return _softwareControlled.Contains(id);
     }

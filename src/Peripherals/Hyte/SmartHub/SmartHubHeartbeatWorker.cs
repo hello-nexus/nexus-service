@@ -206,9 +206,10 @@ public sealed class SmartHubHeartbeatWorker : BackgroundService
     /// </summary>
     private void ReassertDuty()
     {
+        var serial = _hub.State.Serial;
         foreach (var fan in _hub.State.Fans)
         {
-            _hub.ReassertFanSpeed(fan.Index);
+            _hub.ReassertFanSpeed(fan.Index, () => !_cooling.IsSoftwareControlled(SmartHubCoolingProvider.FanId(serial, fan.Index)));
         }
     }
 

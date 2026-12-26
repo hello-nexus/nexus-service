@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Threading;
+using Nexus.Service.Cooling;
 using Nexus.Service.Devices.Firmware;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Platform;
@@ -322,14 +323,19 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
         }
     }
 
-    /// <summary>Sends a port's last duty again, if Nexus has driven it on this connection.</summary>
-    public void ReassertFanSpeed(int channel)
+    /// <summary>
+    /// Sends a port's last duty again, if Nexus has driven it on this connection. The hub has one watchdog for all
+    /// ports, so a released port cannot fall back to the hub's own speed while another is driven: it runs at the
+    /// safe duty or faster instead of keeping a low one.
+    /// </summary>
+    public void ReassertFanSpeed(int channel, Func<bool> released)
     {
         // Read and write under one lock, or a new duty landing in between would be overwritten by the old one.
         lock (_dutyLock)
         {
             var fan = State.Fans[channel];
-            if (fan.HostDriven) WriteFanSpeed(channel, fan.Duty, fan.Enabled);
+            if (!fan.HostDriven) return;
+            WriteFanSpeed(channel, released() ? Math.Max(fan.Duty, ShutdownHandBack.SafeFanDuty) : fan.Duty, fan.Enabled);
         }
     }
 

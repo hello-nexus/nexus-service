@@ -257,6 +257,31 @@ public class FanSafetyTests
         Assert.Equal(1, port.DutyWrites);
     }
 
+    [Fact]
+    public void SmartHub_a_released_fan_is_not_held_stopped_while_another_port_is_driven()
+    {
+        var store = Store();
+        var stopped = SmartHubCoolingProvider.FanId(Serial, 0);
+        var other = SmartHubCoolingProvider.FanId(Serial, 1);
+        store.Update(s =>
+        {
+            s.Cooling.ManualSpeeds[stopped] = 0;
+            s.Cooling.ManualSpeeds[other] = 60;
+        });
+        var (_, fans, beat, port) = SmartHub(store);
+        beat.Tick();
+        beat.Tick();
+        Assert.True(fans.GetFanChannels().Count == 2);
+        Assert.Equal(0, port.SmartDuty[0]);
+
+        fans.ReleaseFan(stopped);
+        store.Update(s => s.Cooling.ManualSpeeds.Remove(stopped));
+        beat.Tick();
+
+        Assert.True(port.SmartDuty[0] >= 50, $"released fan held at {port.SmartDuty[0]}%");
+        Assert.Equal(60, port.SmartDuty[1]);
+    }
+
     // The first write overruns the budget, so the composite skips the second fan's write; both answer again before the next tick.
     [Fact]
     public void A_write_skipped_while_a_device_was_slow_is_retried_on_the_next_tick()
