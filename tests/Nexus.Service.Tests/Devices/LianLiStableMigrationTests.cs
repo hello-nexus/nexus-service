@@ -182,6 +182,23 @@ public sealed class LianLiStableMigrationTests : IDisposable
     }
 
     [Fact]
+    public void One_unreadable_update_field_still_reads_the_build_the_install_last_ran()
+    {
+        var path = Seed(StableCapture, new[] { "lianli-wireless" }, Array.Empty<string>(), json =>
+        {
+            json["update"]!["lastRunVersion"] = "3.1.12";
+            json["update"]!["autoUpdateEnabled"] = "broken";
+            json["update"]!["updateChannel"] = new JsonArray(1);
+        });
+
+        var loaded = Load(path);
+
+        Assert.True(loaded.Devices.LianLiAvailableNotice);
+        Assert.Empty(loaded.Devices.NexusControlEnabled);
+        Assert.Contains(EdgeHub, loaded.Devices.NexusControlDisabled);
+    }
+
+    [Fact]
     public void It_runs_once_and_a_second_load_changes_nothing()
     {
         var path = Seed(StableCapture, new[] { "lianli" }, Array.Empty<string>());

@@ -1448,7 +1448,7 @@ public class StrixLc3DisplayTests
     {
         public required RyujinCoolingWorker Worker { get; init; }
         public required RyujinCoolingHub Hub { get; init; }
-        public required InMemoryConfigStore Store { get; init; }
+        public required IConfigStore Store { get; init; }
         public int OpenCount;
 
         public void WaitCycles(int count)
@@ -1473,11 +1473,13 @@ public class StrixLc3DisplayTests
         }
     }
 
-    private static async Task<StrixSleepRig> StartStrixSleepRig(Action<RyujinDisplaySettings> configure, params StrixResponderHidDevice[] handles)
+    private static Task<StrixSleepRig> StartStrixSleepRig(Action<RyujinDisplaySettings> configure, params StrixResponderHidDevice[] handles) =>
+        StartStrixSleepRig(new InMemoryConfigStore(), configure, handles);
+
+    private static async Task<StrixSleepRig> StartStrixSleepRig(IConfigStore store, Action<RyujinDisplaySettings> configure, params StrixResponderHidDevice[] handles)
     {
         var queue = new Queue<IHidDevice>(handles);
         var last = handles[^1];
-        var store = new InMemoryConfigStore();
         store.Update(s =>
         {
             s.Devices.RyujinDisplay.ScreenMode = RyujinCoolingWorker.ModeDefault;
@@ -1568,6 +1570,36 @@ public class StrixLc3DisplayTests
         {
             await StopStrixSleepRig(rig);
         }
+    }
+
+    [Fact]
+    public async Task Suspend_puts_the_restore_mark_on_disk_before_the_first_dark_write()
+    {
+        var dir = Directory.CreateTempSubdirectory("nexus-strix-mark-").FullName;
+        var path = Path.Combine(dir, "settings.json");
+        var handle = new StrixResponderHidDevice(initialBrightness: 30, initialRotation: 270);
+        using (var store = new JsonConfigStore(path))
+        {
+            var rig = await StartStrixSleepRig(store, d => d.ScreenOffDuringSleep = true, handle);
+            try
+            {
+                store.FlushNow();
+                var marked = new List<bool>();
+                handle.OnWrite = w =>
+                {
+                    if (IsScreenWrite(w)) marked.Add(File.ReadAllText(path).Contains("\"screenDarkForSleep\": true", StringComparison.Ordinal));
+                };
+                rig.Hub.OnSystemSuspending();
+
+                Assert.NotEmpty(marked);
+                Assert.DoesNotContain(false, marked);
+            }
+            finally
+            {
+                await StopStrixSleepRig(rig);
+            }
+        }
+        Directory.Delete(dir, recursive: true);
     }
 
     [Fact]
@@ -2249,6 +2281,7 @@ public class StrixLc3DisplayTests
         private byte _modeArg1;
 
         public volatile bool FailWrites;
+        public volatile Action<byte[]>? OnWrite;
 
         public StrixResponderHidDevice(byte initialMode = StrixLc3Protocol.ModeDefault, byte initialModeArg1 = 0x00, bool rejectPlaySlot0 = false, int initialBrightness = 30, int initialRotation = 0, bool rejectPlaySlot1 = false, Write5cMode write5cMode = Write5cMode.Normal)
         {
@@ -2294,6 +2327,7 @@ public class StrixLc3DisplayTests
                 return false;
             }
             var copy = report.ToArray();
+            OnWrite?.Invoke(copy);
             lock (_lock)
             {
                 _writes.Add(copy);
