@@ -686,7 +686,7 @@ public sealed partial class Slv3Hub : IDisposable
     /// <summary>Queue wait a window upload gets when its caller names no deadline; past it the upload fails without sending.</summary>
     internal const int AdmitMaxWaitMs = 30_000;
 
-    /// <summary>The receiver's air budget. Only lighting waits for it; control frames never wait but take room in the booked count.</summary>
+    /// <summary>The receiver's air budget. Only lighting waits for it; control frames never wait, but all except clock sync and saves take room in the booked count.</summary>
     internal Slv3TxBudget TxBudget { get; }
 
     private readonly Dictionary<string, long> _admitWaitMs = new(StringComparer.OrdinalIgnoreCase);
