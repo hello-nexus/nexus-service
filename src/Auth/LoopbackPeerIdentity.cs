@@ -91,7 +91,6 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
     private const int AfInet = 2;
     private const int AfInet6 = 23;
     private const int TcpTableOwnerPidConnections = 4;
-    private const uint ErrorInsufficientBuffer = 122;
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const uint TokenQuery = 0x0008;
     private const int TokenUserClass = 1;
@@ -206,17 +205,12 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
         var wantLocalAddr = BitConverter.ToUInt32(clientBytes, 0);
         var wantRemoteAddr = BitConverter.ToUInt32(serverBytes, 0);
 
-        int size = 0;
-        var err = GetExtendedTcpTable(IntPtr.Zero, ref size, false, AfInet, TcpTableOwnerPidConnections, 0);
-        if (err != ErrorInsufficientBuffer && err != 0) return false;
-        if (size <= 0) return false;
-
-        var buf = Marshal.AllocHGlobal(size);
+        var buf = TcpTableBuffer.Read(
+            (IntPtr table, ref int bytes) => GetExtendedTcpTable(table, ref bytes, false, AfInet, TcpTableOwnerPidConnections, 0),
+            out var size);
+        if (buf == IntPtr.Zero) return false;
         try
         {
-            err = GetExtendedTcpTable(buf, ref size, false, AfInet, TcpTableOwnerPidConnections, 0);
-            if (err != 0) return false;
-
             var count = Marshal.ReadInt32(buf, 0);
             const int rowSize = 24; // MIB_TCPROW_OWNER_PID: 6 * uint32
             for (int i = 0; i < count; i++)
@@ -255,17 +249,12 @@ public sealed class OsLoopbackPeerResolver : ILoopbackPeerResolver
         var clientBytes = clientIp.GetAddressBytes();
         var serverBytes = serverIp.GetAddressBytes();
 
-        int size = 0;
-        var err = GetExtendedTcpTable(IntPtr.Zero, ref size, false, AfInet6, TcpTableOwnerPidConnections, 0);
-        if (err != ErrorInsufficientBuffer && err != 0) return false;
-        if (size <= 0) return false;
-
-        var buf = Marshal.AllocHGlobal(size);
+        var buf = TcpTableBuffer.Read(
+            (IntPtr table, ref int bytes) => GetExtendedTcpTable(table, ref bytes, false, AfInet6, TcpTableOwnerPidConnections, 0),
+            out var size);
+        if (buf == IntPtr.Zero) return false;
         try
         {
-            err = GetExtendedTcpTable(buf, ref size, false, AfInet6, TcpTableOwnerPidConnections, 0);
-            if (err != 0) return false;
-
             var count = Marshal.ReadInt32(buf, 0);
             // MIB_TCP6ROW_OWNER_PID: 16 localAddr + 4 localScope + 4 localPort + 16 remoteAddr + 4 remoteScope + 4 remotePort + 4 state + 4 pid = 56
             const int rowSize = 56;
