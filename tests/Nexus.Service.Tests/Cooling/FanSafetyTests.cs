@@ -256,4 +256,85 @@ public class FanSafetyTests
 
         Assert.Equal(1, port.DutyWrites);
     }
+
+    // The first write overruns the budget, so the composite skips the second fan's write; both answer again before the next tick.
+    [Fact]
+    public void A_write_skipped_while_a_device_was_slow_is_retried_on_the_next_tick()
+    {
+        var store = Store();
+        store.Update(s =>
+        {
+            var curve = Flat("c", "ext:fan0", 20);
+            curve.Outputs.Add(new CurveOutputDocument { Id = "ext:fan1", Type = "Fan" });
+            s.Cooling.Curves.Add(curve);
+        });
+        var slow = new SlowFans();
+        var noPorts = new NoPorts();
+        var composite = new CompositeFanControlProvider(
+            new TwoFans("mb:fan0"),
+            new Np50CoolingProvider(new Np50Hub(noPorts, _ => null!)),
+            new MiniHubCoolingProvider(new MiniHubHub(noPorts, _ => null!)),
+            new Nexus.Service.Plugins.PluginProviderRegistry(),
+            new CompositeFanControlProvider.FanSource(id => id.StartsWith("ext:", StringComparison.Ordinal), slow))
+        { CallBudget = TimeSpan.FromMilliseconds(500) };
+        var engine = new CurveEngine(composite, store, new MultiplexHub());
+        long now = 0;
+        Tick(engine, ref now);
+        Assert.Equal(20, slow.Read("ext:fan1"));
+
+        store.Update(s => s.Cooling.Curves[0].Flat!.Speed = 100);
+        slow.Open.Reset();
+        Tick(engine, ref now);
+        slow.Open.Set();
+        Assert.True(System.Threading.SpinWait.SpinUntil(() => composite.GetFanChannels().Any(c => c.Id == "ext:fan1"), 5000));
+        Tick(engine, ref now);
+        Tick(engine, ref now);
+
+        Assert.Equal(100, slow.Read("ext:fan0"));
+        Assert.Equal(100, slow.Read("ext:fan1"));
+    }
+
+    private sealed class NoPorts : INp50PortDiscovery
+    {
+        public IReadOnlyList<Np50PortInfo> Discover() => Array.Empty<Np50PortInfo>();
+    }
+
+    private sealed class SlowFans : IFanControlProvider
+    {
+        public readonly System.Threading.ManualResetEventSlim Open = new(true);
+        private readonly TwoFans _fans = new("ext:fan0", "ext:fan1");
+        public int Read(string id) { lock (_fans) return _fans.Duty.GetValueOrDefault(id); }
+        public IReadOnlyList<Nexus.Service.Models.Cooling.FanChannel> GetFanChannels() { lock (_fans) return _fans.GetFanChannels(); }
+        public IReadOnlyList<Nexus.Service.Models.Cooling.TemperatureSource> GetTemperatureSources() => _fans.GetTemperatureSources();
+        public float? ReadTemperature(string sensorId) => null;
+        public int SetFanSpeed(string channelId, int dutyPercent) { DriveFanSpeed(channelId, dutyPercent); return dutyPercent; }
+        public void DriveFanSpeed(string channelId, int dutyPercent)
+        {
+            Open.Wait();
+            lock (_fans) _fans.Duty[channelId] = dutyPercent;
+        }
+        public void ReleaseFan(string channelId) { }
+        public void ReleaseAll() { }
+        public System.Threading.Tasks.Task<IReadOnlyList<Nexus.Service.Models.Cooling.FanCalibration>> CalibrateAsync(
+            IReadOnlyList<string> fanIds, IProgress<Nexus.Service.Models.Cooling.FanCalibrationProgress> progress, System.Threading.CancellationToken ct)
+            => _fans.CalibrateAsync(fanIds, progress, ct);
+    }
+
+    private sealed class TwoFans : IFanControlProvider
+    {
+        public readonly HashSet<string> Present;
+        public readonly Dictionary<string, int> Duty = new();
+        public TwoFans(params string[] ids) => Present = new HashSet<string>(ids);
+        public IReadOnlyList<Nexus.Service.Models.Cooling.FanChannel> GetFanChannels() =>
+            Present.Select(id => new Nexus.Service.Models.Cooling.FanChannel { Id = id, Name = id, DutyPercent = Duty.GetValueOrDefault(id) }).ToList();
+        public IReadOnlyList<Nexus.Service.Models.Cooling.TemperatureSource> GetTemperatureSources() => Array.Empty<Nexus.Service.Models.Cooling.TemperatureSource>();
+        public float? ReadTemperature(string sensorId) => null;
+        public int SetFanSpeed(string channelId, int dutyPercent) { Duty[channelId] = dutyPercent; return dutyPercent; }
+        public void DriveFanSpeed(string channelId, int dutyPercent) => Duty[channelId] = dutyPercent;
+        public void ReleaseFan(string channelId) { }
+        public void ReleaseAll() { }
+        public System.Threading.Tasks.Task<IReadOnlyList<Nexus.Service.Models.Cooling.FanCalibration>> CalibrateAsync(
+            IReadOnlyList<string> fanIds, IProgress<Nexus.Service.Models.Cooling.FanCalibrationProgress> progress, System.Threading.CancellationToken ct)
+            => System.Threading.Tasks.Task.FromResult<IReadOnlyList<Nexus.Service.Models.Cooling.FanCalibration>>(Array.Empty<Nexus.Service.Models.Cooling.FanCalibration>());
+    }
 }
