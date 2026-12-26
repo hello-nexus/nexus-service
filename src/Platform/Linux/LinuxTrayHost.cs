@@ -19,6 +19,12 @@ public sealed class LinuxTrayHost : IDisposable
     // dbusmenu layout revision: hosts cache the layout until this moves and a LayoutUpdated signal arrives.
     private uint _layoutRevision = 1;
 
+    private const string Watcher = "org.kde.StatusNotifierWatcher";
+    private readonly object _watcherLock = new();
+    private bool _registering = true;
+    private bool _disposed;
+    private string? _nextOwner;
+
     private const int MenuRoot = 0;
     private const int MenuOpenDashboard = 1;
     private const int MenuSettings = 2;
@@ -41,16 +47,65 @@ public sealed class LinuxTrayHost : IDisposable
         var sniName = $"org.kde.StatusNotifierItem-{_pid}-1";
         _ = await _dbus.RequestNameAsync(sniName);
 
+        lock (_watcherLock)
+        {
+            if (_disposed) return;
+            _dbus.SetOwnerListener(Watcher, WatcherChanged);
+        }
         try
         {
-            await _dbus.CallAsync("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
-                "org.kde.StatusNotifierWatcher", "RegisterStatusNotifierItem", "s",
-                w => w.WriteString(_dbus.UniqueName));
-            Console.Error.WriteLine($"[tray] SNI registered at {_dbus.UniqueName}/StatusNotifierItem");
+            await _dbus.AddMatchAsync($"type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='{Watcher}'");
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"[tray] watcher registration failed: {ex.Message}");
+            Console.Error.WriteLine($"[tray] watcher subscription failed: {ex.Message}");
+        }
+        await RegisterAsync();
+    }
+
+    private void WatcherChanged(string owner)
+    {
+        lock (_watcherLock)
+        {
+            if (_disposed) return;
+            _nextOwner = owner;
+            if (_registering || owner.Length == 0) return;
+            _registering = true;
+        }
+        _ = Task.Run(RegisterAsync);
+    }
+
+    private async Task RegisterAsync()
+    {
+        while (true)
+        {
+            string? registered = null;
+            try
+            {
+                Task<DBusMessage> call;
+                lock (_watcherLock)
+                {
+                    if (_disposed) return;
+                    _nextOwner = null;
+                    call = _dbus.CallAsync(Watcher, "/StatusNotifierWatcher", Watcher, "RegisterStatusNotifierItem", "s",
+                        w => w.WriteString(_dbus.UniqueName));
+                }
+                registered = (await call).Sender;
+                Console.Error.WriteLine($"[tray] SNI registered at {_dbus.UniqueName}/StatusNotifierItem");
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[tray] watcher registration failed: {ex.Message}");
+            }
+            lock (_watcherLock)
+            {
+                // The watcher can change while a registration is in flight, or start because of that very call.
+                if (string.IsNullOrEmpty(_nextOwner) || registered == _nextOwner)
+                {
+                    _registering = false;
+                    return;
+                }
+            }
         }
     }
 
@@ -84,6 +139,12 @@ public sealed class LinuxTrayHost : IDisposable
 
     public void Dispose()
     {
+        lock (_watcherLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _dbus.SetOwnerListener(Watcher, null);
+        }
         _dbus.UnregisterHandler("/StatusNotifierItem");
         _dbus.UnregisterHandler("/MenuBar");
     }

@@ -44,6 +44,7 @@ public sealed class DBusConnection : IDisposable
     private readonly Dictionary<uint, TaskCompletionSource<DBusMessage>> _pending = new();
     private readonly Dictionary<string, Func<DBusMessage, DBusMessage?>> _handlers = new();
     private readonly Dictionary<string, TaskCompletionSource<DBusMessage>> _signalWaiters = new();
+    private readonly Dictionary<string, Action<string>> _ownerChanges = new();
     private Task? _readerTask;
     private bool _started;
     private bool _hasConnectedBefore;
@@ -247,6 +248,16 @@ public sealed class DBusConnection : IDisposable
         lock (_handlers)
         {
             _handlers.Remove(path);
+        }
+    }
+
+    // NameOwnerChanged has one path and member for every name. Leave the KWin waiter armed for its own name.
+    internal void SetOwnerListener(string name, Action<string>? listener)
+    {
+        lock (_ownerChanges)
+        {
+            if (listener is null) _ownerChanges.Remove(name);
+            else _ownerChanges[name] = listener;
         }
     }
 
@@ -497,6 +508,29 @@ public sealed class DBusConnection : IDisposable
 
         if (msg.Type == DBusMessageType.Signal)
         {
+            if (msg.Path == "/org/freedesktop/DBus" && msg.Member == "NameOwnerChanged")
+            {
+                if (msg.Sender != "org.freedesktop.DBus" || msg.Interface != "org.freedesktop.DBus" || msg.Signature != "sss")
+                    return;
+                try
+                {
+                    var reader = new DBusReader(msg.Body);
+                    var name = reader.ReadString();
+                    Action<string>? listener;
+                    lock (_ownerChanges) _ownerChanges.TryGetValue(name, out listener);
+                    if (listener is not null)
+                    {
+                        _ = reader.ReadString();
+                        listener(reader.ReadString());
+                        return;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[dbus] owner change failed: {ex.Message}");
+                    return;
+                }
+            }
             TaskCompletionSource<DBusMessage>? waiter = null;
             var key = $"{msg.Path}|{msg.Member}";
             lock (_signalWaiters)
