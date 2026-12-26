@@ -22,6 +22,7 @@ public sealed class WingmanWidgetDto
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string Version { get; set; } = "";
+    public string? Revision { get; set; }
     public List<string> Sizes { get; set; } = new();
     public string? DefaultSize { get; set; }
     public List<string> SensorsRead { get; set; } = new();

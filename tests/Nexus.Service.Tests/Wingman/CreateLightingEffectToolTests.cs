@@ -44,6 +44,8 @@ public sealed class CreateLightingEffectToolTests : IDisposable
     private readonly CustomEffectStore _store;
     private readonly CreateLightingEffectTool _tool;
     private readonly List<string> _ids = new();
+    private readonly WingmanAuthoringGate _jobs = new();
+    private Action? _duringCompile;
     private int _compileCalls;
     private string? _forcedCompileError;
 
@@ -72,9 +74,10 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         CustomFragCompiler compile = frag =>
         {
             Interlocked.Increment(ref _compileCalls);
+            _duringCompile?.Invoke();
             return _forcedCompileError ?? ShaderEffect.ValidateFragment(_gpu, frag);
         };
-        _tool = new CreateLightingEffectTool(_store, compile, _provider, hub, registry, services, new WingmanAuthoringGate());
+        _tool = new CreateLightingEffectTool(_store, compile, _provider, hub, registry, services, _jobs);
     }
 
     public void Dispose()
@@ -91,6 +94,9 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         _gpu.Dispose();
         try { Directory.Delete(_dir, recursive: true); } catch { }
     }
+
+    private Task<McpToolExecutionResult> Edit(CustomEffectEntry entry, string source) =>
+        Run(new { id = entry.Id, expected_revision = entry.EditRevision, source });
 
     private Task<McpToolExecutionResult> Run(object args) =>
         _tool.ExecuteAsync(JsonSerializer.SerializeToElement(args), CancellationToken.None);
@@ -150,13 +156,32 @@ public sealed class CreateLightingEffectToolTests : IDisposable
     }
 
     [Fact]
-    public async Task Saving_again_under_the_same_name_replaces_the_effect()
+    public async Task Saving_again_under_the_same_name_without_an_id_never_replaces_the_effect()
     {
         var first = await Run(new { name = "Pulse", source = LightingEffectGuide.Sweep });
         var second = await Run(new { name = "pulse", source = LightingEffectGuide.Rings });
         Assert.Contains("\"created\"", first.Text);
-        Assert.Contains("\"replaced\"", second.Text);
-        Assert.Single(_store.List());
+        Assert.True(second.IsError);
+        Assert.Contains("Conflict", second.Text);
+        Assert.EndsWith(LightingEffectGuide.Sweep, Assert.Single(_store.List()).Frag);
+    }
+
+    [Fact]
+    public async Task A_change_during_compile_and_a_same_slug_recreation_both_conflict()
+    {
+        await Run(new { name = "Pulse", source = LightingEffectGuide.Sweep });
+        var original = _store.List().Single();
+        _duringCompile = () => _store.Rename(original.Id, "Other");
+        var racing = await Edit(original, LightingEffectGuide.Rings);
+        Assert.True(racing.IsError);
+        Assert.Contains("Refetch", racing.Text);
+        Assert.Equal("Other", _store.Get(original.Id)!.Name);
+        Assert.EndsWith(LightingEffectGuide.Sweep, _store.Get(original.Id)!.Frag);
+        _duringCompile = null;
+        Assert.True(_store.Delete(original.Id));
+        await Run(new { name = "Pulse", source = LightingEffectGuide.Sweep });
+        Assert.True((await Edit(original, LightingEffectGuide.Rings)).IsError);
+        Assert.NotEqual(original.EditRevision, _store.Get(original.Id)!.EditRevision);
     }
 
     [Fact]
@@ -321,7 +346,7 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         Assert.True(over.IsError);
         Assert.DoesNotContain("Shader refused", over.Text);
         Assert.Contains("delete one", over.Text);
-        var replace = await Run(new { name = "mine 3 ", source = LightingEffectGuide.Sweep });
+        var replace = await Edit(_store.Get(CreateLightingEffectTool.IdFor("Mine 3"))!, LightingEffectGuide.Sweep);
         Assert.False(replace.IsError, replace.Text);
         Assert.Contains("\"replaced\"", replace.Text);
     }
@@ -447,7 +472,7 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         Assert.False((await Run(new { name = "Acid Goop Drip", source = old })).IsError);
         var key = "custom:" + _store.List().Single().Id;
         _config.Update(s => s.Lighting.Animate.States[key] = new AnimateEffectState { Params = new Dictionary<string, float> { ["u_aHue"] = 0.8f } });
-        var edited = await Run(new { name = "Acid Goop Drip", source = ColorOf("a") + Wrapped("fragColor = vec4(hsv2rgb(vec3(u_aHue, u_aSat, u_aVal)), 1.0);") });
+        var edited = await Edit(_store.List().Single(), ColorOf("a") + Wrapped("fragColor = vec4(hsv2rgb(vec3(u_aHue, u_aSat, u_aVal)), 1.0);"));
         Assert.False(edited.IsError, edited.Text);
         var entry = _store.List().Single();
         using var doc = JsonDocument.Parse(entry.Recipe);
@@ -583,15 +608,20 @@ public sealed class CreateLightingEffectToolTests : IDisposable
     }
 
     [Fact]
-    public async Task A_renamed_effect_is_found_and_replaced_by_its_new_name_not_duplicated()
+    public async Task A_rename_conflicts_until_the_same_id_is_refetched()
     {
         await Run(new { name = "Sweeper", source = LightingEffectGuide.Sweep });
         var original = _store.List().Single();
         // What the Lighting page's Rename does: the same id with a new name.
         Assert.Null(_store.Put(original.Id, "Lighthouse", original.Recipe, original.Frag).Error);
-        var guide = await Run(new { name = "lighthouse" });
+        var stale = await Edit(original, LightingEffectGuide.Rings);
+        Assert.True(stale.IsError);
+        Assert.Contains("Refetch", stale.Text);
+        var current = _store.Get(original.Id)!;
+        var guide = await Run(new { id = original.Id });
+        Assert.Contains(current.EditRevision, guide.Text);
         Assert.Contains("EDITING \"Lighthouse\"", guide.Text);
-        var saved = await Run(new { name = "Lighthouse", source = LightingEffectGuide.Rings });
+        var saved = await Edit(current, LightingEffectGuide.Rings);
         Assert.False(saved.IsError, saved.Text);
         Assert.Contains("\"replaced\"", saved.Text);
         var only = Assert.Single(_store.List());
@@ -638,7 +668,7 @@ public sealed class CreateLightingEffectToolTests : IDisposable
     }
 
     [Fact]
-    public async Task A_chain_of_renames_edits_the_effect_that_holds_the_name_now()
+    public async Task A_chain_of_renames_cannot_retarget_the_selected_id()
     {
         await Run(new { name = "Ocean", source = LightingEffectGuide.Sweep });
         var first = _store.List().Single();
@@ -646,9 +676,14 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         await Run(new { name = "Ocean", source = LightingEffectGuide.Rings });
         var second = _store.List().Single(e => e.Name == "Ocean");
         Assert.NotEqual(first.Id, second.Id);
-        // Editing "Sea" touches the first effect and "Ocean" the second.
-        Assert.Contains("\"replaced\"", (await Run(new { name = "sea", source = LightingEffectGuide.Beacon })).Text);
-        Assert.Contains("\"replaced\"", (await Run(new { name = "OCEAN", source = LightingEffectGuide.Sweep })).Text);
+        _jobs.TargetKey = WingmanSessionStore.EffectKey(first.Id);
+        Assert.True((await Edit(second, LightingEffectGuide.Sweep)).IsError);
+        Assert.True((await Run(new { name = "Ocean", source = LightingEffectGuide.Sweep })).IsError);
+        Assert.True((await Run(new { id = first.Id, source = LightingEffectGuide.Sweep })).IsError);
+        Assert.Contains("\"replaced\"", (await Edit(_store.Get(first.Id)!, LightingEffectGuide.Beacon)).Text);
+        Assert.EndsWith(LightingEffectGuide.Rings, _store.Get(second.Id)!.Frag);
+        _jobs.TargetKey = WingmanSessionStore.EffectKey(second.Id);
+        Assert.Contains("\"replaced\"", (await Edit(second, LightingEffectGuide.Sweep)).Text);
         Assert.Equal(2, _store.List().Count);
         Assert.EndsWith(LightingEffectGuide.Beacon, _store.Get(first.Id)!.Frag);
         Assert.EndsWith(LightingEffectGuide.Sweep, _store.Get(second.Id)!.Frag);
@@ -660,14 +695,14 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         var key = "custom:" + CreateLightingEffectTool.IdFor("Runner");
         Assert.False((await Run(new { name = "Runner", source = LightingEffectGuide.Sweep, apply = true })).IsError);
         Assert.Equal(key, _provider.GetSync());
-        var edit = await Run(new { name = "Runner", source = LightingEffectGuide.Rings });
+        var edit = await Edit(_store.List().Single(), LightingEffectGuide.Rings);
         using var doc = JsonDocument.Parse(edit.Text);
         Assert.True(doc.RootElement.GetProperty("applied").GetBoolean());
         Assert.Contains("running effect", doc.RootElement.GetProperty("note").GetString());
         // Not the running one: saved only.
         var other = await Run(new { name = "Bystander", source = LightingEffectGuide.Sweep });
         Assert.False(JsonDocument.Parse(other.Text).RootElement.GetProperty("applied").GetBoolean());
-        var again = await Run(new { name = "Bystander", source = LightingEffectGuide.Rings });
+        var again = await Edit(_store.Get(CreateLightingEffectTool.IdFor("Bystander"))!, LightingEffectGuide.Rings);
         using var againDoc = JsonDocument.Parse(again.Text);
         Assert.False(againDoc.RootElement.GetProperty("applied").GetBoolean());
         Assert.False(againDoc.RootElement.TryGetProperty("note", out _));
@@ -702,7 +737,7 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         _provider.SetSync(key);
         Assert.Equal(key, _provider.GetSync());
         Assert.False(_provider.IsRunningEffect(key));
-        var edit = await Run(new { name = "Dormant", source = LightingEffectGuide.Rings });
+        var edit = await Edit(_store.List().Single(), LightingEffectGuide.Rings);
         using var doc = JsonDocument.Parse(edit.Text);
         Assert.False(doc.RootElement.GetProperty("applied").GetBoolean());
         Assert.False(doc.RootElement.TryGetProperty("note", out _));
@@ -715,7 +750,8 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         Assert.Equal(CreateLightingEffectTool.IdFor("  Fire "), CreateLightingEffectTool.IdFor("fIRE"));
         await Run(new { name = "Fire", source = LightingEffectGuide.Sweep });
         var again = await Run(new { name = "  FIRE ", source = LightingEffectGuide.Rings });
-        Assert.Contains("\"replaced\"", again.Text);
+        Assert.True(again.IsError);
+        Assert.Contains("Conflict", again.Text);
         Assert.Single(_store.List());
     }
 
@@ -800,7 +836,7 @@ public sealed class CreateLightingEffectToolTests : IDisposable
     public void The_scope_advertises_it_with_a_short_description()
     {
         Assert.True(WingmanToolScope.Contains("create_lighting_effect"));
-        Assert.StartsWith("Saves a custom", WingmanToolScope.DescriptionFor(_tool));
+        Assert.Contains("expected_revision", WingmanToolScope.DescriptionFor(_tool));
     }
 
     [Fact]
@@ -836,7 +872,7 @@ public sealed class CreateLightingEffectToolTests : IDisposable
         Assert.Single(sessions.Get(sessionKey).Recent(10));
 
         // Replacing the existing effect preserves its live chat history.
-        var replaced = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { name = "Aurora", source = LightingEffectGuide.Sweep }), CancellationToken.None);
+        var replaced = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { id, expected_revision = _store.Get(id)!.EditRevision, source = LightingEffectGuide.Sweep }), CancellationToken.None);
         Assert.False(replaced.IsError, replaced.Text);
         Assert.Equal(new[] { "live" }, sessions.Get(sessionKey).Recent(10).Select(e => e.Id));
     }

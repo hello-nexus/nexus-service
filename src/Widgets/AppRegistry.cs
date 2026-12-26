@@ -223,7 +223,7 @@ public sealed class AppRegistry
                     Manifest = manifest,
                     Source = root.Source,
                     Origin = origin,
-                    ContentHash = origin is AppOrigin.Local or AppOrigin.Unverified ? ComputeContentHash(dir) : null,
+                    ContentHash = origin is AppOrigin.Local or AppOrigin.Unverified or AppOrigin.Wingman ? ComputeContentHash(dir) : null,
                 };
                 snap.Entries.TryAdd(manifest.Id, entry);
             }

@@ -411,6 +411,7 @@ public sealed class WingmanService
             var history = WingmanPrompt.BuildContext(target.Recent(WingmanPrompt.MaxContextExchanges * 2), limitAge: sessionId is null);
             var snapshot = await BuildSnapshotAsync(jobCts.Token).ConfigureAwait(false);
             snapshot = WithSessionTarget(snapshot, sessionId);
+            _gate.TargetKey = sessionId;
             var authoringToken = provider.SupportsAuthoring ? _gate.Open() : null;
             var job = new WingmanJob(
                 text.Trim(), WingmanPrompt.For(provider.SupportsAuthoring), history, model, effort, _tools, snapshot,

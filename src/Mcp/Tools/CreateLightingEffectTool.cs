@@ -102,8 +102,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
 
     public string Description =>
         "Saves a custom animated lighting effect from GLSL fragment shader code you write, and optionally applies it. " +
-        "Call with no source first to get the authoring guide (uniforms, helpers, limits, examples); with only the name of an effect you made, it also returns that effect's current source, sliders and color pickers for editing. An effect can give the user color pickers (a color wheel) and sliders. Use it only when no listed effect " +
-        "fits the request. A refused shader returns the error: fix the code and call again with the same name.";
+        "Read the selected id without source to get the guide, source and revision. Edit with that id, expected_revision and full source. Refetch on conflict. Omit id only for a new effect.";
 
     public McpCapability Capability => McpCapability.Lighting;
     public bool ReadOnly => false;
@@ -144,7 +143,9 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
 
     public string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{" +
-        "\"name\":{\"type\":\"string\",\"description\":\"Effect name shown to the user, at most 40 characters. Reusing a name you made earlier replaces that effect; the name alone, with no source, returns that effect's current source to edit.\"}," +
+        "\"id\":{\"type\":\"string\",\"description\":\"Selected Wingman effect id. Omit source to read its current revision and code.\"}," +
+        "\"expected_revision\":{\"type\":\"string\",\"description\":\"Required for edits. Copy revision from the last read of this id.\"}," +
+        "\"name\":{\"type\":\"string\",\"description\":\"Required for creation. On edit omit to keep the current name.\"}," +
         "\"source\":{\"type\":\"string\",\"description\":\"GLSL after the standard header: uniform declarations, helper functions and void main(). Omit to get the guide.\"}," +
         "\"apply\":{\"type\":\"boolean\",\"description\":\"true applies the effect to every synced device right after saving.\"}" +
         "},\"additionalProperties\":false}";
@@ -152,11 +153,41 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
     public async Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
     {
         var source = McpArgs.StringArg(args, "source");
+        var selected = McpArgs.StringArg(args, "id");
+        var expected = McpArgs.StringArg(args, "expected_revision");
+        var requestedName = McpArgs.StringArg(args, "name");
+        if (!_store.EnsureAvailable()) return McpToolExecutionResult.Error(CustomEffectStore.UnavailableMessage);
+        CustomEffectEntry? own = null;
+        if (selected is not null)
+        {
+            if (!selected.StartsWith(IdPrefix, StringComparison.Ordinal) || !_jobs.CanEdit(WingmanSessionStore.EffectKey(selected))
+                || (own = _store.Get(selected)) is null)
+            {
+                return Conflict();
+            }
+        }
         if (string.IsNullOrWhiteSpace(source))
         {
-            return McpToolExecutionResult.Ok(GuideFor(McpArgs.StringArg(args, "name")));
+            if (own is null && _jobs.TargetKey is { } target && WingmanSessionStore.EffectIdOf(target) is { } effectId)
+            {
+                return effectId.StartsWith(IdPrefix, StringComparison.Ordinal) && _store.Get(effectId) is { } current
+                    ? McpToolExecutionResult.Ok(GuideFor(current, null)) : Conflict();
+            }
+            return McpToolExecutionResult.Ok(GuideFor(own, requestedName));
         }
-        var name = (McpArgs.StringArg(args, "name") ?? "").Trim();
+        if (own is null)
+        {
+            if ((_jobs.TargetKey is { } keyTarget && !WingmanSessionStore.IsEffectDraft(keyTarget))
+                || (args is { ValueKind: JsonValueKind.Object } obj && (obj.TryGetProperty("id", out _) || obj.TryGetProperty("expected_revision", out _))))
+            {
+                return Conflict();
+            }
+        }
+        else if (string.IsNullOrWhiteSpace(expected) || own.EditRevision != expected)
+        {
+            return Conflict();
+        }
+        var name = (requestedName ?? own?.Name ?? "").Trim();
         if (name.Length == 0 || name.Any(char.IsControl) || AppActionHelpers.HasInvisibleFormat(name))
         {
             return McpToolExecutionResult.Error("'name' is required: plain text, no control or invisible characters.");
@@ -166,12 +197,6 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
             return McpToolExecutionResult.Error("Do not write #version or the header; the tool adds it. Start with your uniform declarations or helper functions.");
         }
 
-        // Availability first: the lookups below read the store, which may be recovering.
-        if (!_store.EnsureAvailable())
-        {
-            return McpToolExecutionResult.Error(CustomEffectStore.UnavailableMessage);
-        }
-        var own = FindOwn(name);
         var id = own?.Id ?? FreshId(name);
         var controls = CodeEffectRecipe.FromSource(source);
         if (controls.Error is not null)
@@ -195,9 +220,11 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         if (!existed && _store.List().Count(e => e.Id.StartsWith(IdPrefix, StringComparison.Ordinal)) >= MaxEffects)
         {
             return McpToolExecutionResult.Error(
-                $"Nothing was saved: you already have {MaxEffects} custom effects. Reuse the name of one you made to replace it, or ask the user to delete one on the Lighting page.");
+                $"Nothing was saved: you already have {MaxEffects} custom effects. Edit an existing id, or ask the user to delete one on the Lighting page.");
         }
-        var (entry, error, created) = _store.Put(id, name, recipe, frag);
+        ct.ThrowIfCancellationRequested();
+        var (entry, error, created) = _store.Put(id, name, recipe, frag, expectedRevision: expected ?? "");
+        if (error == CustomEffectStore.RevisionConflict) return Conflict();
         if (entry is null)
         {
             return McpToolExecutionResult.Error(
@@ -206,6 +233,7 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         // A new effect reusing the id of a deleted one must start with an empty, writable session so a draft can attach to it.
         if (created)
         {
+            _jobs.BindDraft(WingmanSessionStore.EffectKey(id));
             _sessions?.Reset(WingmanSessionStore.EffectKey(id));
         }
         var key = ShaderLibrary.CustomPrefix + id;
@@ -229,6 +257,8 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
             w.WriteString("key", key);
             w.WriteString("name", entry.Name);
             w.WriteString("status", created ? "created" : "replaced");
+            w.WriteString("id", entry.Id);
+            w.WriteString("revision", entry.EditRevision);
             w.WriteBoolean("applied", applied);
             if (applyNote is not null)
             {
@@ -237,12 +267,13 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         }));
     }
 
-    /// <summary>The guide, and for the name of an effect Wingman already made, its current source and sliders after it.</summary>
-    private string GuideFor(string? name)
+    private static McpToolExecutionResult Conflict() => McpToolExecutionResult.Error(
+        "Conflict. Nothing was saved. Refetch the selected effect with create_lighting_effect(id) without source, then reapply the changes with its id and new expected_revision. Never retry by name.");
+
+    private string GuideFor(CustomEffectEntry? entry, string? name)
     {
-        _store.EnsureAvailable();
         var trimmed = (name ?? "").Trim();
-        var entry = trimmed.Length == 0 ? null : FindOwn(trimmed);
+        entry ??= trimmed.Length == 0 ? null : FindOwn(trimmed);
         if (entry is null)
         {
             return trimmed.Length == 0
@@ -252,7 +283,8 @@ public sealed class CreateLightingEffectTool : IWingmanOnlyTool
         var own = ModelSource(entry.Frag);
         var controls = CodeEffectRecipe.FromSource(own);
         var text = new StringBuilder(LightingEffectGuide.Text);
-        text.Append("\n\nEDITING \"").Append(entry.Name).Append("\": change the source below and call create_lighting_effect again with this same name and the full new source. ");
+        text.Append("\n\nEDITING \"").Append(entry.Name).Append("\". id: ").Append(entry.Id)
+            .Append(", revision: ").Append(entry.EditRevision).Append(". Send this id, expected_revision and the full changed source. ");
         text.Append("Sliders now: ");
         text.Append(controls.Error is not null ? "could not be read (" + controls.Error + ")" : controls.Params.Count == 0 ? "none" : string.Join(", ", controls.Params.Select(p => $"{p.Name} {p.Min:0.###} to {p.Max:0.###}, default {p.Def:0.###}")));
         if (controls.Colors.Count > 0)

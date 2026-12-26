@@ -10,8 +10,9 @@ using Nexus.Service.Sockets;
 
 namespace Nexus.Service.Widgets.Wingman;
 
-public sealed record WingmanWidgetWriteResult(bool Ok, string? Id, string? Version, IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings, bool NameTaken = false, bool NotFound = false)
+public sealed record WingmanWidgetWriteResult(bool Ok, string? Id, string? Version, IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings, bool NameTaken = false, bool NotFound = false, bool Conflict = false)
 {
+    public static WingmanWidgetWriteResult Stale() => new(false, null, null, new[] { "Conflict. Refetch the selected widget with list_widgets(id) and reapply the requested changes to that revision." }, Array.Empty<string>(), Conflict: true);
     public static WingmanWidgetWriteResult Missing(string error) => new(false, null, null, new[] { error }, Array.Empty<string>(), NotFound: true);
     public static WingmanWidgetWriteResult Taken(string error) => new(false, null, null, new[] { error }, Array.Empty<string>(), true);
     public static WingmanWidgetWriteResult Fail(params string[] errors) => new(false, null, null, errors, Array.Empty<string>());
@@ -126,7 +127,7 @@ public sealed class WingmanWidgetStore
         return new WingmanWidgetWriteResult(true, id, "1.0.0", Array.Empty<string>(), validation.Warnings);
     }
 
-    public WingmanWidgetWriteResult Update(string id, WingmanWidgetSpec patch, bool renameOnly = false)
+    public WingmanWidgetWriteResult Update(string id, WingmanWidgetSpec patch, bool renameOnly = false, string? expectedRevision = null)
     {
         var root = _root();
         if (root is null) return WingmanWidgetWriteResult.Fail("No data directory is available for widgets.");
@@ -134,6 +135,8 @@ public sealed class WingmanWidgetStore
         // the same version and an update cannot resurrect a widget a delete just removed.
         lock (_gate)
         {
+            if (expectedRevision is not null && (!TryGet(id, out var current) || current.ContentHash != expectedRevision))
+                return WingmanWidgetWriteResult.Stale();
             if (!TryGet(id, out var entry)) return WingmanWidgetWriteResult.Missing($"No Wingman widget '{id}'. Call list_widgets for the ids.");
             WingmanWidgetSpec merged;
             try
@@ -229,6 +232,7 @@ public sealed class WingmanWidgetStore
             Id = entry.Id,
             Name = entry.Manifest.Name,
             Version = entry.Manifest.Version,
+            Revision = entry.ContentHash,
             Sizes = new List<string>(entry.Manifest.Sizes),
             DefaultSize = entry.Manifest.DefaultSize,
             SensorsRead = new List<string>(caps.SensorsRead),
@@ -324,8 +328,7 @@ public sealed class WingmanWidgetStore
         {
             Name = patch.Name ?? m.Name,
             Sizes = patch.Sizes ?? new List<string>(m.Sizes),
-            // A new size list drops the old default unless the patch names one.
-            DefaultSize = patch.DefaultSize ?? (patch.Sizes is null ? m.DefaultSize : null),
+            DefaultSize = patch.DefaultSize ?? (patch.Sizes is null || (m.DefaultSize is { } size && patch.Sizes.Contains(size)) ? m.DefaultSize : null),
             Page = patch.Page ?? m.Page,
             SensorsRead = patch.SensorsRead ?? new List<string>(caps.SensorsRead),
             NetFetch = patch.NetFetch ?? new List<string>(caps.NetFetch),
@@ -365,6 +368,7 @@ public sealed class WingmanWidgetStore
             Id = id,
             Name = spec.Name!.Trim(),
             Version = version,
+            WingmanRevision = Guid.NewGuid().ToString("N"),
             Author = new AppManifestAuthor { Name = "Wingman" },
             Runtime = "sdk",
             Surfaces = spec.Page == true ? new List<string> { "cell", "page" } : new List<string> { "cell" },

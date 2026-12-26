@@ -84,7 +84,7 @@ public sealed class WingmanWidgetToolsTests : IDisposable
         Assert.Empty(_store.Entries());
 
         Assert.False((await Call("create_widget", CreateArgs())).IsError);
-        var update = await Call("update_widget", new { id = "local.wingman.cpu-chart", sizes = new[] { "1x1" } });
+        var update = await Call("update_widget", new { id = "local.wingman.cpu-chart", expected_revision = _store.Entries().Single().ContentHash, sizes = new[] { "1x1" } });
         Assert.True(update.IsError);
         Assert.Contains("1x1", update.Text);
 
@@ -180,13 +180,72 @@ public sealed class WingmanWidgetToolsTests : IDisposable
     public async Task Update_bumps_the_version_and_list_returns_the_source_for_one_id()
     {
         await Call("create_widget", CreateArgs());
-        var updated = await Call("update_widget", new { id = "local.wingman.cpu-chart", code = WingmanWidgetValidatorTests.GoodCode + "// edit\n" });
+        var updated = await Call("update_widget", new { id = "local.wingman.cpu-chart", expected_revision = _store.Entries().Single().ContentHash, code = WingmanWidgetValidatorTests.GoodCode + "// edit\n" });
         Assert.False(updated.IsError, updated.Text);
         Assert.Contains("1.0.1", updated.Text);
         using var one = JsonDocument.Parse((await Call("list_widgets", new { id = "local.wingman.cpu-chart" })).Text);
         Assert.Contains("// edit", one.RootElement.GetProperty("code").GetString());
         using var all = JsonDocument.Parse((await Call("list_widgets", new { })).Text);
         Assert.Equal(1, all.RootElement.GetProperty("widgets").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task List_round_trips_the_editable_spec_and_a_host_patch_preserves_every_other_field()
+    {
+        var args = (Dictionary<string, object?>)CreateArgs(new Dictionary<string, object>
+        {
+            ["sensors.read"] = new[] { "cpu.*" }, ["net.fetch"] = new[] { "a.example.com" },
+            ["dispatch"] = new[] { "lighting.setColor" }, ["appData"] = true,
+        });
+        args["sizes"] = new[] { "2x2", "4x2" };
+        args["default_size"] = "4x2";
+        args["page"] = true;
+        args["settings"] = new[] { new { key = "sensor", type = "sensor", filter = "cpu.*", label = "CPU" } };
+        args["place"] = true;
+        Assert.False((await Call("create_widget", args)).IsError);
+        var id = _store.Entries().Single().Id;
+        var tile = _config.Load().Panel.DashboardLayout!.Pages.SelectMany(p => p.Widgets).Single(w => w.Type == "app:" + id);
+        tile.Config = new() { ["sensor"] = JsonSerializer.SerializeToElement("private-selection") };
+        var listing = await Call("list_widgets", new { id });
+        Assert.DoesNotContain("private-selection", listing.Text);
+        using var read = JsonDocument.Parse(listing.Text);
+        var widget = read.RootElement.GetProperty("widget");
+        var patch = new Dictionary<string, object?> { ["id"] = id, ["expected_revision"] = widget.GetProperty("revision"), ["code"] = read.RootElement.GetProperty("code") };
+        foreach (var key in new[] { "name", "page", "sizes", "default_size", "capabilities", "settings" }) patch[key] = widget.GetProperty(key);
+        Assert.False((await Call("update_widget", patch)).IsError);
+        var revision = _store.Entries().Single().ContentHash;
+        var update = await Call("update_widget", new { id, expected_revision = revision, capabilities = new Dictionary<string, object> { ["net.fetch"] = new[] { "b.example.com" } } });
+        Assert.False(update.IsError, update.Text);
+        var m = _store.Entries().Single().Manifest;
+        Assert.Equal("4x2", m.DefaultSize);
+        Assert.True(m.Page);
+        Assert.Equal("cpu.*", Assert.Single(m.Settings).Filter);
+        Assert.Equal("cpu.*", Assert.Single(m.Capabilities.SensorsRead));
+        Assert.Equal("b.example.com", Assert.Single(m.Capabilities.NetFetch));
+        Assert.Equal("lighting.setColor", Assert.Single(m.Capabilities.Dispatch));
+        Assert.True(m.Capabilities.AppData);
+        Assert.Equal("private-selection", tile.Config["sensor"].GetString());
+    }
+
+    [Fact]
+    public async Task An_edit_requires_the_selected_id_and_exact_revision_even_after_recreation()
+    {
+        await Call("create_widget", CreateArgs());
+        var original = _store.Entries().Single();
+        var id = original.Id;
+        var edit = new { id, expected_revision = original.ContentHash, name = "Changed" };
+        Assert.True((await Call("update_widget", new { id, name = "No revision" })).IsError);
+        _gate.TargetKey = "local.wingman.other";
+        Assert.Contains("conflict", (await Call("update_widget", edit)).Text);
+        _gate.TargetKey = id;
+        Assert.False((await Call("update_widget", edit)).IsError);
+        Assert.Contains("list_widgets", (await Call("update_widget", edit)).Text);
+        Assert.True(_store.Delete(id).Ok);
+        _gate.TargetKey = null;
+        await Call("create_widget", CreateArgs());
+        Assert.NotEqual(original.ContentHash, _store.Entries().Single().ContentHash);
+        Assert.True((await Call("update_widget", edit)).IsError);
+        Assert.Equal("CPU Chart", _store.Entries().Single().Manifest.Name);
     }
 
     [Fact]

@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Nexus.Service.Mcp.Tools;
 using Nexus.Service.Models.Widgets;
 using Nexus.Service.Panel.Streams;
+using Nexus.Service.Serialization;
 using Nexus.Service.Widgets;
 using Nexus.Service.Widgets.Wingman;
 using Nexus.Service.Wingman;
@@ -18,7 +19,7 @@ namespace Nexus.Service.Mcp.Widgets;
 /// <summary>Shared plumbing for the widget authoring tools: the provider gate, argument parsing and JSON results.</summary>
 public abstract class WidgetToolBase : IWingmanAuthoringTool
 {
-    private readonly WingmanAuthoringGate _gate;
+    protected readonly WingmanAuthoringGate _gate;
 
     protected WidgetToolBase(WingmanAuthoringGate gate)
     {
@@ -86,7 +87,7 @@ public abstract class WidgetToolBase : IWingmanAuthoringTool
         return Encoding.UTF8.GetString(stream.ToArray());
     }
 
-    protected static void WriteList(Utf8JsonWriter w, string name, IEnumerable<string> items)
+    internal static void WriteList(Utf8JsonWriter w, string name, IEnumerable<string> items)
     {
         w.WriteStartArray(name);
         foreach (var item in items)
@@ -106,7 +107,8 @@ public abstract class WidgetToolBase : IWingmanAuthoringTool
             {
                 WriteList(w, "warnings", result.Warnings);
             }
-            w.WriteString("hint", "Fix every error and call the tool again with the corrected fields.");
+            if (result.Conflict) w.WriteString("error", "conflict");
+            else w.WriteString("hint", "Fix every error and call the tool again with the corrected fields.");
         });
         return McpToolExecutionResult.Error(text);
     }
@@ -193,11 +195,6 @@ public abstract class WidgetToolBase : IWingmanAuthoringTool
                     break;
             }
         }
-        // The omitted lists mean "none", not "unchanged", when capabilities is sent.
-        spec.SensorsRead ??= new List<string>();
-        spec.NetFetch ??= new List<string>();
-        spec.Dispatch ??= new List<string>();
-        spec.AppData ??= false;
     }
 
     private static List<AppManifestSettingEntry>? ParseSettings(JsonElement settings, List<string> errors)
@@ -220,6 +217,7 @@ public abstract class WidgetToolBase : IWingmanAuthoringTool
                 Key = McpArgs.StringArg(item, "key") ?? "",
                 Type = McpArgs.StringArg(item, "type") ?? "",
                 Label = McpArgs.StringArg(item, "label"),
+                Filter = McpArgs.StringArg(item, "filter"),
                 Min = McpArgs.NumberArg(item, "min"),
                 Max = McpArgs.NumberArg(item, "max"),
                 Step = McpArgs.NumberArg(item, "step"),
@@ -315,11 +313,14 @@ public sealed class CreateWidgetTool : WidgetToolBase
         {
             return Task.FromResult(Failure(new WingmanWidgetWriteResult(false, null, null, parseErrors, Array.Empty<string>())));
         }
+        if (_gate.TargetKey is { } key && !WingmanSessionStore.IsWidgetDraft(key))
+            return Task.FromResult(Failure(WingmanWidgetWriteResult.Stale()));
         var result = _store.Create(McpArgs.StringArg(args, "id"), spec);
         if (!result.Ok)
         {
             return Task.FromResult(Failure(result));
         }
+        _gate.BindDraft(result.Id!);
         WingmanPlacementResult? placement = null;
         if (HasTrue(args, "place") && _store.TryGet(result.Id!, out var entry))
         {
@@ -343,26 +344,25 @@ public sealed class UpdateWidgetTool : WidgetToolBase
 
     public override string Name => "update_widget";
     public override string Title => "Update Widget";
-    public override string Description => "Changes a Wingman widget. Send only the fields to change; 'capabilities', when sent, replaces the whole capability set. The version is bumped automatically. Existing host approvals carry over; only hosts it newly adds wait for the user's approval. Changed 'code' must still call usePreview() and draw fixed sample values when it is true.";
+    public override string Description => "Edit the selected id with expected_revision from list_widgets(id). On conflict refetch and reapply. Omitted fields and capability keys stay unchanged. The version is bumped automatically. Existing host approvals carry over; only hosts it newly adds wait for the user's approval. Changed 'code' must still call usePreview() and draw fixed sample values when it is true.";
     public override bool ReadOnly => false;
 
     public override string InputSchemaJson =>
-        "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}," + SpecSchemaProperties + "},\"required\":[\"id\"],\"additionalProperties\":false}";
+        "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"expected_revision\":{\"type\":\"string\"}," + SpecSchemaProperties + "},\"required\":[\"id\",\"expected_revision\"],\"additionalProperties\":false}";
 
     protected override Task<McpToolExecutionResult> RunAsync(JsonElement? args, CancellationToken ct)
     {
         var id = McpArgs.StringArg(args, "id");
-        if (string.IsNullOrWhiteSpace(id))
-        {
-            return Task.FromResult(McpToolExecutionResult.Error("'id' is required. Call list_widgets for the ids."));
-        }
+        var expected = McpArgs.StringArg(args, "expected_revision");
+        if (string.IsNullOrWhiteSpace(id) || !_gate.CanEdit(id) || string.IsNullOrWhiteSpace(expected))
+            return Task.FromResult(Failure(WingmanWidgetWriteResult.Stale()));
         var parseErrors = new List<string>();
         var spec = ParseSpec(args, parseErrors);
         if (parseErrors.Count > 0)
         {
             return Task.FromResult(Failure(new WingmanWidgetWriteResult(false, id, null, parseErrors, Array.Empty<string>())));
         }
-        var result = _store.Update(id, spec);
+        var result = _store.Update(id, spec, expectedRevision: expected);
         return Task.FromResult(result.Ok
             ? McpToolExecutionResult.Ok(WidgetResults.Written(_store, result, null))
             : Failure(result));
@@ -380,7 +380,7 @@ public sealed class ListWidgetsTool : WidgetToolBase
 
     public override string Name => "list_widgets";
     public override string Title => "List Widgets";
-    public override string Description => "Lists the widgets Wingman made with version, sizes and which internet hosts are approved or waiting for approval. With 'id', also returns that widget's current source.";
+    public override string Description => "Lists editable widget specs and revisions without user settings. With id, also returns the source. Refetch before editing.";
     public override bool ReadOnly => true;
     public override string InputSchemaJson => "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"additionalProperties\":false}";
 
@@ -396,7 +396,7 @@ public sealed class ListWidgetsTool : WidgetToolBase
             return Task.FromResult(McpToolExecutionResult.Ok(Json(w =>
             {
                 w.WritePropertyName("widget");
-                WidgetResults.WriteDto(w, _store.ToDto(one));
+                WidgetResults.WriteDto(w, _store.ToDto(one), one.Manifest);
                 w.WriteString("code", _store.ReadCode(one) ?? "");
                 WidgetResults.WriteRecordedErrors(w, _store, one.Id);
             })));
@@ -406,7 +406,7 @@ public sealed class ListWidgetsTool : WidgetToolBase
             w.WriteStartArray("widgets");
             foreach (var entry in _store.Entries())
             {
-                WidgetResults.WriteDto(w, _store.ToDto(entry));
+                WidgetResults.WriteDto(w, _store.ToDto(entry), entry.Manifest);
             }
             w.WriteEndArray();
         })));
@@ -810,6 +810,7 @@ internal static class WidgetResults
             if (result.Id is not null && store.TryGet(result.Id, out var entry))
             {
                 var dto = store.ToDto(entry);
+                w.WriteString("revision", dto.Revision);
                 if (dto.Pending.Hosts.Count > 0)
                 {
                     w.WriteString("approvalNeeded", "These internet hosts stay inert until the user approves them in Nexus. Tell the user.");
@@ -822,12 +823,23 @@ internal static class WidgetResults
         return Encoding.UTF8.GetString(stream.ToArray());
     }
 
-    public static void WriteDto(Utf8JsonWriter w, WingmanWidgetDto dto)
+    public static void WriteDto(Utf8JsonWriter w, WingmanWidgetDto dto, AppManifest manifest)
     {
         w.WriteStartObject();
         w.WriteString("id", dto.Id);
         w.WriteString("name", dto.Name);
         w.WriteString("version", dto.Version);
+        w.WriteString("revision", dto.Revision);
+        w.WriteString("default_size", dto.DefaultSize);
+        w.WriteBoolean("page", manifest.Page);
+        w.WritePropertyName("settings");
+        JsonSerializer.Serialize(w, manifest.Settings, AppJsonContext.Default.ListAppManifestSettingEntry);
+        w.WriteStartObject("capabilities");
+        WidgetToolBase.WriteList(w, "sensors.read", dto.SensorsRead);
+        WidgetToolBase.WriteList(w, "net.fetch", dto.Requested.Hosts);
+        WidgetToolBase.WriteList(w, "dispatch", dto.Requested.Actions);
+        w.WriteBoolean("appData", dto.AppData);
+        w.WriteEndObject();
         w.WriteStartArray("sizes");
         foreach (var size in dto.Sizes)
         {

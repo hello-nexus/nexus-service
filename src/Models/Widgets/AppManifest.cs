@@ -24,6 +24,11 @@ public sealed class AppManifest
     [JsonPropertyName("version")]
     public string Version { get; set; } = "";
 
+    // A recreated widget can have identical code, slug and version.
+    [JsonPropertyName("wingmanRevision")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WingmanRevision { get; set; }
+
     [JsonPropertyName("description")]
     public string? Description { get; set; }
 

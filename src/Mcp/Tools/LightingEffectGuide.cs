@@ -51,7 +51,7 @@ internal static class LightingEffectGuide
 
     internal static readonly string Text =
         "create_lighting_effect: write a GLSL fragment shader; it becomes a custom effect the user can pick on the Lighting page.\n" +
-        "Use it only when no listed effect fits. Call again with name + source (+ apply:true to run it now). A refused shader returns the error; fix it and resend the same name (it replaces your earlier one).\n\n" +
+        "Use it only when no listed effect fits. Call again with name + source (+ apply:true to run it now). A refused shader returns the error; fix it and retry the same request.\n\n" +
         "WHAT YOU WRITE: only what follows the header below. Never write #version, or redeclare anything in the header.\n" +
         "Header, already provided: out vec4 fragColor; uniform vec2 u_resolution; uniform float u_time (seconds); " +
         "u_speed (-2..2, default 1, negative runs in reverse; the user's speed slider); u_hue, u_colorize, u_saturation, u_contrast (the user's color controls); " +
@@ -70,7 +70,7 @@ internal static class LightingEffectGuide
         $"Every other uniform with a hint_range becomes a slider on the effect; keep sliders and color pickers together to at most {CodeEffectRecipe.MaxParams} in all (a color picker counts as one; the limit is hard, more is refused), names u_ then a letter then letters, digits or underscores, min below max. Only a single float uniform (not an array or vector) can have a hint_range, each declared alone on its line.\n" +
         "Make every other rate and strength a slider the user can tune, such as strobe rate, intensity and width, instead of a fixed number in the code. u_speed already is the speed slider, so do not add another for overall speed.\n" +
         "SAFETY: no full-field flashing faster than 3 times a second; prefer flashing a part of the picture, and put any strobe rate behind a slider whose default is slow and safe and whose maximum is also at most 3 per second.\n" +
-        "EDITING: call create_lighting_effect with only the name of an effect you made to get its current source, sliders and color pickers back, then send the full changed source with that same name.\n\n" +
+        "EDITING: read the selected id without source. Send id, expected_revision (the revision you read) and full changed source. On conflict refetch by id before reapplying changes.\n\n" +
         "LIMITS (the same checks the Lighting Studio save runs; a violation is refused with its message):\n" +
         $"- ASCII only; header plus source at most {CustomEffectStore.MaxFragBytes} characters; name at most {CustomEffectStore.MaxNameLength} characters; you can keep at most {CreateLightingEffectTool.MaxEffects} effects.\n" +
         "- No # directives (#define, #if, #extension). No while or do. No inout or out parameters. No function prototypes: define a function before you call it.\n" +

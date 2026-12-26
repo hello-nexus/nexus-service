@@ -20,6 +20,16 @@ public sealed class WingmanAuthoringGate
     private volatile string? _jobToken;
     private int _rendersUsed;
 
+    // The session pins edit tools to one item even when the model supplies another valid id.
+    internal string? TargetKey { get; set; }
+
+    internal bool CanEdit(string key) => TargetKey is null || TargetKey == key;
+
+    internal void BindDraft(string key)
+    {
+        if (TargetKey is { } draft && WingmanSessionStore.IsDraft(draft)) TargetKey = key;
+    }
+
     public bool Active => _jobToken is not null;
 
     /// <summary>Opens the gate for one job and returns its token.</summary>
@@ -32,7 +42,11 @@ public sealed class WingmanAuthoringGate
         return token;
     }
 
-    public void Close() => _jobToken = null;
+    public void Close()
+    {
+        _jobToken = null;
+        TargetKey = null;
+    }
 
     /// <summary>Takes <paramref name="count"/> renders from this job's budget; false (and nothing taken) when fewer than that remain.</summary>
     public bool TryUseRenders(int count, int max)

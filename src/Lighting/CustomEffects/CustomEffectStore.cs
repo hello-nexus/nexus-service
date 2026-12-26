@@ -18,6 +18,10 @@ public sealed class CustomEffectEntry
     public string Recipe { get; set; } = "";
     public string Frag { get; set; } = "";
     public long UpdatedAt { get; set; }
+    // UpdatedAt alone can repeat after deleting and recreating the last effect.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Revision { get; set; }
+    internal string EditRevision => Revision ?? UpdatedAt.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>The marketplace listing this effect was downloaded from or published as; null when it has no link.</summary>
     public string? MarketId { get; set; }
@@ -532,7 +536,7 @@ public sealed class CustomEffectStore
 
     /// <summary>Insert or replace. Returns the saved entry, whether it was newly created (computed atomically under the store lock), or an error message when the entry cap rejects a new id.</summary>
     /// <remarks>A null <paramref name="marketId"/> or <paramref name="marketAuthor"/> keeps the stored value, so a Studio re-save does not drop the link.</remarks>
-    public (CustomEffectEntry? Entry, string? Error, bool Created) Put(string id, string name, string recipe, string frag, string? marketId = null, string? marketAuthor = null, bool? downloaded = null)
+    public (CustomEffectEntry? Entry, string? Error, bool Created) Put(string id, string name, string recipe, string frag, string? marketId = null, string? marketAuthor = null, bool? downloaded = null, string? expectedRevision = null)
     {
         CustomEffectEntry saved;
         bool created;
@@ -547,6 +551,13 @@ public sealed class CustomEffectStore
             var next = new List<CustomEffectEntry>(_entries);
             var idx = next.FindIndex(x => x.Id == id);
             created = idx < 0;
+            // An empty expected revision means create only. Other callers retain their unconditional Put.
+            if (expectedRevision is not null &&
+                ((created ? "" : next[idx].EditRevision) != expectedRevision ||
+                 next.Any(e => e.Id != id && NameKey(e.Name) == NameKey(name))))
+            {
+                return (null, RevisionConflict, false);
+            }
             if (created && next.Count >= MaxEntries)
             {
                 return (null, $"at most {MaxEntries} custom effects", false);
@@ -558,6 +569,7 @@ public sealed class CustomEffectStore
                 Name = name.Trim(),
                 Recipe = recipe ?? "",
                 Frag = frag,
+                Revision = NewRevision(id),
                 UpdatedAt = Math.Max(_clock(), next.Count == 0 ? 0 : next.Max(x => x.UpdatedAt) + 1),
                 MarketId = clearLink ? null : marketId ?? (created ? null : next[idx].MarketId),
                 MarketAuthor = clearLink ? null : marketAuthor ?? (created ? null : next[idx].MarketAuthor),
@@ -580,6 +592,10 @@ public sealed class CustomEffectStore
         return (Clone(saved), null, created);
     }
 
+    private static string? NewRevision(string id) =>
+        id.StartsWith(Mcp.Tools.CreateLightingEffectTool.IdPrefix, StringComparison.Ordinal) ? Guid.NewGuid().ToString("N") : null;
+
+    internal const string RevisionConflict = "conflict";
     public const string NameTakenMessage = "another effect already uses this name";
 
     /// <summary>Changes only the name of a stored effect: its source, recipe and market link are untouched. Missing is true when no such effect exists.</summary>
@@ -605,6 +621,7 @@ public sealed class CustomEffectStore
             var next = new List<CustomEffectEntry>(_entries);
             var saved = Clone(next[idx]);
             saved.Name = name.Trim();
+            saved.Revision = NewRevision(id);
             saved.UpdatedAt = Math.Max(_clock(), next.Max(x => x.UpdatedAt) + 1);
             next[idx] = saved;
             Write(next, _skipped);
@@ -722,6 +739,7 @@ public sealed class CustomEffectStore
         Recipe = e.Recipe,
         Frag = e.Frag,
         UpdatedAt = e.UpdatedAt,
+        Revision = e.Revision,
         MarketId = e.MarketId,
         MarketAuthor = e.MarketAuthor,
         Downloaded = e.Downloaded,
