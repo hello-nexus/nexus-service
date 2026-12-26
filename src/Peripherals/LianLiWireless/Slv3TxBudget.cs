@@ -17,8 +17,9 @@ internal sealed class Slv3TxBudget
     // The TX accepts writes far faster than the air carries them and drops the excess: two chains sustaining 258/s
     // lost every window, 193/s landed (Y70 USBPcap, 2026-10-04). Seven chains sent 313/s at once after a busy spell
     // and the receiver went deaf (weebba_, 2026-12-09).
-    // The limit is for lighting payloads. Control frames (bind, fan speed, clock sync, AIO) are counted separately, are not
-    // limited and never wait, so the total can be higher. Only the stricter limit near a resend counts both.
+    // Only lighting waits for the limit. Control frames (bind, fan speed, clock sync, AIO) never wait, so the total can be
+    // higher, but those in the booked count (Count) take room from uploads and live frames. The count of payloads really
+    // written leaves them out, except near a resend.
     internal const int PayloadsPerSecond = 180;
     internal const int WindowMs = 1000;
     // Room a resend leaves for control frames.
