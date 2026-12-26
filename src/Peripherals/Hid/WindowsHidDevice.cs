@@ -17,10 +17,12 @@ namespace Nexus.Service.Peripherals.Hid;
 public sealed class WindowsHidDevice : IHidDevice, IHidFeatureCaps
 {
     private const int ERROR_IO_PENDING = 997;
+    private const int ERROR_OPERATION_ABORTED = 995;
     private const uint WAIT_OBJECT_0 = 0x0;
     private const uint WAIT_TIMEOUT = 0x102;
     private const uint WAIT_FAILED = 0xFFFFFFFF;
     private const int WaitAbandonedCode = -3;
+    private const int ZeroTransferErrorCode = -2;
 
     private const int WriteTimeoutMs = 1000;
     private const int ERROR_TIMEOUT = 1460;
@@ -224,15 +226,17 @@ public sealed class WindowsHidDevice : IHidDevice, IHidFeatureCaps
                 var waitError = wait == WAIT_FAILED ? Marshal.GetLastWin32Error() : 0;
                 if (wait != WAIT_OBJECT_0)
                 {
-                    NativeApi.CancelIo(_handle);
-                    NativeApi.GetOverlappedResult(_handle, &ov, out _, true);
-                    Volatile.Write(ref _lastWriteError, wait switch
-                    {
-                        WAIT_TIMEOUT => ERROR_TIMEOUT,
-                        WAIT_FAILED => waitError,
-                        _ => WaitAbandonedCode,
-                    });
-                    return false;
+                    // Cancel ONLY this overlapped write request. Regardless of CancelIoEx's
+                    // return value (ERROR_NOT_FOUND = 1168 is normal when the I/O finished
+                    // right before cancellation), always wait for GetOverlappedResult so
+                    // stack OVERLAPPED/buffer stay valid and a late completion is rescued.
+                    NativeApi.CancelIoExOverlapped(_handle, &ov);
+                    bool lateOk = NativeApi.GetOverlappedResult(_handle, &ov, out var lateWritten, true);
+                    int completionErr = lateOk ? 0 : Marshal.GetLastWin32Error();
+                    bool rescued = ResolveCancelledWrite(
+                        wait, waitError, lateOk, lateWritten, completionErr, out var reportedErr);
+                    Volatile.Write(ref _lastWriteError, reportedErr);
+                    return rescued;
                 }
             }
 
@@ -241,7 +245,7 @@ public sealed class WindowsHidDevice : IHidDevice, IHidFeatureCaps
                 Volatile.Write(ref _lastWriteError, Marshal.GetLastWin32Error());
                 return false;
             }
-            Volatile.Write(ref _lastWriteError, transferred > 0 ? 0 : -2);
+            Volatile.Write(ref _lastWriteError, transferred > 0 ? 0 : ZeroTransferErrorCode);
             return transferred > 0;
         }
     }
@@ -274,8 +278,9 @@ public sealed class WindowsHidDevice : IHidDevice, IHidFeatureCaps
     }
 
     // Overlapped interrupt-IN read: issue the read, wait up to timeoutMs on the
-    // completion event, cancel on timeout. >0 = bytes read; 0 = idle/timeout;
-    // -1 = device gone (caller tears the handle down instead of spinning).
+    // completion event, cancel on timeout via targeted CancelIoEx. If a report arrived
+    // between timeout and cancellation completing, return it rather than dropping it.
+    // >0 = bytes read; 0 = idle/timeout; -1 = device gone (caller tears the handle down).
     private unsafe int ReadOverlapped(Span<byte> buffer, int timeoutMs)
     {
         fixed (byte* pbuf = _readBuf)
@@ -302,15 +307,24 @@ public sealed class WindowsHidDevice : IHidDevice, IHidFeatureCaps
                 while (remaining > 0 && !_gate.Closing);
                 if (wait == WAIT_TIMEOUT)
                 {
-                    // Nothing arrived in the window. Cancel and drain so the
-                    // OVERLAPPED/buffer are free before the next iteration.
-                    NativeApi.CancelIo(_handle);
-                    NativeApi.GetOverlappedResult(_handle, &ov, out _, true);
-                    return 0;
+                    // Cancel ONLY this overlapped read and inspect GetOverlappedResult regardless
+                    // of CancelIoEx's return value (ERROR_NOT_FOUND = 1168 is normal when the
+                    // report completed right before cancel).
+                    NativeApi.CancelIoExOverlapped(_handle, &ov);
+                    bool lateOk = NativeApi.GetOverlappedResult(_handle, &ov, out var lateTransferred, true);
+                    int completionErr = lateOk ? 0 : Marshal.GetLastWin32Error();
+                    int outcome = ResolveCancelledRead(lateOk, lateTransferred, completionErr, _gate.Closing);
+                    if (outcome > 0)
+                    {
+                        var copyLate = Math.Min(outcome, buffer.Length);
+                        _readBuf.AsSpan(0, copyLate).CopyTo(buffer);
+                        return copyLate;
+                    }
+                    return outcome;
                 }
                 if (wait != WAIT_OBJECT_0)
                 {
-                    NativeApi.CancelIo(_handle);
+                    NativeApi.CancelIoExOverlapped(_handle, &ov);
                     NativeApi.GetOverlappedResult(_handle, &ov, out _, true);
                     return -1;
                 }
@@ -323,6 +337,46 @@ public sealed class WindowsHidDevice : IHidDevice, IHidFeatureCaps
             _readBuf.AsSpan(0, copy).CopyTo(buffer);
             return copy;
         }
+    }
+
+    internal static bool ResolveCancelledWrite(
+        uint waitResult,
+        int waitError,
+        bool lateOk,
+        uint lateTransferred,
+        int completionError,
+        out int reportedError)
+    {
+        if (lateOk && lateTransferred > 0)
+        {
+            reportedError = 0;
+            return true;
+        }
+        int err = lateOk ? ZeroTransferErrorCode : completionError;
+        reportedError = waitResult switch
+        {
+            WAIT_TIMEOUT => err == ERROR_OPERATION_ABORTED ? ERROR_TIMEOUT : err,
+            WAIT_FAILED => waitError,
+            _ => WaitAbandonedCode,
+        };
+        return false;
+    }
+
+    internal static int ResolveCancelledRead(
+        bool lateOk,
+        uint lateTransferred,
+        int completionError,
+        bool gateClosing)
+    {
+        if (lateOk)
+        {
+            if (lateTransferred > 0)
+            {
+                return (int)lateTransferred;
+            }
+            return gateClosing ? -1 : 0;
+        }
+        return completionError != ERROR_OPERATION_ABORTED || gateClosing ? -1 : 0;
     }
 
     // Synchronous read on a feature-report (non-overlapped) handle. Used only for the
