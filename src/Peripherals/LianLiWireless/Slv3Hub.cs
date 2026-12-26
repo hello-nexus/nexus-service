@@ -522,6 +522,10 @@ public sealed partial class Slv3Hub : IDisposable
     private const long ChainExpiryMs = 30_000;
     // Unseen this long = telemetry is last-known, surfaced as Stale.
     private const long ChainStaleMs = 3_500;
+    // Records of a running chain can read zero fans, fans_type intact, for seconds. Without this hold the chain leaves
+    // lighting and every rolling chain is planned again.
+    internal const long ZeroFanCountHoldMs = 10_000;
+    private readonly Dictionary<string, (byte Type, int Count, long SeenMs)> _lastFanCounts = new(StringComparer.Ordinal);
     private long? _blindSinceMs;
     private long _blindTotalMs;
     // PWM frames to a chain whose record cannot confirm them (RX blind, or the
@@ -720,30 +724,43 @@ public sealed partial class Slv3Hub : IDisposable
     private const int WindowHeaderRepeatsThrottled = RgbHeaderRepeats;
     private const int WindowDataPasses = 2;
     private const int WindowLatePasses = 2;
-    private const int WindowLateGapMs = 60;
+    internal const int WindowLateGapMs = 60;
 
-    // RF payloads per second the late passes may bring the TX up to. The TX
-    // accepts writes far faster than the air carries them and drops the excess:
-    // two chains sustaining 258/s lost every window, 193/s landed (Y70 USBPcap,
-    // 2026-10-04).
-    private const int LatePassAirBudgetPerSecond = 180;
-    private const int AirRateWindowMs = 1000;
-    // A late pass over the budget waits this long at most, in steps, for the air to drain. The upload's first passes
-    // have landed the window by then, and it is replaced well after this (the plan keeps at least a second of margin
-    // past the next upload), so a pass still over budget after it is dropped.
+    /// <summary>False while the upload plan leaves no air for late passes; they are then not sent at all.</summary>
+    internal volatile bool WindowLatePassesPlanned = true;
+
+    /// <summary>Budget payloads one window upload of <paramref name="compressedBytes"/> takes, with or without its late passes.</summary>
+    internal static int WindowAirCost(double compressedBytes, bool latePasses = true) =>
+        WindowHeaderRepeats + (WindowDataPasses + (latePasses ? WindowLatePasses : 0)) * (int)Math.Ceiling(compressedBytes / Slv3RgbFrame.DataPacketChunk);
+
+    // Late passes waiting for the budget give up after this: the first passes have landed the window by then, and it is
+    // replaced well after (the plan keeps at least a second of margin past the next upload).
     private const int LatePassDeferMaxMs = 1500;
-    private const int LatePassDeferStepMs = 50;
+    /// <summary>Queue wait a window upload gets when its caller names no deadline; past it the upload fails without sending.</summary>
+    internal const int AdmitMaxWaitMs = 30_000;
+
+    /// <summary>The receiver's air budget. It limits lighting payloads; control frames are only counted.</summary>
+    internal Slv3TxBudget TxBudget { get; }
+
+    private readonly Dictionary<string, long> _admitWaitMs = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Time the chain's last admitted window upload queued for the budget, so upload timing can leave it out.</summary>
+    internal long TakeAdmitWaitMs(string macHex)
+    {
+        lock (_lock)
+        {
+            var waited = _admitWaitMs.GetValueOrDefault(macHex);
+            _admitWaitMs.Remove(macHex);
+            return waited;
+        }
+    }
 
     // Books the late passes' cost at decision time so a concurrent upload's check already sees it; the passes themselves are not re-counted.
     private void BookLatePassesLocked(string macHex, int lateCost)
     {
         var late = _latePassCounts.GetValueOrDefault(macHex);
         _latePassCounts[macHex] = (late.Done + 1, late.Skipped);
-        var now = _nowMs();
-        for (var i = 0; i < lateCost; i++)
-        {
-            _airSendsMs.Enqueue(now);
-        }
+        TxBudget.Add(lateCost);
     }
 
     /// <summary>RF payloads handed to the TX per second over the last minute, for the busy-spell diagnostics.</summary>
@@ -781,7 +798,6 @@ public sealed partial class Slv3Hub : IDisposable
             return total;
         }
     }
-    private readonly Queue<long> _airSendsMs = new();
 
     // Seeded so a restart does not replay the index a chain last reported.
     private byte _effectCounter = (byte)Environment.TickCount64;
@@ -825,6 +841,10 @@ public sealed partial class Slv3Hub : IDisposable
         _discovery = discovery;
         _transportFactory = transportFactory;
         _nowMs = nowMs ?? (() => Environment.TickCount64);
+        TxBudget = new Slv3TxBudget(_lock, _nowMs);
+        DeviceWatch.WedgeContext = DescribeWedgeContext;
+        DeviceWatch.LossContext = DescribeLossContext;
+        DeviceWatch.LossClock = _txLog.DescribeClock;
         _holderLookup = holderLookup;
         if (lockState is not null)
         {
@@ -981,6 +1001,7 @@ public sealed partial class Slv3Hub : IDisposable
             try
             {
                 _tx = _transportFactory(txPort);
+                _txLog.NoteOpen(_nowMs());
                 _rx = _transportFactory(rxPort);
             }
             catch (Exception ex)
@@ -1074,6 +1095,7 @@ public sealed partial class Slv3Hub : IDisposable
         _lastFanRecords = new List<Slv3DeviceRecord>();
         _anyAioBound = false;
         _knownChains.Clear();
+        _lastFanCounts.Clear();
         DeviceWatch.Clear(_nowMs(), ServiceLog.Info);
         _unconfirmedChains.Clear();
         _bindingLogs.Clear();
@@ -1197,6 +1219,7 @@ public sealed partial class Slv3Hub : IDisposable
         try
         {
             _tx = _transportFactory(txPort);
+            _txLog.NoteOpen(nowMs);
         }
         catch (Exception)
         {
@@ -1243,6 +1266,7 @@ public sealed partial class Slv3Hub : IDisposable
             return;
         }
         _txRecoveries++;
+        _txLog.NoteReset(nowMs);
         if (_txHungResets++ == 0)
         {
             _txHungSinceMs = nowMs;
@@ -1369,6 +1393,7 @@ public sealed partial class Slv3Hub : IDisposable
                 slot = _portCycleTimesMs.Count;
             }
             Interlocked.Increment(ref _portCycles);
+            _txLog.NoteReset(nowMs);
             ServiceLog.Warn($"[lianli-wireless] TX ignored {resets} RX reset(s) over {hungMinutes} min, cycling its USB port {target} ({slot}/{MaxPortCyclesPerWindow} today)");
             var ok = cycler.TryCycle(instanceId, out var detail);
             ServiceLog.Warn($"[lianli-wireless] TX port cycle {(ok ? "done" : "failed")}: {detail}");
@@ -1494,6 +1519,7 @@ public sealed partial class Slv3Hub : IDisposable
             return false;
         }
         var reply = _tx.RfRead(Slv3Protocol.UsbPacketSize);
+        _txLog.NoteReply(_nowMs(), reply);
         if (!Slv3Protocol.TryParseGetMac(reply, out var mac, out _, out var fw))
         {
             probe = TxProbe.NoReply;
@@ -2397,6 +2423,18 @@ public sealed partial class Slv3Hub : IDisposable
         return false;
     }
 
+    /// <summary>One-line receiver record of a chain for diagnostics: slot, channel, master, type, list flags, last reported idx and time since its last echo.</summary>
+    internal string DescribeChain(string macHex)
+    {
+        var (reported, sinceEchoMs) = DeviceWatch.Peek(macHex, _nowMs());
+        lock (_lock)
+        {
+            return TryGetRecordByKeyLocked(macHex, out var r)
+                ? $"rx={r.RxType} ch={r.Channel} master={Convert.ToHexString(r.MasterMac)} devType={r.DevType} flags={r.Flags:X} theme={r.WirelessThemeSwitch:X} rfVer={r.RfVersion} idx={reported} sinceEchoMs={sinceEchoMs}"
+                : $"not listed idx={reported} sinceEchoMs={sinceEchoMs}";
+        }
+    }
+
     private bool TryGetRecordByKeyLocked(string key, out Slv3DeviceRecord record)
     {
         if (_knownChains.TryGetValue(key, out var chain))
@@ -3293,6 +3331,8 @@ public sealed partial class Slv3Hub : IDisposable
         Diag.EndPoll(nowMs, gotList: true);
         ExpireChainsLocked(nowMs);
         DeviceWatch.Check(nowMs, key => _knownChains.TryGetValue(key, out var k) && IsBoundToUsLocked(k.Record), ServiceLog.Info);
+        CheckLossLocked();
+        Diag.OnStuck(nowMs, DeviceWatch.StuckChains(nowMs));
 
         // Page estimate follows the larger of the reply's count and the tracked
         // set, so a partial report can't shrink the next read below the full list.
@@ -3384,6 +3424,7 @@ public sealed partial class Slv3Hub : IDisposable
                 _userBoundWired.Remove(key);
                 DeviceWatch.Remove(key, nowMs, ServiceLog.Info);
                 _knownChains.Remove(key);
+                _lastFanCounts.Remove(key);
                 _intents.Remove(key);
                 _unboundHere.Remove(key);
                 _conflictCounts.Remove(key);
@@ -3429,11 +3470,28 @@ public sealed partial class Slv3Hub : IDisposable
         {
             var chain = _knownChains[key];
             records.Add(chain.Record);
-            fans.Add(ToFanInfo(chain.Record, stale: nowMs - chain.LastSeenMs > ChainStaleMs));
+            fans.Add(ToFanInfo(chain.Record, HeldFanCountLocked(key, chain.Record, nowMs), stale: nowMs - chain.LastSeenMs > ChainStaleMs));
         }
         _lastFanRecords = records;
         _anyAioBound = records.Exists(r => r.IsHydroShift && IsBoundToUsLocked(r));
         State.Fans = fans.ToArray();
+    }
+
+    // The last nonzero count while a fan chain briefly reports none; a changed fans_type or a lasting zero is a real removal.
+    private int HeldFanCountLocked(string key, Slv3DeviceRecord record, long nowMs)
+    {
+        if (record.IsStrimer || record.IsHydroShift || record.IsLancool217)
+        {
+            return record.FanCount;
+        }
+        if (record.FanCount > 0)
+        {
+            _lastFanCounts[key] = (record.EffectiveFanType, record.FanCount, nowMs);
+            return record.FanCount;
+        }
+        return _lastFanCounts.TryGetValue(key, out var last) && last.Type == record.EffectiveFanType && nowMs - last.SeenMs < ZeroFanCountHoldMs
+            ? last.Count
+            : record.FanCount;
     }
 
     // A corrupt RX copy of a real chain: same MAC with some bytes zeroed.
@@ -3474,6 +3532,7 @@ public sealed partial class Slv3Hub : IDisposable
     {
         var nowMs = _nowMs();
         AgeChainsLocked(nowMs);
+        CheckLossLocked();
         if (_rxBusyStreak == 0)
         {
             BeginRxBusySpellLocked(nowMs, reply);
@@ -3556,6 +3615,7 @@ public sealed partial class Slv3Hub : IDisposable
     {
         AgeChainsLocked(_nowMs());
         _rxFailStreak++;
+        CheckLossLocked();
         // A lone failure is below the reset streak and does not interrupt a window; a run does.
         if (_rxFailStreak >= 2)
         {
@@ -3734,7 +3794,7 @@ public sealed partial class Slv3Hub : IDisposable
     internal static string DescribeBinding(Slv3DeviceRecord record, byte[] masterMac) =>
         $"master {Convert.ToHexString(record.MasterMac)} slot {record.RxType} ch {record.Channel} {(IsBoundTo(record, masterMac) ? "bound" : "unbound")}";
 
-    private Slv3FanInfo ToFanInfo(Slv3DeviceRecord record, bool stale) => new()
+    private Slv3FanInfo ToFanInfo(Slv3DeviceRecord record, int fanCount, bool stale) => new()
     {
         Mac = Convert.ToHexString(record.Mac),
         MasterMac = Slv3Protocol.MacIsZero(record.MasterMac) ? "" : Convert.ToHexString(record.MasterMac),
@@ -3743,7 +3803,7 @@ public sealed partial class Slv3Hub : IDisposable
         Slot = record.RxType,
         DevType = record.DevType,
         FanType = record.EffectiveFanType,
-        FanCount = record.FanCount,
+        FanCount = fanCount,
         Rpm = (int[])record.Rpm.Clone(),
         Pwm = (int[])record.Pwm.Clone(),
         EffectIndex = Convert.ToHexString(record.EffectIndex),
@@ -4459,8 +4519,8 @@ public sealed partial class Slv3Hub : IDisposable
     /// device-list echo to detect a dropped push.
     /// </summary>
     public bool SendRgbFrame(
-        string macHex, ReadOnlySpan<RgbColor> leds, int brightnessPercent, int intervalTicks, out string effectIndexHex) =>
-        SendRgbData(macHex, Slv3RgbFrame.BuildFrameBuffer(leds, brightnessPercent), leds.Length, 1, intervalTicks, dataPasses: 1, out effectIndexHex, Slv3UploadKind.Frame);
+        string macHex, ReadOnlySpan<RgbColor> leds, int brightnessPercent, int intervalTicks, out string effectIndexHex, bool yieldToUploads = false, bool due = false) =>
+        SendRgbData(macHex, Slv3RgbFrame.BuildFrameBuffer(leds, brightnessPercent), leds.Length, 1, intervalTicks, dataPasses: 1, out effectIndexHex, Slv3UploadKind.Frame, yieldToUploads, due);
 
     /// <summary>
     /// <see cref="SendRgbFrame"/> for a looping animation of
@@ -4482,23 +4542,29 @@ public sealed partial class Slv3Hub : IDisposable
         string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, long windowId = -1) =>
         await SendRgbWindowResultAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, windowId).ConfigureAwait(false) == WindowUploadResult.Sent;
 
-    /// <summary>Why a window upload did or did not go out; <see cref="TooLarge"/> is refused before any radio traffic.</summary>
+    /// <summary>Why a window upload did or did not go out; <see cref="TooLarge"/> and <see cref="NotAdmitted"/> send nothing.</summary>
     public enum WindowUploadResult
     {
         Sent,
         Failed,
         TooLarge,
+        // The TX budget did not admit it before its deadline; the chain keeps playing what it had.
+        NotAdmitted,
     }
 
+    /// <summary>The hub clock, which <see cref="DeviceWatch"/> stamps sends and echoes with.</summary>
+    internal long NowMs => _nowMs();
+
     public async Task<WindowUploadResult> SendRgbWindowResultAsync(
-        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, long windowId = -1, bool priorityLatePasses = false)
+        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, long windowId = -1,
+        Slv3UploadPriority priority = Slv3UploadPriority.Regular, int maxQueueMs = AdmitMaxWaitMs, bool rescue = false, int lateWithinMs = int.MaxValue)
     {
         var startedAt = Stopwatch.GetTimestamp();
         var outcome = new UploadOutcome();
         var result = WindowUploadResult.Failed;
         try
         {
-            result = await SendRgbWindowCoreAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, outcome, priorityLatePasses).ConfigureAwait(false);
+            result = await SendRgbWindowCoreAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, outcome, priority, maxQueueMs, rescue, lateWithinMs).ConfigureAwait(false);
             return result;
         }
         finally
@@ -4522,7 +4588,7 @@ public sealed partial class Slv3Hub : IDisposable
         _tx is { LastWriteTimedOut: true } ? Slv3UploadReason.TxTimeout : Slv3UploadReason.TxFail;
 
     private async Task<WindowUploadResult> SendRgbWindowCoreAsync(
-        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, UploadOutcome outcome, bool priorityLatePasses)
+        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, UploadOutcome outcome, Slv3UploadPriority priority, int maxQueueMs, bool rescue, int lateWithinMs)
     {
         var raw = Slv3RgbFrame.BuildFrameBuffer(frames, brightnessPercent);
         if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: true, out var channel, out var rxType, out var packets, out var windowIndex, out var tooLarge))
@@ -4530,86 +4596,111 @@ public sealed partial class Slv3Hub : IDisposable
             return tooLarge ? WindowUploadResult.TooLarge : WindowUploadResult.Failed;
         }
         var firstPassesWritten = false;
-        var uploadCounted = true;
-        // Read once, so one upload is eased or not as a whole.
-        var throttled = TxThrottled;
-        var headerRepeats = throttled ? WindowHeaderRepeatsThrottled : WindowHeaderRepeats;
-        BeginUpload();
+        var uploadCounted = false;
+        var throttled = false;
+        var ticket = TxBudget.Enqueue(macHex, priority, latePasses: false);
+        Slv3TxBudget.Ticket? lateTicket = null;
+        Slv3TxBudget.Reservation? lateReservation = null;
         try
         {
-            lock (_lock)
+            // Not an upload in flight while it queues, so a bind save is not starved by the wait. Bound by both the hub
+            // clock and real time, so a stopped clock cannot hold the upload.
+            var queuedAt = Stopwatch.GetTimestamp();
+            var startMs = _nowMs();
+            while (true)
             {
-                if (_tx is null)
+                lock (_lock)
                 {
-                    outcome.Reason = SendFailReasonLocked();
-                    return WindowUploadResult.Failed;
-                }
-                for (var i = 0; i < headerRepeats; i++)
-                {
-                    if (!SendRfPayloadLocked(channel, rxType, packets[0]))
+                    if (_tx is null)
                     {
                         outcome.Reason = SendFailReasonLocked();
                         return WindowUploadResult.Failed;
                     }
-                }
-                for (var pass = 0; pass < WindowDataPasses; pass++)
-                {
-                    for (var p = 1; p < packets.Length; p++)
+                    // Read at admission, so one upload is eased or not as a whole.
+                    throttled = TxThrottled;
+                    var headerRepeats = throttled ? WindowHeaderRepeatsThrottled : WindowHeaderRepeats;
+                    if (TxBudget.TryAdmit(ticket, headerRepeats + WindowDataPasses * (packets.Length - 1)))
                     {
-                        if (!SendRfPayloadLocked(channel, rxType, packets[p]))
+                        _uploadsInFlight++;
+                        uploadCounted = true;
+                        var burstMs = _nowMs();
+                        for (var i = 0; i < headerRepeats; i++)
                         {
-                            outcome.Reason = SendFailReasonLocked();
-                            return WindowUploadResult.Failed;
+                            if (!SendRfPayloadLocked(channel, rxType, packets[0]))
+                            {
+                                outcome.Reason = SendFailReasonLocked();
+                                return WindowUploadResult.Failed;
+                            }
                         }
+                        for (var pass = 0; pass < WindowDataPasses; pass++)
+                        {
+                            for (var p = 1; p < packets.Length; p++)
+                            {
+                                if (!SendRfPayloadLocked(channel, rxType, packets[p]))
+                                {
+                                    outcome.Reason = SendFailReasonLocked();
+                                    return WindowUploadResult.Failed;
+                                }
+                            }
+                        }
+                        TxBudget.NoteBurst(headerRepeats + WindowDataPasses * (packets.Length - 1), _nowMs() - burstMs);
+                        NoteConfigChangedLocked();
+                        firstPassesWritten = true;
+                        _admitWaitMs[macHex] = _nowMs() - startMs;
+                        DeviceWatch.NoteSent(macHex, Convert.ToHexString(windowIndex), _nowMs(), ServiceLog.Info);
+                        if (rescue)
+                        {
+                            DeviceWatch.NoteRescueUpload(macHex, Convert.ToHexString(windowIndex), _nowMs(), ServiceLog.Info);
+                        }
+                        break;
+                    }
+                    if (!TxBudget.Queued(ticket) || ElapsedMs(queuedAt) >= maxQueueMs || _nowMs() - startMs >= maxQueueMs)
+                    {
+                        TxBudget.Leave(ticket, timedOut: true);
+                        outcome.Reason = Slv3UploadReason.AirBudget;
+                        return WindowUploadResult.NotAdmitted;
                     }
                 }
-                NoteConfigChangedLocked();
-                firstPassesWritten = true;
-                DeviceWatch.NoteSent(macHex, Convert.ToHexString(windowIndex), _nowMs(), ServiceLog.Info);
+                await TxBudget.WaitForChangeAsync(maxQueueMs - (int)Math.Min(ElapsedMs(queuedAt), maxQueueMs)).ConfigureAwait(false);
             }
+
             var lateCost = WindowLatePasses * (packets.Length - 1);
             var latePasses = 0;
             string lateState;
-            var needDefer = false;
-            lock (_lock)
+            if (!WindowLatePassesPlanned)
             {
-                var late = _latePassCounts.GetValueOrDefault(macHex);
-                if (throttled)
+                lock (_lock)
                 {
+                    var late = _latePassCounts.GetValueOrDefault(macHex);
+                    _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
+                }
+                lateState = "skipped-plan";
+            }
+            else if (throttled)
+            {
+                lock (_lock)
+                {
+                    var late = _latePassCounts.GetValueOrDefault(macHex);
                     _rxBusyThrottledUploads++;
                     _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
-                    lateState = "skipped-throttled";
                 }
-                else if (priorityLatePasses || RecentAirSendsLocked() + lateCost <= LatePassAirBudgetPerSecond)
-                {
-                    lateState = priorityLatePasses ? "done-priority" : "done";
-                    BookLatePassesLocked(macHex, lateCost);
-                    latePasses = WindowLatePasses;
-                }
-                else
-                {
-                    lateState = "";
-                    needDefer = true;
-                }
+                lateState = "skipped-throttled";
             }
-            if (needDefer)
+            else
             {
-                // The first passes are still on the air, so the late ones wait for it to drain under the budget
-                // instead of being dropped; only a window about to be replaced anyway gives up. The wait is not an
-                // upload in flight (a bind save must not be starved by it); the count is taken again before any late pass goes out.
-                var waitedMs = 0;
-                var startMs = _nowMs();
+                // The first passes are still on the air, so the late ones queue for the budget; only a window about to be
+                // replaced anyway gives up. The wait is not an upload in flight, as above.
+                var lateQueuedAt = Stopwatch.GetTimestamp();
+                var lateStartMs = _nowMs();
+                var lateMaxMs = Math.Min(LatePassDeferMaxMs, lateWithinMs - (lateStartMs - startMs));
                 long? saveAtStart;
                 lock (_lock)
                 {
                     saveAtStart = _lastSaveSentMs;
-                    _uploadsInFlight--;
-                    uploadCounted = false;
+                    lateTicket = TxBudget.Enqueue(macHex, priority, latePasses: true);
                 }
                 while (true)
                 {
-                    await Task.Delay(LatePassDeferStepMs).ConfigureAwait(false);
-                    waitedMs += LatePassDeferStepMs;
                     var finished = true;
                     lock (_lock)
                     {
@@ -4626,15 +4717,21 @@ public sealed partial class Slv3Hub : IDisposable
                             _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
                             lateState = "skipped-save";
                         }
-                        else if (RecentAirSendsLocked() + lateCost <= LatePassAirBudgetPerSecond)
+                        else if (lateMaxMs > 0 && TxBudget.TryAdmit(lateTicket.Value, lateCost))
                         {
-                            lateState = $"done-deferred {Math.Max(waitedMs, (int)(_nowMs() - startMs))}";
+                            var waited = (int)Math.Max(ElapsedMs(lateQueuedAt), _nowMs() - lateStartMs);
+                            lateState = waited == 0 ? "done" : $"done-deferred {waited}";
                             BookLatePassesLocked(macHex, lateCost);
+                            lateReservation = TxBudget.Reserve(lateCost, resend: priority == Slv3UploadPriority.Recovery);
                             latePasses = WindowLatePasses;
                         }
-                        else if (waitedMs >= LatePassDeferMaxMs || _nowMs() - startMs >= LatePassDeferMaxMs)
+                        else if (!TxBudget.Queued(lateTicket.Value))
                         {
-                            // Both the clock and the count of waits bound it, so a stopped clock cannot hold the upload.
+                            _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
+                            lateState = "skipped-stale";
+                        }
+                        else if (ElapsedMs(lateQueuedAt) >= lateMaxMs || _nowMs() - lateStartMs >= lateMaxMs)
+                        {
                             _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
                             lateState = "skipped-budget";
                         }
@@ -4645,30 +4742,41 @@ public sealed partial class Slv3Hub : IDisposable
                         }
                         if (finished)
                         {
-                            _uploadsInFlight++;
-                            uploadCounted = true;
+                            TxBudget.Leave(lateTicket.Value);
                         }
                     }
                     if (finished)
                     {
                         break;
                     }
+                    if (uploadCounted)
+                    {
+                        EndUpload();
+                        uploadCounted = false;
+                    }
+                    await TxBudget.WaitForChangeAsync((int)(lateMaxMs - Math.Min(ElapsedMs(lateQueuedAt), lateMaxMs))).ConfigureAwait(false);
+                }
+                if (!uploadCounted)
+                {
+                    BeginUpload();
+                    uploadCounted = true;
                 }
             }
             var windowIdxHex = Convert.ToHexString(windowIndex);
             DeviceWatch.NoteWindowDetail(macHex, windowIdxHex, packets.Length, lateState);
-            if (priorityLatePasses)
+            if (priority == Slv3UploadPriority.Recovery && !rescue)
             {
                 DeviceWatch.NoteForcedStart(macHex, windowIdxHex, packets.Length, lateState, _nowMs(), ServiceLog.Info);
             }
             // Late passes release the lock between packets so the device-list poll keeps running.
             for (var pass = 0; pass < latePasses; pass++)
             {
-                await Task.Delay(WindowLateGapMs).ConfigureAwait(false);
+                await TxBudget.Wait(null, WindowLateGapMs).ConfigureAwait(false);
                 for (var p = 1; p < packets.Length; p++)
                 {
                     lock (_lock)
                     {
+                        TxBudget.Take(lateReservation!);
                         if (_tx is null || !WriteRfPayloadLocked(channel, rxType, packets[p]))
                         {
                             outcome.Reason = SendFailReasonLocked();
@@ -4677,11 +4785,21 @@ public sealed partial class Slv3Hub : IDisposable
                     }
                 }
             }
+            DeviceWatch.NoteUploadDone(macHex, windowIdxHex, _nowMs());
             return WindowUploadResult.Sent;
         }
         finally
         {
-            if (!firstPassesWritten)
+            TxBudget.Leave(ticket);
+            if (lateTicket is { } lt)
+            {
+                TxBudget.Leave(lt);
+            }
+            if (lateReservation is not null)
+            {
+                TxBudget.Release(lateReservation);
+            }
+            if (!firstPassesWritten && outcome.Reason != Slv3UploadReason.AirBudget)
             {
                 DeviceWatch.NoteSendFailed(macHex);
             }
@@ -4778,28 +4896,46 @@ public sealed partial class Slv3Hub : IDisposable
 
     // A lost data packet fails the whole upload and multi-frame loops run to dozens of packets, so animations send each part twice.
     private bool SendRgbData(
-        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, Slv3UploadKind kind)
+        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, Slv3UploadKind kind, bool yieldToUploads = false, bool due = false)
     {
         var startedAt = Stopwatch.GetTimestamp();
         var outcome = new UploadOutcome();
-        var ok = SendRgbDataCore(macHex, raw, ledCount, frameCount, intervalTicks, dataPasses, out effectIndexHex, outcome);
+        var ok = SendRgbDataCore(macHex, raw, ledCount, frameCount, intervalTicks, dataPasses, out effectIndexHex, outcome, yieldToUploads, due);
+        // A frame yielding to the budget sent nothing; recording it every tick would push real uploads out of the ring.
+        if (outcome.Reason == Slv3UploadReason.AirBudget)
+        {
+            return false;
+        }
         Diag.OnUpload(macHex, _nowMs(), kind, ok, ElapsedMs(startedAt), -1, ok ? Slv3UploadReason.Ok : outcome.Reason);
         return ok;
     }
 
     private bool SendRgbDataCore(
-        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, UploadOutcome outcome)
+        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, UploadOutcome outcome, bool yieldToUploads, bool due)
     {
         effectIndexHex = "";
         if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: false, out var channel, out var rxType, out var packets, out var effectIndex, out _))
         {
             return false;
         }
+        var cost = RgbHeaderRepeats + dataPasses * (packets.Length - 1);
+        Slv3TxBudget.Reservation reservation;
+        lock (_lock)
+        {
+            // A caller that sends every tick waits its turn behind queued window uploads; its next tick retries. Only near a
+            // resend can that wait grow long, so a frame that is due goes ahead there.
+            if (!(yieldToUploads && !(due && TxBudget.ResendRecent) ? TxBudget.YieldFrame(cost) : TxBudget.TryFrame(macHex, cost)))
+            {
+                outcome.Reason = Slv3UploadReason.AirBudget;
+                return false;
+            }
+            reservation = TxBudget.Reserve(cost);
+        }
 
         BeginUpload();
         try
         {
-            var sent = SendRgbDataParts(macHex, channel, rxType, packets, effectIndex, dataPasses, out effectIndexHex, outcome);
+            var sent = SendRgbDataParts(macHex, channel, rxType, packets, effectIndex, dataPasses, out effectIndexHex, outcome, reservation);
             if (!sent)
             {
                 DeviceWatch.NoteSendFailed(macHex);
@@ -4808,6 +4944,7 @@ public sealed partial class Slv3Hub : IDisposable
         }
         finally
         {
+            TxBudget.Release(reservation);
             EndUpload();
         }
     }
@@ -4836,7 +4973,10 @@ public sealed partial class Slv3Hub : IDisposable
         }
     }
 
-    private bool SendRgbDataParts(string macHex, byte channel, byte rxType, byte[][] packets, byte[] effectIndex, int dataPasses, out string effectIndexHex, UploadOutcome outcome)
+    /// <summary>Waits between header repeats; tests replace it with a virtual clock.</summary>
+    internal Action<int> HeaderGap { get; set; } = Thread.Sleep;
+
+    private bool SendRgbDataParts(string macHex, byte channel, byte rxType, byte[][] packets, byte[] effectIndex, int dataPasses, out string effectIndexHex, UploadOutcome outcome, Slv3TxBudget.Reservation reservation)
     {
         effectIndexHex = "";
         // The header gaps run with _lock RELEASED so the device-list poll keeps
@@ -4846,9 +4986,9 @@ public sealed partial class Slv3Hub : IDisposable
         {
             if (i > 0)
             {
-                Thread.Sleep(RgbHeaderGapMs);
+                HeaderGap(RgbHeaderGapMs);
             }
-            if (!SendRfPayload(channel, rxType, packets[0], outcome))
+            if (!SendRfPayload(channel, rxType, packets[0], outcome, reservation))
             {
                 return false;
             }
@@ -4867,6 +5007,7 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 for (var p = 1; p < packets.Length; p++)
                 {
+                    TxBudget.Take(reservation);
                     if (!SendRfPayloadLocked(channel, rxType, packets[p]))
                     {
                         outcome.Reason = SendFailReasonLocked();
@@ -4884,7 +5025,7 @@ public sealed partial class Slv3Hub : IDisposable
 
     // Same as SendRfPayloadLocked but takes _lock itself, for callers that pace
     // sends across released-lock gaps (SendRgbFrame's header repeats).
-    private bool SendRfPayload(byte channel, byte rxType, byte[] payload, UploadOutcome outcome)
+    private bool SendRfPayload(byte channel, byte rxType, byte[] payload, UploadOutcome outcome, Slv3TxBudget.Reservation reservation)
     {
         lock (_lock)
         {
@@ -4893,6 +5034,7 @@ public sealed partial class Slv3Hub : IDisposable
                 outcome.Reason = Slv3UploadReason.TxFail;
                 return false;
             }
+            TxBudget.Take(reservation);
             if (SendRfPayloadLocked(channel, rxType, payload))
             {
                 return true;
@@ -4905,8 +5047,7 @@ public sealed partial class Slv3Hub : IDisposable
     // Caller holds _lock.
     private bool SendRfPayloadLocked(byte channel, byte rxType, byte[] payload)
     {
-        RecentAirSendsLocked();
-        _airSendsMs.Enqueue(_nowMs());
+        TxBudget.Add(1);
         var sent = WriteRfPayloadLocked(channel, rxType, payload);
         if (_stopFlush && !sent)
         {
@@ -4923,11 +5064,14 @@ public sealed partial class Slv3Hub : IDisposable
         {
             return false;
         }
+        TxBudget.NoteWrite(control: payload[1] != Slv3Protocol.RfRgbSync);
         _txPayloads.Add(_nowMs());
         var sent = true;
         foreach (var frame in Slv3Protocol.BuildUsbSendRf(channel, rxType, payload))
         {
-            if (_tx!.RfSend(frame))
+            var written = _tx!.RfSend(frame);
+            _txLog.NoteWrite(_nowMs(), written, written ? 0 : _tx.LastWriteError);
+            if (written)
             {
                 continue;
             }
@@ -4941,21 +5085,11 @@ public sealed partial class Slv3Hub : IDisposable
         return sent;
     }
 
-    /// <summary>RF payloads handed to the TX over the last <see cref="AirRateWindowMs"/>; drops older entries.</summary>
-    internal int RecentAirSends()
-    {
-        lock (_lock) return RecentAirSendsLocked();
-    }
+    /// <summary>RF payloads handed to the TX over the last second.</summary>
+    internal int RecentAirSends() => TxBudget.Count();
 
-    private int RecentAirSendsLocked()
-    {
-        var cutoff = _nowMs() - AirRateWindowMs;
-        while (_airSendsMs.Count > 0 && _airSendsMs.Peek() < cutoff)
-        {
-            _airSendsMs.Dequeue();
-        }
-        return _airSendsMs.Count;
-    }
+    /// <summary>Wall clock for <see cref="TryReadRfClock"/>; tests replace it.</summary>
+    internal Func<long> UtcTicks { get; set; } = () => DateTime.UtcNow.Ticks;
 
     /// <summary>
     /// Reads the RX master clock (0.625 ms ticks, GetMac [7..10]) with the
@@ -4972,13 +5106,14 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 return false;
             }
-            var before = DateTime.UtcNow.Ticks;
+            var before = UtcTicks();
             if (!_tx.RfSend(Slv3Protocol.BuildGetMac(_channel)))
             {
                 return false;
             }
             var reply = _tx.RfRead(Slv3Protocol.UsbPacketSize);
-            var after = DateTime.UtcNow.Ticks;
+            _txLog.NoteReply(_nowMs(), reply);
+            var after = UtcTicks();
             if (!Slv3Protocol.TryParseGetMac(reply, out _, out rfTimer, out _))
             {
                 return false;
