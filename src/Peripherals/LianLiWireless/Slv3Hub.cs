@@ -1092,6 +1092,7 @@ public sealed partial class Slv3Hub : IDisposable
         }
         State.Fans = Array.Empty<Slv3FanInfo>();
         State.MotherboardPwmPercent = null;
+        _headerReadingLogged = false;
         _lastFanRecords = new List<Slv3DeviceRecord>();
         _anyAioBound = false;
         _knownChains.Clear();
@@ -3256,6 +3257,11 @@ public sealed partial class Slv3Hub : IDisposable
         }
 
         State.MotherboardPwmPercent = Slv3Protocol.ParseGetDevMoboDuty(reply);
+        if (!_headerReadingLogged)
+        {
+            _headerReadingLogged = true;
+            ServiceLog.Info($"[lianli-wireless] receiver header reading at start: {HeaderReadingText()}");
+        }
 
         var count = Slv3Protocol.RecordCount(reply);
         var nowMs = _nowMs();
@@ -4030,8 +4036,17 @@ public sealed partial class Slv3Hub : IDisposable
             }
             _releasedPorts[key] = ports = new bool[Slv3Protocol.PortsPerRecord];
         }
+        if (released && !ports[port])
+        {
+            ServiceLog.Info($"[lianli-wireless] chain {key} port {port} released, receiver header reading: {HeaderReadingText()}");
+        }
         ports[port] = released;
     }
+
+    private string HeaderReadingText() => State.MotherboardPwmPercent is { } percent ? $"{percent}%" : "none";
+
+    // Test build only: shows in a bundle whether a released fan had a header signal to follow.
+    private bool _headerReadingLogged;
 
     // A HydroShift II's fan frame goes out when its tuple changes, then at most HydroShiftFanRetries more
     // times a resend interval apart while the echo still differs: a frame per poll would starve the AIO's USB
