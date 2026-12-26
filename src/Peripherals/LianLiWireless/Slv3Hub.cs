@@ -3851,8 +3851,9 @@ public sealed partial class Slv3Hub : IDisposable
     // What a port with no duty is sent. The follow byte can stop a fan, and neither the header reading nor the
     // chain's cable flag predicts it, so a port nothing has set yet keeps the duty it runs. A released port follows
     // the header while that reads a signal; without one it goes back to what it ran before Nexus drove it, but never
-    // below the safe duty. A port that already follows stays so, and one nothing has set that reports no duty (a chain that has just restarted) gets
-    // the follow byte, or a fan cabled to the board would lose it at every cold boot. A duty below the lowest any app
+    // below the safe duty. A port that already follows stays so. One nothing has set that reports no duty (a
+    // chain that has just restarted) gets back the duty it was seen running, never below the safe duty, else the
+    // follow byte, or a fan cabled to the board would lose it at every cold boot. A duty below the lowest any app
     // sets is a garbled record. Caller holds _lock.
     private byte[] UnsetPwmLocked(Slv3DeviceRecord record)
     {
@@ -3871,6 +3872,7 @@ public sealed partial class Slv3Hub : IDisposable
                 ? headerLive || echo == Slv3Protocol.PwmFollowMotherboard || before?[port] == Slv3Protocol.PwmFollowMotherboard
                     ? Slv3Protocol.PwmFollowMotherboard
                     : (byte)Math.Clamp(before is not null && before[port] > 0 ? before[port] : echo, safe, byte.MaxValue)
+                : echo == 0 && before?[port] is var ran and > 0 and not Slv3Protocol.PwmFollowMotherboard ? (byte)Math.Max(ran.Value, safe)
                 : !runsOwnDuty ? Slv3Protocol.PwmFollowMotherboard
                 : echo < Slv3Protocol.EncodeDuty(Slv3Protocol.MinDutyPercentFor(record.Family)) ? safe
                 : (byte)echo;
@@ -3967,6 +3969,10 @@ public sealed partial class Slv3Hub : IDisposable
             else if (State.MotherboardPwmPercent is > 0)
             {
                 echo.FollowSpins[port] = 0;
+                if (echo.Before[port] != Slv3Protocol.PwmFollowMotherboard)
+                {
+                    echo.Before[port] = 0;
+                }
             }
             else if (++echo.FollowSpins[port] >= FollowProvenPolls)
             {
