@@ -4038,6 +4038,63 @@ public partial class Slv3HubTests
         Assert.Equal(Slv3Protocol.PwmFollowMotherboard, fan.Pwm[1]);
     }
 
+    [Fact]
+    public void A_chain_that_restarts_without_a_header_gives_the_ports_nothing_has_set_the_duty_they_ran()
+    {
+        var clock = new ManualClock();
+        var (hub, net, _, _) = CreateConnectedHub(clock.NowMs);
+        var ran = Slv3Protocol.EncodeDuty(70);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 3, FansType = 20, Rpm = 900, Pwm = new[] { ran, ran, ran, ran } };
+        net.Fans.Add(fan);
+        TicksOneSecondApart(hub, clock, 2);
+        Assert.True(hub.SetPortDuty(Convert.ToHexString(FanMac), 0, 20));
+        TicksOneSecondApart(hub, clock, 3);
+
+        fan.FanCount = 0;
+        fan.Pwm = new byte[4];
+        net.EchoPwm = false;
+        TicksOneSecondApart(hub, clock, 2);
+        fan.FanCount = 3;
+        TicksOneSecondApart(hub, clock, 1);
+        net.EchoPwm = true;
+        TicksOneSecondApart(hub, clock, 3);
+
+        Assert.Equal(new[] { Slv3Protocol.EncodeDuty(20), ran, ran }, fan.Pwm.Take(3).ToArray());
+    }
+
+    [Fact]
+    public void A_port_seen_following_a_live_header_follows_again_after_its_chain_restarts()
+    {
+        var clock = new ManualClock();
+        var (hub, net, _, _) = CreateConnectedHub(clock.NowMs);
+        var ran = Slv3Protocol.EncodeDuty(70);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 3, FansType = 20, Rpm = 900, Pwm = new[] { ran, ran, ran, ran } };
+        net.Fans.Add(fan);
+        TicksOneSecondApart(hub, clock, 2);
+        Assert.True(hub.SetPortDuty(Convert.ToHexString(FanMac), 0, 20));
+        TicksOneSecondApart(hub, clock, 3);
+        net.HeaderPercent = 40;
+        net.EchoPwm = false;
+        fan.Pwm = new[] { Slv3Protocol.EncodeDuty(20), Slv3Protocol.PwmFollowMotherboard, Slv3Protocol.PwmFollowMotherboard, Slv3Protocol.PwmFollowMotherboard };
+        TicksOneSecondApart(hub, clock, 3);
+        net.EchoPwm = true;
+        TicksOneSecondApart(hub, clock, 2);
+        Assert.Equal(Slv3Protocol.PwmFollowMotherboard, fan.Pwm[1]);
+        net.HeaderPercent = 0;
+
+        fan.FanCount = 0;
+        fan.Pwm = new byte[4];
+        net.EchoPwm = false;
+        TicksOneSecondApart(hub, clock, 2);
+        fan.FanCount = 3;
+        TicksOneSecondApart(hub, clock, 1);
+        net.EchoPwm = true;
+        TicksOneSecondApart(hub, clock, 3);
+
+        Assert.Equal(Slv3Protocol.PwmFollowMotherboard, fan.Pwm[1]);
+        Assert.Equal(Slv3Protocol.PwmFollowMotherboard, fan.Pwm[2]);
+    }
+
     private static (Slv3Hub Hub, FakeSlv3Network Net, SimulatedFan Fan) ChainWithOneSetPort(ManualClock clock)
     {
         var (hub, net, _, _) = CreateConnectedHub(clock.NowMs);
