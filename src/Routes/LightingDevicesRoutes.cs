@@ -1167,7 +1167,7 @@ public static partial class DevicesRoutes
                 var rates = new Dictionary<string, int>(s.Devices.LightingMaxRates);
                 if (body.MaxRateHz is int hz)
                 {
-                    rates[key] = hz;
+                    rates[key] = target.MaxRateCeilingHz is int ceiling ? Math.Min(hz, ceiling) : hz;
                 }
                 else
                 {

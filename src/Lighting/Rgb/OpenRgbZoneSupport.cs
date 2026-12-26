@@ -272,7 +272,7 @@ public static class OpenRgbZoneSupport
     /// <summary>Caps are keyed by the owning device (the cards' ParentDeviceId, else the card id), so they survive re-partitioning.</summary>
     // The user's explicit choice wins; otherwise report the cap the bridge enforces by default, so the UI matches the wire.
     private static int? MaxRateFor(Dictionary<string, int> rates, string id, RgbDevice? d = null) =>
-        rates.TryGetValue(id, out var hz) ? hz : d?.DefaultMaxRateHz;
+        !rates.TryGetValue(id, out var hz) ? d?.DefaultMaxRateHz : d?.MaxRateCeilingHz is int ceiling ? Math.Min(hz, ceiling) : hz;
 
     /// <summary>Full GetAll card emission; static and bridge-free so tests cover it with fake controller data.</summary>
     public static GetLightingDevicesResponse BuildCards(IReadOnlyList<RgbDevice> devices, NexusSettings settings, bool isInit)
@@ -329,6 +329,7 @@ public static class OpenRgbZoneSupport
                     RateCapSupported = true,
                     MaxRateHz = MaxRateFor(maxRates, baseId, d),
                     DefaultMaxRateHz = d.DefaultMaxRateHz,
+                    MaxRateCeilingHz = d.MaxRateCeilingHz,
                     LedCount = d.LedCount,
                     EnabledLedCount = ZoneResolution.CountEnabled(structure, zones[0], baseId, d.LedCount, zones[0].LegacyZoneIndex, settings),
                     CanvasX = layout?.X ?? dx,
@@ -392,6 +393,7 @@ public static class OpenRgbZoneSupport
                         RateCapSupported = true,
                         MaxRateHz = MaxRateFor(maxRates, baseId, d),
                         DefaultMaxRateHz = d.DefaultMaxRateHz,
+                        MaxRateCeilingHz = d.MaxRateCeilingHz,
                         LedCount = effectiveLedCount,
                         EnabledLedCount = ZoneResolution.CountEnabled(portStructures[z], portZone, zoneId, effectiveLedCount, zoneHint, settings),
                         CanvasX = layout?.X ?? sx,
@@ -446,6 +448,7 @@ public static class OpenRgbZoneSupport
                     RateCapSupported = true,
                     MaxRateHz = MaxRateFor(maxRates, baseId, d),
                     DefaultMaxRateHz = d.DefaultMaxRateHz,
+                    MaxRateCeilingHz = d.MaxRateCeilingHz,
                     LedCount = zone.LedCount,
                     EnabledLedCount = ZoneResolution.CountEnabled(structure, zone, zone.Id, zone.LedCount, zone.Ordinal, settings),
                     CanvasX = layout?.X ?? zx,
@@ -508,7 +511,9 @@ public static class OpenRgbZoneSupport
                     Hue = pref?.Hue ?? 0,
                     Saturation = pref?.Saturation ?? 1.0f,
                     RateCapSupported = true,
-                    MaxRateHz = MaxRateFor(maxRates, key),
+                    MaxRateHz = MaxRateFor(maxRates, key, snapDevice),
+                    DefaultMaxRateHz = snapDevice.DefaultMaxRateHz,
+                    MaxRateCeilingHz = snapDevice.MaxRateCeilingHz,
                     LedCount = snap.LedCount,
                     EnabledLedCount = snap.LedCount,
                     CanvasX = layout?.X ?? dx,

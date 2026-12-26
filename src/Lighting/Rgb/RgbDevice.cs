@@ -87,6 +87,9 @@ public sealed class RgbDevice
         : IsOnI2cBus ? I2cBusDefaultCapHz
         : null;
 
+    /// <summary>Write cap in Hz no choice can exceed, or null: above it the keyboard drops key presses.</summary>
+    public int? MaxRateCeilingHz => IsCorsairK70CoreSe ? CorsairK70CoreSeDefaultCapHz : null;
+
     /// <summary>Each frame to an I2C/SMBus controller is a run of bus transactions that is CPU-heavy in the daemon.</summary>
     public const int I2cBusDefaultCapHz = 30;
 
