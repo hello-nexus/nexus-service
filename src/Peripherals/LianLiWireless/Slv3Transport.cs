@@ -70,6 +70,12 @@ public interface ISlv3Transport : IDisposable
     /// <summary>Milliseconds the last <see cref="RfSend"/> spent draining stale packets before writing, so a caller can leave that out of its poll latency.</summary>
     long LastSendDrainMs => 0;
 
+    /// <summary>OS error of the last <see cref="RfSend"/> that failed at the write, 0 when it succeeded or failed elsewhere.</summary>
+    int LastWriteError => 0;
+
+    /// <summary>The RX drain counters for diagnostics; "n/a" where the transport keeps none.</summary>
+    string DescribeRxDrain(long nowMs) => "n/a";
+
     /// <summary>
     /// Reassembles a reply from 64-byte interrupt reads up to <paramref name="expectedLen"/>
     /// bytes (the decompiled RfRead/ReadAll loop): stops early on a zero-length or short
@@ -162,6 +168,9 @@ public sealed class Slv3Transport : ISlv3Transport
 
     public bool LastWriteTimedOut { get; private set; }
     public long LastSendDrainMs { get; private set; }
+    public int LastWriteError { get; private set; }
+
+    public string DescribeRxDrain(long nowMs) => _rxDrain.Describe(nowMs);
 
     public bool RfSend(ReadOnlySpan<byte> frame)
     {
@@ -173,6 +182,7 @@ public sealed class Slv3Transport : ISlv3Transport
         lock (_ioLock)
         {
             LastWriteTimedOut = false;
+            LastWriteError = 0;
             LastSendDrainMs = 0;
             if (Role == Slv3DongleRole.Rx)
             {
@@ -204,6 +214,7 @@ public sealed class Slv3Transport : ISlv3Transport
             // closes this handle so the hub reopens the TX. RX failures keep
             // the hub's own reset escalation.
             var err = Marshal.GetLastWin32Error();
+            LastWriteError = err;
             LastWriteTimedOut = err == ErrorSemTimeout;
             if (Role == Slv3DongleRole.Tx && err != ErrorSemTimeout && !_dead)
             {
