@@ -3872,7 +3872,7 @@ public sealed partial class Slv3Hub : IDisposable
                 ? headerLive || echo == Slv3Protocol.PwmFollowMotherboard || before?[port] == Slv3Protocol.PwmFollowMotherboard
                     ? Slv3Protocol.PwmFollowMotherboard
                     : (byte)Math.Clamp(before is not null && before[port] > 0 ? before[port] : echo, safe, byte.MaxValue)
-                : echo == 0 && before?[port] is var ran and > 0 and not Slv3Protocol.PwmFollowMotherboard ? (byte)Math.Max(ran.Value, safe)
+                : echo == 0 && before?[port] is byte ran and > 0 and not Slv3Protocol.PwmFollowMotherboard ? Math.Max(ran, safe)
                 : !runsOwnDuty ? Slv3Protocol.PwmFollowMotherboard
                 : echo < Slv3Protocol.EncodeDuty(Slv3Protocol.MinDutyPercentFor(record.Family)) ? safe
                 : (byte)echo;
