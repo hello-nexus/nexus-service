@@ -1113,9 +1113,7 @@ public sealed class Nexus2MigrationService
             return Skip(id, "no-files-found");
         }
 
-        // The gallery only references files, and the onboarding uninstall deletes Nexus 2's
-        // folders, so a photo inside them is copied into a folder the gallery owns first.
-        var importDir = Path.Combine(_gallery.RootDir, GalleryImportFolder);
+        // Copied as the user into their Pictures: the uninstall deletes Nexus 2's folders and the gallery reads as the user.
         var installRoot = _services.GetService<INexus2Detector>()?.Detect().InstallRoot;
         var added = 0;
         var failed = 0;
@@ -1127,8 +1125,14 @@ public sealed class Nexus2MigrationService
             {
                 try
                 {
-                    Directory.CreateDirectory(importDir);
-                    reference = CopyIntoFolder(path, importDir);
+                    reference = GalleryUserAccess.RunAsUser(null, null, () =>
+                    {
+                        var pictures = GalleryUserAccess.UserPicturesFolder()
+                            ?? throw new IOException("the user's Pictures folder is unknown");
+                        var importDir = Path.Combine(pictures, GalleryImportFolder);
+                        Directory.CreateDirectory(importDir);
+                        return CopyIntoFolder(path, importDir);
+                    });
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -1137,23 +1141,31 @@ public sealed class Nexus2MigrationService
                     continue;
                 }
             }
-            if (_gallery.AddReference(reference, GallerySourceKinds.File).Source is not null)
+            var add = _gallery.AddReference(reference, GallerySourceKinds.File);
+            if (add.Source is not null)
             {
                 added++;
+            }
+            else if (add.Code != GalleryErrorCodes.Duplicate)
+            {
+                ServiceLog.Warn($"[nexus2] gallery add failed for {Path.GetFileName(reference)}: {add.Msg}");
+                failed++;
+                continue;
             }
             if (nexus2Owned)
             {
                 RemoveFileSource(path);
             }
         }
-        if (added > 0)
+        if (failed > 0)
         {
-            return Applied(id);
+            return Fail(id, added > 0 ? "some-photos-failed" : "photos-failed");
         }
-        return failed > 0 ? Fail(id, "copy-failed") : Skip(id, "already-added");
+        return added > 0 ? Applied(id) : Skip(id, "already-added");
     }
 
-    internal const string GalleryImportFolder = "nexus2-import";
+    /// <summary>Folder under the user's Pictures that imported Nexus 2 photos are copied into.</summary>
+    internal const string GalleryImportFolder = "Nexus 2 import";
 
     /// <summary>Copies a Nexus 2 file into <paramref name="folder"/> under its own name, reusing an
     /// earlier byte-identical copy and suffixing the name when a different file holds it.</summary>

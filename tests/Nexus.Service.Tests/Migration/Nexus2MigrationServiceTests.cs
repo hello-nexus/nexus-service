@@ -33,6 +33,7 @@ namespace Nexus.Service.Tests.Integration;
 /// types (see plan doc); it must be superseded by a capture from a real
 /// install before the importer ships beyond dev.
 /// </summary>
+[Collection(GalleryUserAccessCollection.Name)]
 public sealed class Nexus2MigrationServiceTests : IDisposable
 {
     private static string FixtureDir => Path.Combine(AppContext.BaseDirectory, "Fixtures", "Nexus2");
@@ -42,6 +43,8 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
     private readonly WebApplicationFactory<Program> _factory;
     private readonly HttpClient _client;
     private readonly Nexus.Service.Tests.Migration.FakeNexus2ConfigReader _reader;
+    private readonly string _pictures;
+    private bool _inUserContext;
 
     public Nexus2MigrationServiceTests()
     {
@@ -52,6 +55,16 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
             .Replace("__FIXTURE_DIR__", FixtureDir.Replace("\\", "\\\\"));
         var reader = new Nexus.Service.Tests.Migration.FakeNexus2ConfigReader { ConfigText = configText, ConfigDir = FixtureDir };
         _reader = reader;
+
+        // The user's Pictures folder resolves only inside RunAsUser, as it does for a SYSTEM service.
+        _pictures = Path.Combine(_tempDir, "Pictures");
+        GalleryUserAccess.TestRunner = (_, _, action) =>
+        {
+            _inUserContext = true;
+            try { return action(); }
+            finally { _inUserContext = false; }
+        };
+        GalleryUserAccess.TestPicturesFolder = () => _inUserContext ? _pictures : null;
 
         _baseFactory = new NexusAppFactory();
         _factory = _baseFactory.WithWebHostBuilder(builder =>
@@ -71,6 +84,8 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
 
     public void Dispose()
     {
+        GalleryUserAccess.TestRunner = null;
+        GalleryUserAccess.TestPicturesFolder = null;
         _client.Dispose();
         _factory.Dispose();
         _baseFactory.Dispose();
@@ -326,7 +341,7 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
         var gallery = _factory.Services.GetRequiredService<GalleryLibrary>();
         var sources = gallery.ListSources();
         Assert.Equal(2, sources.Count);
-        Assert.All(sources, s => Assert.StartsWith(gallery.RootDir, s.Path));
+        Assert.All(sources, s => Assert.StartsWith(Path.Combine(_pictures, Nexus2MigrationService.GalleryImportFolder), s.Path));
         Assert.Equal(2, gallery.EnumerateItems().Count);
     }
 
@@ -346,7 +361,7 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
         var sources = gallery.ListSources();
         Assert.Equal(2, sources.Count);
         Assert.DoesNotContain(sources, s => s.Path.StartsWith(n2Dir, StringComparison.OrdinalIgnoreCase));
-        Assert.Equal(2, Directory.GetFiles(Path.Combine(gallery.RootDir, Nexus2MigrationService.GalleryImportFolder)).Length);
+        Assert.Equal(2, Directory.GetFiles(Path.Combine(_pictures, Nexus2MigrationService.GalleryImportFolder)).Length);
     }
 
     [Fact]
@@ -361,7 +376,35 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
         var sources = gallery.ListSources();
         Assert.Equal(2, sources.Count);
         Assert.All(sources, s => Assert.StartsWith(n2Dir, s.Path));
-        Assert.False(Directory.Exists(Path.Combine(gallery.RootDir, Nexus2MigrationService.GalleryImportFolder)));
+        Assert.False(Directory.Exists(Path.Combine(_pictures, Nexus2MigrationService.GalleryImportFolder)));
+    }
+
+    [Fact]
+    public async Task Apply_GallerySources_ReportsAFailedAddAsAFailure()
+    {
+        UseDisposableNexus2Dir();
+        _reader.ConfigDir = Path.Combine(_tempDir, "other-appdata");
+        GalleryUserAccess.TestRunner = (_, _, _) => throw new UnauthorizedAccessException("user cannot read the file");
+
+        var res = await PostApply(new[] { "gallerySources" }, false);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        var result = doc.RootElement.GetProperty("results")[0];
+        Assert.Equal("failed", result.GetProperty("status").GetString());
+        Assert.Equal("photos-failed", result.GetProperty("detail").GetString());
+        Assert.Empty(_factory.Services.GetRequiredService<GalleryLibrary>().ListSources());
+    }
+
+    [Fact]
+    public async Task Apply_GallerySources_FailsWhenTheUsersPicturesFolderIsUnknown()
+    {
+        UseDisposableNexus2Dir();
+        GalleryUserAccess.TestPicturesFolder = () => null;
+
+        var res = await PostApply(new[] { "gallerySources" }, false);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        var result = doc.RootElement.GetProperty("results")[0];
+        Assert.Equal("failed", result.GetProperty("status").GetString());
+        Assert.Equal("photos-failed", result.GetProperty("detail").GetString());
     }
 
     [Fact]
