@@ -464,6 +464,7 @@ public static class LightingDevicesCatalog
     {
         "Cooler Master", "Lian Li", "Turtle Beach", "Das Keyboard", "Red Square",
         "Dark Project", "Attack Shark", "Dream Cheeky", "Raspberry Pi", "FL ESPORTS",
+        "Designed By GG",
     };
 
     internal static (string vendor, string model) SplitVendorModel(string name)

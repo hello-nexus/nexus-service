@@ -1,5 +1,5 @@
 {
-  "count": 2091,
+  "count": 2093,
   "devices": [
     {
       "name": "Bloody B820R",
@@ -6006,6 +6006,14 @@
       "vid": "0x3842",
       "pid": "0x2610",
       "controller": "EVGAUSBController",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
+      "name": "Designed By GG Ironclad V3",
+      "vid": "0x320F",
+      "pid": "0x511E",
+      "controller": "EVisionKeyboardController",
       "kind": "hid",
       "type": "keyboard"
     },
