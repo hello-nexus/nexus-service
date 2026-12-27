@@ -143,18 +143,26 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
         Assert.NotNull(Panels.Get(existing.Id)!.Layout);
     }
 
-    [Fact]
-    public async Task Apply_WithAY70_TurnsOffAlwaysOnTopAndKeepPanelClear()
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Apply_FirstImportWithAY70_KeepsNexus3sPanelFlags(bool alwaysOnTop, bool reserveMonitor)
     {
         Panels.Allocate(null, new PanelDeviceCapabilities { Surface = PanelSurfaces.Y70 });
-        Assert.True(Store.Load().Panel.AlwaysOnTop);
-        Assert.True(Store.Load().Panel.ReserveMonitor);
+        Store.Update(s =>
+        {
+            s.Panel.AlwaysOnTop = alwaysOnTop;
+            s.Panel.ReserveMonitor = reserveMonitor;
+        });
+        Assert.False(Store.Load().Nexus2MigrationCompleted);
 
-        var res = await PostApply(new[] { "y70Layout" }, replaceCustomizedLayout: false);
+        var res = await PostApply(new[] { "appearance", "y70Layout", "gallerySources", "rotation", "language" }, replaceCustomizedLayout: false);
         Assert.True(res.IsSuccessStatusCode);
+        Assert.True(Store.Load().Nexus2MigrationCompleted);
 
-        Assert.False(Store.Load().Panel.AlwaysOnTop);
-        Assert.False(Store.Load().Panel.ReserveMonitor);
+        Assert.Equal(alwaysOnTop, Store.Load().Panel.AlwaysOnTop);
+        Assert.Equal(reserveMonitor, Store.Load().Panel.ReserveMonitor);
     }
 
     [Fact]
