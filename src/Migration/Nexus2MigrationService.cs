@@ -423,7 +423,7 @@ public sealed class Nexus2MigrationService
                 "y70Layout" => await ApplyY70LayoutAsync(y70, y70Record, replaceCustomizedLayout),
                 "q60Face" => ApplyQ60Face(q60Software, q60Record, replaceCustomizedLayout),
                 "wallpapers" => await ApplyWallpaperAsync(q60Software, read.ConfigDir, q60Record),
-                "gallerySources" => ApplyGallerySources(y70),
+                "gallerySources" => ApplyGallerySources(y70, read.ConfigDir),
                 "rotation" => ApplyRotation(root),
                 "language" => ApplyLanguage(root),
                 "fanCurves" => ApplyFanCurves(root),
@@ -1105,7 +1105,7 @@ public sealed class Nexus2MigrationService
         }
     }
 
-    private Nexus2ApplyResultDto ApplyGallerySources(JsonElement? y70)
+    private Nexus2ApplyResultDto ApplyGallerySources(JsonElement? y70, string configDir)
     {
         const string id = "gallerySources";
         if (y70 is not { } y)
@@ -1122,16 +1122,92 @@ public sealed class Nexus2MigrationService
             return Skip(id, "no-files-found");
         }
 
+        // The gallery only references files, and the onboarding uninstall deletes Nexus 2's
+        // folders, so each photo is copied into a folder the gallery owns and referenced there.
+        var importDir = Path.Combine(_gallery.RootDir, GalleryImportFolder);
         var added = 0;
+        var failed = 0;
         foreach (var path in sources.ExistingPaths)
         {
-            var result = _gallery.AddReference(path, GallerySourceKinds.File);
-            if (result.Source is not null)
+            string copy;
+            try
+            {
+                Directory.CreateDirectory(importDir);
+                copy = CopyIntoFolder(path, importDir);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ServiceLog.Warn($"[nexus2] gallery photo copy failed: {ex.Message}");
+                failed++;
+                continue;
+            }
+            if (_gallery.AddReference(copy, GallerySourceKinds.File).Source is not null)
             {
                 added++;
             }
+            if (IsUnder(path, configDir))
+            {
+                RemoveFileSource(path);
+            }
         }
-        return added > 0 ? Applied(id) : Skip(id, "already-added");
+        if (added > 0)
+        {
+            return Applied(id);
+        }
+        return failed > 0 ? Fail(id, "copy-failed") : Skip(id, "already-added");
+    }
+
+    internal const string GalleryImportFolder = "nexus2-import";
+
+    /// <summary>Copies a Nexus 2 file into <paramref name="folder"/> under its own name, reusing an
+    /// earlier copy of the same length and suffixing the name when another file holds it.</summary>
+    internal static string CopyIntoFolder(string source, string folder)
+    {
+        var length = new FileInfo(source).Length;
+        var stem = Path.GetFileNameWithoutExtension(source);
+        var ext = Path.GetExtension(source);
+        for (var n = 1; ; n++)
+        {
+            var dest = Path.Combine(folder, n == 1 ? stem + ext : $"{stem} ({n}){ext}");
+            if (File.Exists(dest))
+            {
+                if (FileLength(dest) == length)
+                {
+                    return dest;
+                }
+                continue;
+            }
+            try
+            {
+                Nexus2ReadOnlyIo.CopyTo(source, dest);
+            }
+            catch
+            {
+                TryDelete(dest);
+                throw;
+            }
+            return dest;
+        }
+    }
+
+    private static bool IsUnder(string path, string folder)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + Path.DirectorySeparatorChar;
+        return Path.GetFullPath(path).StartsWith(root, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    }
+
+    /// <summary>Drops a file source an earlier import pointed at Nexus 2's own copy.</summary>
+    private void RemoveFileSource(string path)
+    {
+        var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        foreach (var source in _gallery.ListSources())
+        {
+            if (source.Kind == GallerySourceKinds.File
+                && string.Equals(source.Path, normalized, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            {
+                _gallery.RemoveSource(source.Id);
+            }
+        }
     }
 
     private Nexus2ApplyResultDto ApplyRotation(JsonElement root)

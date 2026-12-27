@@ -16,6 +16,7 @@ using Nexus.Service.Gallery;
 using Nexus.Service.Media;
 using Nexus.Service.Migration;
 using Nexus.Service.Models.Displays;
+using Nexus.Service.Models.Gallery;
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Panel;
 using Nexus.Service.Persistence;
@@ -40,6 +41,7 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
     private readonly NexusAppFactory _baseFactory;
     private readonly WebApplicationFactory<Program> _factory;
     private readonly HttpClient _client;
+    private readonly Nexus.Service.Tests.Migration.FakeNexus2ConfigReader _reader;
 
     public Nexus2MigrationServiceTests()
     {
@@ -49,6 +51,7 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
         var configText = File.ReadAllText(Path.Combine(FixtureDir, "nexus2-config.json"))
             .Replace("__FIXTURE_DIR__", FixtureDir.Replace("\\", "\\\\"));
         var reader = new Nexus.Service.Tests.Migration.FakeNexus2ConfigReader { ConfigText = configText, ConfigDir = FixtureDir };
+        _reader = reader;
 
         _baseFactory = new NexusAppFactory();
         _factory = _baseFactory.WithWebHostBuilder(builder =>
@@ -285,6 +288,57 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
 
         var sources = _factory.Services.GetRequiredService<GalleryLibrary>().ListSources();
         Assert.Equal(2, sources.Count);
+    }
+
+    /// <summary>Points the reader at a copy of the fixture under the test's temp dir, so a test can delete it the way the onboarding uninstall deletes Nexus 2's AppData.</summary>
+    private string UseDisposableNexus2Dir()
+    {
+        var n2Dir = Path.Combine(_tempDir, "nexus2-appdata");
+        Directory.CreateDirectory(n2Dir);
+        foreach (var name in new[] { "existing-a.jpg", "existing-b.jpg" })
+        {
+            File.Copy(Path.Combine(FixtureDir, name), Path.Combine(n2Dir, name));
+        }
+        _reader.ConfigText = File.ReadAllText(Path.Combine(FixtureDir, "nexus2-config.json"))
+            .Replace("__FIXTURE_DIR__", n2Dir.Replace("\\", "\\\\"));
+        _reader.ConfigDir = n2Dir;
+        return n2Dir;
+    }
+
+    [Fact]
+    public async Task Apply_GallerySources_PhotosSurviveNexus2Uninstall()
+    {
+        var n2Dir = UseDisposableNexus2Dir();
+        var res = await PostApply(new[] { "gallerySources" }, false);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Equal("applied", doc.RootElement.GetProperty("results")[0].GetProperty("status").GetString());
+
+        Directory.Delete(n2Dir, recursive: true);
+
+        var gallery = _factory.Services.GetRequiredService<GalleryLibrary>();
+        var sources = gallery.ListSources();
+        Assert.Equal(2, sources.Count);
+        Assert.All(sources, s => Assert.StartsWith(gallery.RootDir, s.Path));
+        Assert.Equal(2, gallery.EnumerateItems().Count);
+    }
+
+    [Fact]
+    public async Task Apply_GallerySources_ReimportReusesCopiesAndDropsReferencesIntoNexus2()
+    {
+        var n2Dir = UseDisposableNexus2Dir();
+        var gallery = _factory.Services.GetRequiredService<GalleryLibrary>();
+        // What an earlier import left: a reference into Nexus 2's own folder.
+        Assert.NotNull(gallery.AddReference(Path.Combine(n2Dir, "existing-a.jpg"), GallerySourceKinds.File).Source);
+
+        await PostApply(new[] { "gallerySources" }, false);
+        var res = await PostApply(new[] { "gallerySources" }, false);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Equal("already-added", doc.RootElement.GetProperty("results")[0].GetProperty("detail").GetString());
+
+        var sources = gallery.ListSources();
+        Assert.Equal(2, sources.Count);
+        Assert.DoesNotContain(sources, s => s.Path.StartsWith(n2Dir, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(2, Directory.GetFiles(Path.Combine(gallery.RootDir, Nexus2MigrationService.GalleryImportFolder)).Length);
     }
 
     [Fact]
