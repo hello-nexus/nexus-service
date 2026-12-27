@@ -350,8 +350,22 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
         await PostApply(new[] { "gallerySources" }, false);
 
         var gallery = _factory.Services.GetRequiredService<GalleryLibrary>();
-        Assert.All(gallery.ListSources(), s => Assert.StartsWith(n2Dir, s.Path));
+        var sources = gallery.ListSources();
+        Assert.Equal(2, sources.Count);
+        Assert.All(sources, s => Assert.StartsWith(n2Dir, s.Path));
         Assert.False(Directory.Exists(Path.Combine(gallery.RootDir, Nexus2MigrationService.GalleryImportFolder)));
+    }
+
+    [Fact]
+    public void PickQSeriesDeviceId_PrefersTheQ60AndIgnoresOtherDevices()
+    {
+        var fan = new Nexus.Service.Models.Cooling.FanChannel { Id = "mb:fan1", DeviceId = null };
+        var q80 = new Nexus.Service.Models.Cooling.FanChannel { Id = "qseries:B:pump", DeviceId = "qseries:B", DeviceName = "HYTE Q80" };
+        var q60 = new Nexus.Service.Models.Cooling.FanChannel { Id = "qseries:A:pump", DeviceId = "qseries:A", DeviceName = "My loop", OriginalDeviceName = "HYTE Q60" };
+
+        Assert.Equal("qseries:A", Nexus2MigrationService.PickQSeriesDeviceId(new[] { fan, q80, q60 }));
+        Assert.Equal("qseries:B", Nexus2MigrationService.PickQSeriesDeviceId(new[] { fan, q80 }));
+        Assert.Null(Nexus2MigrationService.PickQSeriesDeviceId(new[] { fan }));
     }
 
     [Fact]

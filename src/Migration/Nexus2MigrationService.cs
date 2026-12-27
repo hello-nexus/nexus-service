@@ -933,30 +933,31 @@ public sealed class Nexus2MigrationService
         try
         {
             var channels = _services.GetService<Cooling.IFanControlProvider>()?.GetFanChannels();
-            if (channels is null)
-            {
-                return null;
-            }
-            string? any = null;
-            foreach (var channel in channels)
-            {
-                if (channel.DeviceId is not { } deviceId || !deviceId.StartsWith(QSeriesDevicePrefix, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-                if ((channel.OriginalDeviceName ?? channel.DeviceName) == "HYTE Q60")
-                {
-                    return deviceId;
-                }
-                any ??= deviceId;
-            }
-            return any;
+            return channels is null ? null : PickQSeriesDeviceId(channels);
         }
         catch (Exception ex)
         {
             ServiceLog.Warn($"[nexus2] Q-series cooler lookup failed: {ex.Message}");
             return null;
         }
+    }
+
+    internal static string? PickQSeriesDeviceId(IReadOnlyList<Models.Cooling.FanChannel> channels)
+    {
+        string? any = null;
+        foreach (var channel in channels)
+        {
+            if (channel.DeviceId is not { } deviceId || !deviceId.StartsWith(QSeriesDevicePrefix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            if ((channel.OriginalDeviceName ?? channel.DeviceName) == "HYTE Q60")
+            {
+                return deviceId;
+            }
+            any ??= deviceId;
+        }
+        return any;
     }
 
     private const string QSeriesDevicePrefix = "qseries:";
