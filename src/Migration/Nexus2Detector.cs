@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.Threading;
 using Microsoft.Win32;
 using Nexus.Service.Lifecycle;
+using Nexus.Service.Platform;
 #endif
 
 namespace Nexus.Service.Migration;
@@ -229,11 +230,11 @@ public sealed class Nexus2Detector : INexus2Detector
         }
 
         var line = $"[nexus2] detected={result.Detected} uninstallEntry={uninstallEntryFound} "
-            + $"installDir={result.InstallLocation ?? "(none)"} running={result.Running} "
+            + $"installDir={result.InstallLocation ?? result.InstallRoot ?? "(none)"} running={result.Running} "
             + $"configData={result.ImportAvailable} autostartTask={result.AutostartTaskPresent}";
         if (Interlocked.Exchange(ref _lastLoggedSignals, line) != line)
         {
-            Console.Error.WriteLine(line);
+            ServiceLog.Info(line);
         }
     }
 
@@ -322,7 +323,15 @@ public sealed class Nexus2Detector : INexus2Detector
             return false;
         }
         var exit = await RunUninstallerInUserSessionAsync(exe, arguments);
-        Console.Error.WriteLine($"[nexus2] uninstall: \"{exe}\" {arguments} -> exit {exit}");
+        var exitLine = $"[nexus2] uninstall: \"{exe}\" {arguments} -> exit {exit}";
+        if (exit == 0)
+        {
+            ServiceLog.Info(exitLine);
+        }
+        else
+        {
+            ServiceLog.Warn(exitLine);
+        }
         if (exit != 0)
         {
             return false;
@@ -580,7 +589,11 @@ public sealed class Nexus2Detector : INexus2Detector
 
     private static string? ResolveInstallRootPrefix()
     {
-        var installLocation = CheckArpUninstallKey().InstallLocation;
+        var arp = CheckArpUninstallKey();
+        // Field builds leave ARP's InstallLocation empty; the vetted uninstaller's folder is the root then.
+        var installLocation = !string.IsNullOrEmpty(arp.InstallLocation)
+            ? arp.InstallLocation
+            : Nexus2UninstallRules.Compose(arp.QuietUninstallString, arp.UninstallString)?.Root;
         if (string.IsNullOrEmpty(installLocation))
         {
             return null;
