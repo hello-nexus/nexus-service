@@ -1123,29 +1123,34 @@ public sealed class Nexus2MigrationService
         }
 
         // The gallery only references files, and the onboarding uninstall deletes Nexus 2's
-        // folders, so each photo is copied into a folder the gallery owns and referenced there.
+        // folders, so a photo inside them is copied into a folder the gallery owns first.
         var importDir = Path.Combine(_gallery.RootDir, GalleryImportFolder);
+        var installRoot = _services.GetService<INexus2Detector>()?.Detect().InstallRoot;
         var added = 0;
         var failed = 0;
         foreach (var path in sources.ExistingPaths)
         {
-            string copy;
-            try
+            var nexus2Owned = IsUnder(path, configDir) || (installRoot is not null && IsUnder(path, installRoot));
+            var reference = path;
+            if (nexus2Owned)
             {
-                Directory.CreateDirectory(importDir);
-                copy = CopyIntoFolder(path, importDir);
+                try
+                {
+                    Directory.CreateDirectory(importDir);
+                    reference = CopyIntoFolder(path, importDir);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    ServiceLog.Warn($"[nexus2] gallery photo copy failed: {ex.Message}");
+                    failed++;
+                    continue;
+                }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                ServiceLog.Warn($"[nexus2] gallery photo copy failed: {ex.Message}");
-                failed++;
-                continue;
-            }
-            if (_gallery.AddReference(copy, GallerySourceKinds.File).Source is not null)
+            if (_gallery.AddReference(reference, GallerySourceKinds.File).Source is not null)
             {
                 added++;
             }
-            if (IsUnder(path, configDir))
+            if (nexus2Owned)
             {
                 RemoveFileSource(path);
             }
@@ -1160,10 +1165,9 @@ public sealed class Nexus2MigrationService
     internal const string GalleryImportFolder = "nexus2-import";
 
     /// <summary>Copies a Nexus 2 file into <paramref name="folder"/> under its own name, reusing an
-    /// earlier copy of the same length and suffixing the name when another file holds it.</summary>
+    /// earlier byte-identical copy and suffixing the name when a different file holds it.</summary>
     internal static string CopyIntoFolder(string source, string folder)
     {
-        var length = new FileInfo(source).Length;
         var stem = Path.GetFileNameWithoutExtension(source);
         var ext = Path.GetExtension(source);
         for (var n = 1; ; n++)
@@ -1171,7 +1175,7 @@ public sealed class Nexus2MigrationService
             var dest = Path.Combine(folder, n == 1 ? stem + ext : $"{stem} ({n}){ext}");
             if (File.Exists(dest))
             {
-                if (FileLength(dest) == length)
+                if (SameContent(source, dest))
                 {
                     return dest;
                 }
@@ -1187,6 +1191,31 @@ public sealed class Nexus2MigrationService
                 throw;
             }
             return dest;
+        }
+    }
+
+    private static bool SameContent(string a, string b)
+    {
+        using var fa = Nexus2ReadOnlyIo.OpenRead(a);
+        using var fb = new FileStream(b, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        if (fa.Length != fb.Length)
+        {
+            return false;
+        }
+        var bufA = new byte[81920];
+        var bufB = new byte[81920];
+        while (true)
+        {
+            var read = fa.ReadAtLeast(bufA, bufA.Length, throwOnEndOfStream: false);
+            if (read == 0)
+            {
+                return true;
+            }
+            fb.ReadExactly(bufB, 0, read);
+            if (!bufA.AsSpan(0, read).SequenceEqual(bufB.AsSpan(0, read)))
+            {
+                return false;
+            }
         }
     }
 

@@ -230,7 +230,7 @@ public sealed class Nexus2Detector : INexus2Detector
         }
 
         var line = $"[nexus2] detected={result.Detected} uninstallEntry={uninstallEntryFound} "
-            + $"installDir={result.InstallLocation ?? result.InstallRoot ?? "(none)"} running={result.Running} "
+            + $"installDir={(string.IsNullOrEmpty(result.InstallLocation) ? result.InstallRoot : result.InstallLocation) ?? "(none)"} running={result.Running} "
             + $"configData={result.ImportAvailable} autostartTask={result.AutostartTaskPresent}";
         if (Interlocked.Exchange(ref _lastLoggedSignals, line) != line)
         {
@@ -324,18 +324,12 @@ public sealed class Nexus2Detector : INexus2Detector
         }
         var exit = await RunUninstallerInUserSessionAsync(exe, arguments);
         var exitLine = $"[nexus2] uninstall: \"{exe}\" {arguments} -> exit {exit}";
-        if (exit == 0)
-        {
-            ServiceLog.Info(exitLine);
-        }
-        else
-        {
-            ServiceLog.Warn(exitLine);
-        }
         if (exit != 0)
         {
+            ServiceLog.Warn(exitLine);
             return false;
         }
+        ServiceLog.Info(exitLine);
 
         // Run in place, the uninstaller cannot remove its own exe or its
         // directory; everything else under the root is already gone.

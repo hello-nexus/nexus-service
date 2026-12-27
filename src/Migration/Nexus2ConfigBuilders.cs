@@ -50,8 +50,7 @@ internal static class Nexus2ConfigBuilders
     }
 
     /// <summary>Null when there are no slots to translate at all (the caller then
-    /// leaves Config unset so the widget renders its own default slots).
-    /// <paramref name="qSeriesDeviceId"/> is the connected Q-series cooler that q60 slots read.</summary>
+    /// leaves Config unset so the widget renders its own default slots).</summary>
     public static Dictionary<string, JsonElement>? Monitoring(IReadOnlyList<Nexus2SlotInput> slots, string? qSeriesDeviceId = null)
     {
         if (slots.Count == 0)
@@ -69,10 +68,9 @@ internal static class Nexus2ConfigBuilders
                 b.String($"slot{i}_device", "cooler");
                 b.String($"slot{i}_sensor", coolantId);
             }
-            var sensorId = slot.RawSensorId is not null
+            else if ((slot.RawSensorId is not null
                 ? Nexus2WidgetMapping.ResolveSummarySensorIdFromRawId(slot.Device, slot.RawSensorId)
-                : Nexus2WidgetMapping.ResolveSummarySensorId(slot.Device, slot.SensorType, slot.SensorName);
-            if (sensorId is not null)
+                : Nexus2WidgetMapping.ResolveSummarySensorId(slot.Device, slot.SensorType, slot.SensorName)) is { } sensorId)
             {
                 b.String($"slot{i}_device", "quick");
                 b.String($"slot{i}_sensor", sensorId);

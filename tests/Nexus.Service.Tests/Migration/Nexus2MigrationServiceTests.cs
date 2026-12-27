@@ -342,6 +342,40 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Apply_GallerySources_ReferencesPhotosOutsideNexus2sFoldersInPlace()
+    {
+        var n2Dir = UseDisposableNexus2Dir();
+        _reader.ConfigDir = Path.Combine(_tempDir, "other-appdata");
+
+        await PostApply(new[] { "gallerySources" }, false);
+
+        var gallery = _factory.Services.GetRequiredService<GalleryLibrary>();
+        Assert.All(gallery.ListSources(), s => Assert.StartsWith(n2Dir, s.Path));
+        Assert.False(Directory.Exists(Path.Combine(gallery.RootDir, Nexus2MigrationService.GalleryImportFolder)));
+    }
+
+    [Fact]
+    public void CopyIntoFolder_ReusesOnlyAByteIdenticalCopy()
+    {
+        var folder = Path.Combine(_tempDir, "copies");
+        Directory.CreateDirectory(folder);
+        var a = Path.Combine(_tempDir, "a", "IMG.jpg");
+        var b = Path.Combine(_tempDir, "b", "IMG.jpg");
+        Directory.CreateDirectory(Path.GetDirectoryName(a)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(b)!);
+        File.WriteAllBytes(a, new byte[] { 1, 2, 3 });
+        File.WriteAllBytes(b, new byte[] { 1, 2, 4 });
+
+        var first = Nexus2MigrationService.CopyIntoFolder(a, folder);
+        var again = Nexus2MigrationService.CopyIntoFolder(a, folder);
+        var other = Nexus2MigrationService.CopyIntoFolder(b, folder);
+
+        Assert.Equal(first, again);
+        Assert.Equal(Path.Combine(folder, "IMG (2).jpg"), other);
+        Assert.Equal(new byte[] { 1, 2, 4 }, File.ReadAllBytes(other));
+    }
+
+    [Fact]
     public async Task Apply_Wallpaper_StagesAndCommitsThroughPanelBgImporter()
     {
         if (Nexus.Service.Platform.FfmpegResolver.Path is null)
