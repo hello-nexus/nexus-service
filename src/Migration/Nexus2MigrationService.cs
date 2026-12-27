@@ -875,7 +875,7 @@ public sealed class Nexus2MigrationService
         {
             return Skip(id, "no-q60-record");
         }
-        var face = Nexus2Q60Translator.TranslateFace(qs);
+        var face = Nexus2Q60Translator.TranslateFace(qs, ConnectedQSeriesDeviceId());
         if (!face.Available)
         {
             return Skip(id, "no-pages");
@@ -926,6 +926,40 @@ public sealed class Nexus2MigrationService
         }
         return _panels.Patch(q60Record.Id, patch) is not null ? Applied(id) : Fail(id, "patch-failed");
     }
+
+    /// <summary>The connected Q-series cooler's device id (a Q60 before a Q80); null when none is connected.</summary>
+    private string? ConnectedQSeriesDeviceId()
+    {
+        try
+        {
+            var channels = _services.GetService<Cooling.IFanControlProvider>()?.GetFanChannels();
+            if (channels is null)
+            {
+                return null;
+            }
+            string? any = null;
+            foreach (var channel in channels)
+            {
+                if (channel.DeviceId is not { } deviceId || !deviceId.StartsWith(QSeriesDevicePrefix, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                if ((channel.OriginalDeviceName ?? channel.DeviceName) == "HYTE Q60")
+                {
+                    return deviceId;
+                }
+                any ??= deviceId;
+            }
+            return any;
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[nexus2] Q-series cooler lookup failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private const string QSeriesDevicePrefix = "qseries:";
 
     private async Task<Nexus2ApplyResultDto> ApplyWallpaperAsync(JsonElement? q60Software, string configDir, PanelDeviceRecord? q60Record)
     {
