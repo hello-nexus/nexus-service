@@ -116,11 +116,148 @@ public class Np50CoolingProviderHandBackTests
         var hub = NewConnectedHub(defaultMode: Np50Protocol.DefaultModeStatic, out var t);
         var provider = new Np50CoolingProvider(hub);
 
-        hub.SetDesiredCoolingMode(Np50Protocol.ModeStatic);
+        hub.SetDesiredCoolingMode(Np50Protocol.ModeStatic, pin: true);
         provider.DriveFanSpeed(Fp12, 60);
 
         Assert.Equal(Np50Protocol.ModeStatic, hub.DesiredCoolingMode);
         Assert.DoesNotContain(t.Writes, IsPortDutyFrame);
+    }
+
+    // The Off preset releases every channel; the next preset's writes must take the hub back.
+    [Fact]
+    public void A_write_after_the_last_channel_was_handed_back_returns_the_hub_to_software_control()
+    {
+        var hub = NewConnectedHub(defaultMode: Np50Protocol.DefaultModeStatic, out var t);
+        var provider = new Np50CoolingProvider(hub);
+
+        provider.DriveFanSpeed(Fp12, 60);
+        provider.ReleaseFan(Fp12);
+        Assert.Equal(Np50Protocol.ModeStatic, hub.DesiredCoolingMode);
+        t.Writes.Clear();
+
+        provider.DriveFanSpeed(Fp12, 70);
+
+        Assert.Equal(Np50Protocol.ModeSoftware, hub.DesiredCoolingMode);
+        Assert.Contains(t.Writes, w => IsCoolingModeFrame(w) && w[4] == Np50Protocol.ModeSoftware);
+        var duty = Assert.Single(t.Writes, IsPortDutyFrame);
+        Assert.Equal(70, duty[6]);
+    }
+
+    [Fact]
+    public void A_write_after_release_all_returns_the_hub_to_software_control()
+    {
+        var hub = NewConnectedHub(defaultMode: Np50Protocol.DefaultModeMotherboard, out var t);
+        var provider = new Np50CoolingProvider(hub);
+
+        provider.DriveFanSpeed("np50:NPTEST:legacy", 40);
+        provider.ReleaseAll();
+        Assert.Equal(Np50Protocol.ModeMotherboard, hub.DesiredCoolingMode);
+        t.Writes.Clear();
+
+        provider.SetFanSpeed("np50:NPTEST:legacy", 55);
+
+        Assert.Equal(Np50Protocol.ModeSoftware, hub.DesiredCoolingMode);
+        Assert.Contains(t.Writes, w => IsCoolingModeFrame(w) && w[4] == Np50Protocol.ModeSoftware);
+    }
+
+    [Fact]
+    public void A_user_firmware_control_pick_survives_a_channel_release_and_keeps_swallowing_writes()
+    {
+        var hub = NewConnectedHub(defaultMode: Np50Protocol.DefaultModeStatic, out var t);
+        var provider = new Np50CoolingProvider(hub);
+
+        provider.DriveFanSpeed(Fp12, 60);
+        provider.DriveFanSpeed("np50:NPTEST:port1:dev2", 60);
+        provider.ReleaseFan(Fp12);
+        Assert.True(hub.ApplyFirmwareStandaloneMode(pin: true));
+        provider.ReleaseFan("np50:NPTEST:port1:dev2");
+        t.Writes.Clear();
+
+        provider.DriveFanSpeed(Fp12, 80);
+
+        Assert.Equal(Np50Protocol.ModeStatic, hub.PinnedCoolingMode);
+        Assert.DoesNotContain(t.Writes, IsPortDutyFrame);
+        Assert.DoesNotContain(t.Writes, w => IsCoolingModeFrame(w) && w[4] == Np50Protocol.ModeSoftware);
+    }
+
+    [Fact]
+    public void Release_all_ends_a_user_pin_so_the_incoming_settings_drive_the_hub()
+    {
+        var hub = NewConnectedHub(defaultMode: Np50Protocol.DefaultModeStatic, out var t);
+        var provider = new Np50CoolingProvider(hub);
+
+        hub.SetDesiredCoolingMode(Np50Protocol.ModeMotherboard, pin: true);
+        provider.ReleaseAll();
+        t.Writes.Clear();
+
+        provider.DriveFanSpeed(Fp12, 65);
+
+        Assert.Null(hub.PinnedCoolingMode);
+        Assert.Single(t.Writes, IsPortDutyFrame);
+    }
+
+    [Fact]
+    public void Release_all_while_offline_still_ends_a_user_pin()
+    {
+        var hub = NewConnectedHub(defaultMode: Np50Protocol.DefaultModeStatic, out var t);
+        var provider = new Np50CoolingProvider(hub);
+
+        hub.SetDesiredCoolingMode(Np50Protocol.ModeStatic, pin: true);
+        t.Open = false;
+        provider.ReleaseAll();
+
+        Assert.Null(hub.PinnedCoolingMode);
+    }
+
+    [Fact]
+    public void The_software_latch_refuses_a_pinned_hub_without_sending_a_software_frame()
+    {
+        var hub = NewConnectedHub(defaultMode: Np50Protocol.DefaultModeStatic, out var t);
+
+        hub.SetDesiredCoolingMode(Np50Protocol.ModeMotherboard, pin: true);
+        t.Writes.Clear();
+
+        Assert.False(hub.LatchSoftwareModeUnlessPinned(out var pinned));
+        Assert.Equal(Np50Protocol.ModeMotherboard, pinned);
+        Assert.Equal(Np50Protocol.ModeMotherboard, hub.DesiredCoolingMode);
+        Assert.Empty(t.Writes);
+    }
+
+    [Fact]
+    public void The_heartbeat_reassert_skips_a_mode_that_is_no_longer_desired()
+    {
+        var hub = NewConnectedHub(defaultMode: Np50Protocol.DefaultModeStatic, out var t);
+
+        hub.SetDesiredCoolingMode(Np50Protocol.ModeStatic, pin: true);
+        t.Writes.Clear();
+
+        Assert.False(hub.ReassertCoolingModeIfStill(Np50Protocol.ModeSoftware));
+        Assert.Empty(t.Writes);
+        Assert.True(hub.ReassertCoolingModeIfStill(Np50Protocol.ModeStatic));
+    }
+
+    [Fact]
+    public void Picking_software_mode_clears_a_user_pin()
+    {
+        var hub = NewConnectedHub(defaultMode: Np50Protocol.DefaultModeStatic, out _);
+
+        hub.SetDesiredCoolingMode(Np50Protocol.ModeStatic, pin: true);
+        hub.SetDesiredCoolingMode(Np50Protocol.ModeSoftware, pin: true);
+
+        Assert.Null(hub.PinnedCoolingMode);
+    }
+
+    [Fact]
+    public void A_hand_back_never_pins()
+    {
+        var hub = NewConnectedHub(defaultMode: Np50Protocol.DefaultModeStatic, out _);
+        var provider = new Np50CoolingProvider(hub);
+
+        provider.DriveFanSpeed(Fp12, 60);
+        provider.ReleaseAll();
+
+        Assert.Equal(Np50Protocol.ModeStatic, hub.DesiredCoolingMode);
+        Assert.Null(hub.PinnedCoolingMode);
     }
 
     // Header, port byte, then one fixed-size record per device slot.
