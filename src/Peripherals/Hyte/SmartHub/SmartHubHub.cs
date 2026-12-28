@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Threading;
+using Nexus.Service.Cooling;
 using Nexus.Service.Devices.Firmware;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Platform;
@@ -35,6 +36,7 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
     private readonly INp50PortDiscovery _discovery;
     private readonly Func<Np50PortInfo, INp50Transport> _transportFactory;
     private readonly object _lock = new();
+    private readonly object _dutyLock = new();
     private INp50Transport? _transport;
     private bool _disposed;
     // Starts at 0 (the silent default) so a device absent from boot never logs
@@ -308,14 +310,33 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
     public bool WriteFanSpeed(int channel, int dutyPercent, bool enabled = true)
     {
         if (channel < 0 || channel >= State.Fans.Length) return false;
-        var ok = SendOnly(SmartHubProtocol.BuildSetFanSpeed(channel, dutyPercent, enabled));
-        if (ok)
+        lock (_dutyLock)
         {
-            State.Fans[channel].Duty = Math.Clamp(dutyPercent, SmartHubProtocol.FanMinDutyPercent, SmartHubProtocol.FanMaxDutyPercent);
-            State.Fans[channel].Enabled = enabled;
-            State.Fans[channel].HostDriven = true;
+            var ok = SendOnly(SmartHubProtocol.BuildSetFanSpeed(channel, dutyPercent, enabled));
+            if (ok)
+            {
+                State.Fans[channel].Duty = Math.Clamp(dutyPercent, SmartHubProtocol.FanMinDutyPercent, SmartHubProtocol.FanMaxDutyPercent);
+                State.Fans[channel].Enabled = enabled;
+                State.Fans[channel].HostDriven = true;
+            }
+            return ok;
         }
-        return ok;
+    }
+
+    /// <summary>
+    /// Sends a port's last duty again, if Nexus has driven it on this connection. The hub has one watchdog for all
+    /// ports, so a released port cannot fall back to the hub's own speed while another is driven: it runs at the
+    /// safe duty or faster instead of keeping a low one.
+    /// </summary>
+    public void ReassertFanSpeed(int channel, Func<bool> released)
+    {
+        // Read and write under one lock, or a new duty landing in between would be overwritten by the old one.
+        lock (_dutyLock)
+        {
+            var fan = State.Fans[channel];
+            if (!fan.HostDriven) return;
+            WriteFanSpeed(channel, released() ? Math.Max(fan.Duty, ShutdownHandBack.SafeFanDuty) : fan.Duty, fan.Enabled);
+        }
     }
 
     public void Dispose()

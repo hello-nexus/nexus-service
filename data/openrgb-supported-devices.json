@@ -1,5 +1,5 @@
 {
-  "count": 2089,
+  "count": 2093,
   "devices": [
     {
       "name": "Bloody B820R",
@@ -976,6 +976,14 @@
       "controller": "AsusAuraUSBController",
       "kind": "hid",
       "type": "gamepad"
+    },
+    {
+      "name": "ASUS ROG Azoth (Omni Receiver)",
+      "vid": "0x0B05",
+      "pid": "0x1ACE",
+      "controller": "AsusAuraUSBController",
+      "kind": "hid",
+      "type": "keyboard"
     },
     {
       "name": "ASUS ROG Azoth 2.4GHz",
@@ -3325,6 +3333,14 @@
       "name": "Corsair K70 Core RGB TKL",
       "vid": "0x1B1C",
       "pid": "0x2B01",
+      "controller": "CorsairPeripheralV2Controller",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
+      "name": "Corsair K70 Core SE RGB",
+      "vid": "0x1B1C",
+      "pid": "0x2B09",
       "controller": "CorsairPeripheralV2Controller",
       "kind": "hid",
       "type": "keyboard"
@@ -5990,6 +6006,14 @@
       "vid": "0x3842",
       "pid": "0x2610",
       "controller": "EVGAUSBController",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
+      "name": "Designed By GG Ironclad V3",
+      "vid": "0x320F",
+      "pid": "0x511E",
+      "controller": "EVisionKeyboardController",
       "kind": "hid",
       "type": "keyboard"
     },
@@ -15669,6 +15693,14 @@
       "name": "SteelSeries Rival 3 (Old Firmware)",
       "vid": "0x1038",
       "pid": "0x1824",
+      "controller": "SteelSeriesController",
+      "kind": "hid",
+      "type": "mouse"
+    },
+    {
+      "name": "SteelSeries Rival 3 Gen 2",
+      "vid": "0x1038",
+      "pid": "0x1870",
       "controller": "SteelSeriesController",
       "kind": "hid",
       "type": "mouse"

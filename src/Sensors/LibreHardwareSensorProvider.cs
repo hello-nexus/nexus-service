@@ -35,6 +35,7 @@ public sealed class LibreHardwareSensorProvider : ISensorProvider, IDisposable
     private readonly NvmlPowerLimits _nvmlPowerLimits = new();
     private string? _ramBrandModel;
     private string? _storageBrandModel;
+    private readonly HardwareArrivals _arrivals = new();
     private readonly DriveWriteHistory _driveWrites = new(DriveWriteHistory.DefaultPath());
 
     public LibreHardwareSensorProvider(LhmComputer lhm, AstralMonitor? astral = null, Nexus.Service.Peripherals.Nzxt.KrakenHub? kraken = null)
@@ -567,6 +568,25 @@ public sealed class LibreHardwareSensorProvider : ISensorProvider, IDisposable
             Name = string.IsNullOrWhiteSpace(hw.Name) ? hw.HardwareType.ToString() : hw.Name,
             Sensors = sensors,
         };
+    }
+
+    /// <summary>Compares what LHM lists right now, and the mounted drive letters (a bitmask read, no drive I/O); never walks or updates the hardware.</summary>
+    public long GetHardwareRevision()
+    {
+        foreach (var hw in _lhm.Instance.Hardware)
+        {
+            var id = hw.Identifier.ToString();
+            // Hidden from the sensor lists while paused, so it arrives again when the pause ends.
+            if (_lhm.DimmReadsPaused && LhmComponentIdentifiers.IsDimmModule(id))
+            {
+                _arrivals.Forget(id);
+                continue;
+            }
+            _arrivals.Observe(id, hw.Sensors.Length);
+            foreach (var sub in hw.SubHardware) _arrivals.Observe(sub.Identifier.ToString(), sub.Sensors.Length);
+        }
+        foreach (var letter in Environment.GetLogicalDrives()) _arrivals.Observe(letter, 0);
+        return _arrivals.Revision;
     }
 
     public string GetOsVersion() => RuntimeInformation.OSDescription;

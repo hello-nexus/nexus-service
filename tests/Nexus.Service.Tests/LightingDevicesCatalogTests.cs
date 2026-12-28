@@ -39,6 +39,9 @@ public class LightingDevicesCatalogTests
     // PIDs the extractor must resolve from sibling headers, not the detector file.
     [InlineData("Corsair K70 RGB PRO", "0x1B1C", "0x1BC4")]
     [InlineData("Corsair K70 Core RGB", "0x1B1C", "0x1BFD")]
+    [InlineData("Corsair K70 Core SE RGB", "0x1B1C", "0x2B09")]
+    // Fork-only detector.
+    [InlineData("Designed By GG Ironclad V3", "0x320F", "0x511E")]
     public void Catalog_OpenRgbRowsKeepPidsDefinedInHeaders(string name, string vid, string pid)
     {
         var device = LightingDevicesCatalog.All.SingleOrDefault(
@@ -101,6 +104,7 @@ public class LightingDevicesCatalogTests
     [InlineData("Corsair", "Katar Pro", "mouse")]
     [InlineData("Corsair", "Katar Pro XT", "mouse")]
     [InlineData("Corsair", "K65 Mini", "keyboard")]
+    [InlineData("Designed By GG", "Ironclad V3", "keyboard")]
     // Runtime-typed controllers: resolved from the device name.
     [InlineData("Corsair", "K70 RGB MK.2", "keyboard")]
     [InlineData("Corsair", "Scimitar RGB", "mouse")]

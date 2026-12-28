@@ -113,7 +113,7 @@ internal static class Nexus2WidgetMapping
 
     /// <summary>Q60 performance slots carry only a raw hardware sensorId string
     /// (no type field); device plus a temp/memory substring hint approximate
-    /// the same summary/* kind. The q60 pump device has no summary equivalent.</summary>
+    /// the same summary/* kind. The q60 device resolves through <see cref="ResolveQ60CoolantSensorId"/>.</summary>
     public static string? ResolveSummarySensorIdFromRawId(string? device, string? sensorId)
     {
         var id = (sensorId ?? "").ToLowerInvariant();
@@ -123,6 +123,22 @@ internal static class Nexus2WidgetMapping
             "gpu" => id.Contains("mem") || id.Contains("vram") ? "summary/vram-usage"
                 : id.Contains("temp") ? "summary/gpu-temp" : "summary/gpu-usage",
             "memory" => "summary/memory-usage",
+            _ => null,
+        };
+    }
+
+    /// <summary>A Q60 slot's pump-in/pump-out probe -> the connected Q-series cooler's coolant
+    /// sensor id (<c>&lt;deviceId&gt;:coolant-in</c> / <c>:coolant-out</c>); null without a cooler.</summary>
+    public static string? ResolveQ60CoolantSensorId(string? device, string? sensorId, string? qSeriesDeviceId)
+    {
+        if (device != "q60" || string.IsNullOrEmpty(qSeriesDeviceId))
+        {
+            return null;
+        }
+        return sensorId switch
+        {
+            "pump-in" => qSeriesDeviceId + ":coolant-in",
+            "pump-out" => qSeriesDeviceId + ":coolant-out",
             _ => null,
         };
     }

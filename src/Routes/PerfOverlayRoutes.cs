@@ -335,6 +335,7 @@ public static class PerfOverlayRoutes
             s.Preset = patch.Preset;
         }
         if (patch.Mode is not null) s.Mode = patch.Mode;
+        else if (patch.Enabled is { } enabled) s.Mode = PerfOverlayRules.ModeOf(enabled);
         if (patch.DisplayId is not null) s.DisplayId = patch.DisplayId;
         if (patch.HideFromCapture is { } hide) s.HideFromCapture = hide;
         if (patch.Corner is not null) s.Corner = patch.Corner;

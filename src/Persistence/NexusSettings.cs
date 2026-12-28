@@ -2677,6 +2677,16 @@ public sealed class PhysicalDeckSettings
     public bool SleepWhenLocked { get; set; } = true;
     /// <summary>Neo info screen content: clock | page | off.</summary>
     public string InfoScreen { get; set; } = "clock";
+    /// <summary>Dial screen background, "#rrggbb"; null is the default dark background.</summary>
+    public string? DialScreenBackground { get; set; }
+    /// <summary>Deck image store id drawn across the dial screen; null for none.</summary>
+    public string? DialScreenBackgroundImage { get; set; }
+    /// <summary>A stacked dial shows two entries at once, top and bottom, on a dial screen without touch (Galleon).</summary>
+    public bool DialScreenSplit { get; set; }
+    public const string PageKeysAuto = "auto";
+    public const string PageKeysOff = "off";
+    /// <summary>auto | off. Off drops the automatic page keys on a page that can turn without them (StreamDeckModel.PageKeysOffFor); any other value reads as auto.</summary>
+    public string PageKeys { get; set; } = PageKeysAuto;
     /// <summary>Last-known StreamDeckModel.ProductId, so a disconnected deck can still report its layout via StreamDeckModels.ByProductId.</summary>
     public int ProductId { get; set; }
 

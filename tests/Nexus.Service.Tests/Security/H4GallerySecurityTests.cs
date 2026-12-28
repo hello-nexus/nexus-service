@@ -25,6 +25,7 @@ namespace Nexus.Service.Tests.Security;
 ///   - Gallery filesystem operations execute under the requesting/owning user's
 ///     security context (never SYSTEM or root).
 /// </summary>
+[Collection(GalleryUserAccessCollection.Name)]
 public sealed class H4GallerySecurityTests : IDisposable
 {
     private static readonly byte[] TinyPng =

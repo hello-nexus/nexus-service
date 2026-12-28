@@ -152,7 +152,7 @@ public sealed class Np50HeartbeatWorker : BackgroundService
                 var rateLimitElapsed = nowMs - _lastModeAssertMs >= ModeAssertCooldownMs;
                 if (firstSeen || rateLimitElapsed)
                 {
-                    _hub.SetCoolingMode(desired);
+                    _hub.ReassertCoolingModeIfStill(desired);
                     _lastModeAssertMs = nowMs;
                 }
             }

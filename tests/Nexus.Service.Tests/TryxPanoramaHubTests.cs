@@ -1499,7 +1499,11 @@ public class TryxPanoramaHubTests
         var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, configStore: store);
         long now = 1_000_000;
         hub.TestNowMs = () => now;
+        // The connect queues a duration pull for the clip; run on a worker it holds the send gate the ticks need.
+        string? durationQueued = null;
+        hub.TestOnQueueDuration = name => durationQueued = name;
         hub.EnsureConnected();
+        Assert.Equal("a.mp4", durationQueued);
         TickFor(hub, ref now, 30);
         Assert.Equal("b.mp4", hub.State.CurrentMedia);
     }

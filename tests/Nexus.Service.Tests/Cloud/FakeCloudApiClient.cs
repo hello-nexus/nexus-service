@@ -146,6 +146,7 @@ public sealed class FakeCloudApiClient : ICloudApiClient
 
 internal sealed class InMemoryConfigStore : Nexus.Service.Persistence.IConfigStore
 {
+    public bool SavingStopped { get; set; }
     private Nexus.Service.Persistence.NexusSettings _settings = new();
 
     public string SettingsPath => ":memory:";

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -110,14 +111,14 @@ public sealed class DfuRecoveryMonitor : BackgroundService
         using var timer = new PeriodicTimer(PollInterval);
         while (!stoppingToken.IsCancellationRequested)
         {
-            try { await TickAsync(stoppingToken).ConfigureAwait(false); }
+            try { await TickAsync(DateTime.UtcNow, stoppingToken).ConfigureAwait(false); }
             catch (Exception ex) { ServiceLog.Error($"[dfu-recovery] tick exception: {ex.GetType().Name}: {ex.Message}"); }
             try { if (!await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false)) break; }
             catch (OperationCanceledException) { break; }
         }
     }
 
-    private async Task TickAsync(CancellationToken ct)
+    internal async Task TickAsync(DateTime now, CancellationToken ct)
     {
         if (_gate.IsFlashing)
         {
@@ -134,7 +135,6 @@ public sealed class DfuRecoveryMonitor : BackgroundService
             return;
         }
 
-        var now = DateTime.UtcNow;
         _firstSeenUtc ??= now;
         if (now - _firstSeenUtc < SettleTime) return;
 
@@ -168,9 +168,13 @@ public sealed class DfuRecoveryMonitor : BackgroundService
     {
         StrandedDfuDevice Unsupported(int? pid, string reason) => new(serial, StrandedDfuState.Unsupported, pid, null, reason);
 
+        if (!_dfu.BinaryExists) return Unsupported(null, "dfu-util was not found");
+
         await _winusb.EnsureInstalledAsync(ct).ConfigureAwait(false);
 
-        var count = await CountWhenOpenableAsync(ct).ConfigureAwait(false);
+        int count;
+        try { count = await CountWhenOpenableAsync(ct).ConfigureAwait(false); }
+        catch (Win32Exception ex) { return Unsupported(null, $"dfu-util could not start: {ex.Message}"); }
         if (count == 0) return Unsupported(null, "dfu-util cannot open the device");
         if (count > 1) return Unsupported(null, $"{count} {MultipleDevicesReasonTail}");
 

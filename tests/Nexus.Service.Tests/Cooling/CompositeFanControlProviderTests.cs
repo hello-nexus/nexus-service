@@ -52,6 +52,22 @@ public class CompositeFanControlProviderTests
         Assert.Empty(motherboard.Calls[0]);
     }
 
+    [Fact]
+    public void ReadTemperature_passes_a_blocked_ram_read_through()
+    {
+        var noPorts = new NoPorts();
+        IFanControlProvider composite = new CompositeFanControlProvider(
+            new BlockedRam(),
+            new Np50CoolingProvider(new Np50Hub(noPorts, _ => null!)),
+            new MiniHubCoolingProvider(new MiniHubHub(noPorts, _ => null!)),
+            new PluginProviderRegistry());
+
+        Assert.Null(composite.ReadTemperature("/memory/dimm/0/temperature/0", out var blocked));
+        Assert.True(blocked);
+        composite.ReadTemperature("np50:temp", out blocked);
+        Assert.False(blocked);
+    }
+
     // Regression guard: Extras() must iterate _extras (the platform sources), NOT
     // itself. A self-call recursed infinitely and stack-overflowed the live app on
     // the first GetFanChannels - invisible to other tests because they never build
@@ -344,6 +360,26 @@ public class CompositeFanControlProviderTests
         public IReadOnlyList<FanChannel> GetFanChannels() => new[] { new FanChannel { Id = _id, Name = _id } };
         public IReadOnlyList<TemperatureSource> GetTemperatureSources() => Array.Empty<TemperatureSource>();
         public float? ReadTemperature(string sensorId) => null;
+        public int SetFanSpeed(string channelId, int dutyPercent) => dutyPercent;
+        public void DriveFanSpeed(string channelId, int dutyPercent) { }
+        public void ReleaseFan(string channelId) { }
+        public void ReleaseAll() { }
+        public Task<IReadOnlyList<FanCalibration>> CalibrateAsync(
+            IReadOnlyList<string> fanIds, IProgress<FanCalibrationProgress> progress, CancellationToken ct)
+            => Task.FromResult<IReadOnlyList<FanCalibration>>(Array.Empty<FanCalibration>());
+    }
+
+    /// <summary>A motherboard side whose RAM reads are refused.</summary>
+    private sealed class BlockedRam : IFanControlProvider
+    {
+        public IReadOnlyList<FanChannel> GetFanChannels() => Array.Empty<FanChannel>();
+        public IReadOnlyList<TemperatureSource> GetTemperatureSources() => Array.Empty<TemperatureSource>();
+        public float? ReadTemperature(string sensorId) => null;
+        public float? ReadTemperature(string sensorId, out bool ramReadsBlocked)
+        {
+            ramReadsBlocked = true;
+            return null;
+        }
         public int SetFanSpeed(string channelId, int dutyPercent) => dutyPercent;
         public void DriveFanSpeed(string channelId, int dutyPercent) { }
         public void ReleaseFan(string channelId) { }

@@ -31,6 +31,7 @@ namespace Nexus.Service.Cooling;
 public sealed class Np50CoolingProvider : IFanControlProvider, ICoolingProvider
 {
     private readonly Np50Hub _hub;
+    private readonly UnsentWrites _unsent = new();
 
     // Per-port last-applied duty per fan slot. Index 0 → port 1, etc.
     // The inner array is exactly Np50Protocol.MaxDevicesPerPort entries; fan
@@ -194,6 +195,8 @@ public sealed class Np50CoolingProvider : IFanControlProvider, ICoolingProvider
         ApplyChannelWrite(channelId, clamped, isUserIntent: false);
     }
 
+    public IReadOnlyCollection<string> TakeUnsentWrites() => _unsent.Take();
+
     public void ReleaseFan(string channelId)
     {
         // NP50 cooling mode is hub-level; hand back only when every channel on
@@ -203,8 +206,7 @@ public sealed class Np50CoolingProvider : IFanControlProvider, ICoolingProvider
         if (!channelId.StartsWith("np50:", StringComparison.Ordinal)) return;
         // A channel that was never software-driven (the legacy header released
         // on first appearance at boot) has nothing to hand back, and handing the
-        // hub to firmware here would make ApplyChannelWrite swallow later curve
-        // writes to other channels.
+        // hub to firmware here would yank it from channels about to be driven.
         if (channelId.EndsWith(":legacy", StringComparison.Ordinal)) _hub.ClearDesiredLegacyDuty();
         // Offline: keep the channel tracked so the release re-issued on
         // reconnect still finds it driven and hands back.
@@ -224,6 +226,9 @@ public sealed class Np50CoolingProvider : IFanControlProvider, ICoolingProvider
     public void ReleaseAll()
     {
         lock (_controlLock) _softwareControlled.Clear();
+        // A bulk release (cooling reset or disable, profile reset, shutdown)
+        // ends a user pin, offline too: the incoming settings decide the mode.
+        _hub.ClearCoolingModePin();
         if (!_hub.IsConnected) return;
         HandBack();
     }
@@ -231,7 +236,8 @@ public sealed class Np50CoolingProvider : IFanControlProvider, ICoolingProvider
     // A released hub runs the firmware's standalone behaviour (Static at the
     // device-page setpoint, or motherboard PWM, per its EEPROM default) - the
     // same thing the cooling page's FW Control hands it to. Only when that
-    // EEPROM read fails does it fall back to plain motherboard PWM.
+    // EEPROM read fails does it fall back to plain motherboard PWM. Never pins,
+    // so the next curve or manual write latches software mode again.
     private void HandBack()
     {
         ServiceLog.Info("[np50-cooling] handing hub back to firmware control");
@@ -306,36 +312,21 @@ public sealed class Np50CoolingProvider : IFanControlProvider, ICoolingProvider
         if (!channelId.StartsWith("np50:", StringComparison.Ordinal)) return;
         if (!_hub.IsConnected)
         {
+            // The next lighting write can reconnect the hub before the engine sees the channel gone.
+            _unsent.Add(channelId);
             ServiceLog.Warn($"[np50-cooling] write to {channelId} dropped: hub not connected");
             return;
         }
 
         // When the user has pinned the hub to a non-Software cooling mode
         // (BIOS = Motherboard, FW Control = Static) via PUT
-        // /devices/np50/cooling-mode, swallow this write: otherwise the curve
-        // engine's next DriveFanSpeed would flip the hub back into Software mode
-        // via SetDesiredCoolingMode below, undoing the choice ~1s later. Both
-        // SetFanSpeed and DriveFanSpeed funnel through here; picking BIOS means
-        // "stop driving PWM from software," so dropping the duty write is right.
-        var pinned = _hub.DesiredCoolingMode;
-        if (pinned is byte mode && mode != Np50Protocol.ModeSoftware)
+        // /devices/np50/cooling-mode or /firmware-control, swallow this write:
+        // otherwise the curve engine's next DriveFanSpeed would flip the hub
+        // back into Software mode, undoing the choice ~1s later. Both
+        // SetFanSpeed and DriveFanSpeed funnel through here.
+        if (_hub.PinnedCoolingMode is byte mode)
         {
-            // Drop the channel from the software-control tracker so the next
-            // GetFanChannels call surfaces Mode="Auto" and the panel renders
-            // the fan in its hub-pinned state (BIOS / Static) instead of
-            // sticking on "Manual".
-            lock (_controlLock) _softwareControlled.Remove(channelId);
-            _hub.ClearDesiredLegacyDuty();
-            bool logDrop;
-            lock (_controlLock)
-            {
-                logDrop = _lastDropLoggedMode != mode;
-                _lastDropLoggedMode = mode;
-            }
-            if (logDrop)
-            {
-                ServiceLog.Info($"[np50-cooling] write to {channelId} dropped: hub pinned to non-software mode {mode}");
-            }
+            DropPinnedWrite(channelId, mode);
             return;
         }
         lock (_controlLock) _lastDropLoggedMode = null;
@@ -348,17 +339,19 @@ public sealed class Np50CoolingProvider : IFanControlProvider, ICoolingProvider
 
         // Latch desired mode to Software so the heartbeat re-asserts it on
         // drift (firmware 2.0.3.1 occasionally needs the mode-switch command
-        // repeated to actually flip). SetDesiredCoolingMode sends the first
-        // attempt immediately. The legacy header skips the frame once latched:
-        // a full mode frame ahead of every duty write made the hub drop the
-        // duty, and the heartbeat already repairs mode drift.
+        // repeated to actually flip); the latch sends the first attempt
+        // immediately and re-checks the pin under the hub lock. The legacy
+        // header skips the frame once latched: a full mode frame ahead of every
+        // duty write made the hub drop the duty, and the heartbeat already
+        // repairs mode drift.
         var isLegacy = channelId.EndsWith(":legacy", StringComparison.Ordinal);
         var modeSent = !isLegacy
             || _hub.DesiredCoolingMode != Np50Protocol.ModeSoftware
             || _hub.SoftwareModeResendDue();
-        if (modeSent)
+        if (modeSent && !_hub.LatchSoftwareModeUnlessPinned(out var pinnedNow))
         {
-            _hub.SetDesiredCoolingMode(Np50Protocol.ModeSoftware);
+            DropPinnedWrite(channelId, pinnedNow);
+            return;
         }
 
         if (isLegacy)
@@ -392,7 +385,26 @@ public sealed class Np50CoolingProvider : IFanControlProvider, ICoolingProvider
             // Zero out trailing slots so we don't claim to drive non-existent fans.
             for (var i = connected; i < portList.Length; i++) portList[i] = 0;
         }
-        _hub.SetPortFanSpeeds(port, portList);
+        if (!_hub.SetPortFanSpeeds(port, portList)) _unsent.Add(channelId);
+    }
+
+    // Drop the channel from the software-control tracker so GetFanChannels
+    // reports Mode="Auto" and the panel renders the fan in its hub-pinned
+    // state (BIOS / Static) instead of sticking on "Manual".
+    private void DropPinnedWrite(string channelId, byte mode)
+    {
+        lock (_controlLock) _softwareControlled.Remove(channelId);
+        _hub.ClearDesiredLegacyDuty();
+        bool logDrop;
+        lock (_controlLock)
+        {
+            logDrop = _lastDropLoggedMode != mode;
+            _lastDropLoggedMode = mode;
+        }
+        if (logDrop)
+        {
+            ServiceLog.Info($"[np50-cooling] write to {channelId} dropped: hub pinned to non-software mode {mode}");
+        }
     }
 
     private static bool TryParsePortDev(string channelId, out int port, out int dev)

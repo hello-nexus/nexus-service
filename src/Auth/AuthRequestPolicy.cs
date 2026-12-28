@@ -173,7 +173,9 @@ public static class AuthRequestPolicy
         if (!string.Equals(page.Scheme, ctx.Request.Scheme, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(page.Host.TrimEnd('.'), host.Host.TrimEnd('.'), StringComparison.OrdinalIgnoreCase)
             || page.Port != requestPort)
+        {
             return false;
+        }
         return await IsAllowedHostHeaderAsync(ctx);
     }
 

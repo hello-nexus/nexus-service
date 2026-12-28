@@ -1,5 +1,6 @@
 using System;
 using Nexus.Service.Peripherals.LianLiWireless;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Peripherals.LianLiFlex;
 
@@ -15,7 +16,10 @@ public sealed class FlexLcdTransport : ISlv3LcdTransport, IFlexScreenVersion
     private const uint WriteTimeoutMs = 3000;
     private const int FlexLayer3Size = 360;
 
+    private static readonly FlexLcdWriteLog s_writeLog = new();
+
     private readonly Microsoft.Win32.SafeHandles.SafeFileHandle _file;
+    private readonly string _serial;
     private readonly IntPtr _usb;
     private readonly IntPtr _writeEvent;
     private readonly object _io = new();
@@ -23,10 +27,11 @@ public sealed class FlexLcdTransport : ISlv3LcdTransport, IFlexScreenVersion
     private volatile bool _stop;
     private bool _disposed;
 
-    public FlexLcdTransport(string devicePath)
+    public FlexLcdTransport(string devicePath, string serial)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(devicePath);
         PortName = devicePath;
+        _serial = serial;
         _file = Slv3WinUsbInterop.CreateFileW(
             devicePath,
             Slv3WinUsbInterop.GENERIC_READ | Slv3WinUsbInterop.GENERIC_WRITE,
@@ -94,7 +99,7 @@ public sealed class FlexLcdTransport : ISlv3LcdTransport, IFlexScreenVersion
     public bool PushImage(byte[] jpeg)
     {
         var header = Slv3LcdProtocol.BuildFlexHeader(Slv3LcdProtocol.CmdType.PushJpg, Stamp(), length: jpeg.Length);
-        return Write(Slv3LcdProtocol.BuildUnpaddedBuffer(header, jpeg));
+        return Write(Slv3LcdProtocol.CmdType.PushJpg, Slv3LcdProtocol.BuildUnpaddedBuffer(header, jpeg));
     }
 
     public bool SetBrightness(byte value) => WriteHeader(Slv3LcdProtocol.CmdType.BrigthSet, value);
@@ -134,16 +139,18 @@ public sealed class FlexLcdTransport : ISlv3LcdTransport, IFlexScreenVersion
     }
 
     private bool WriteHeader(Slv3LcdProtocol.CmdType cmd, byte arg) =>
-        Write(Slv3LcdProtocol.BuildFlexHeader(cmd, Stamp(), arg));
+        Write(cmd, Slv3LcdProtocol.BuildFlexHeader(cmd, Stamp(), arg));
 
     private bool WritePayload(Slv3LcdProtocol.CmdType cmd, byte[] payload, int x, int y)
     {
         var header = Slv3LcdProtocol.BuildFlexHeader(cmd, Stamp(), length: payload.Length, x: x, y: y);
-        return Write(Slv3LcdProtocol.BuildUnpaddedBuffer(header, payload));
+        return Write(cmd, Slv3LcdProtocol.BuildUnpaddedBuffer(header, payload));
     }
 
-    private bool Write(byte[] buffer)
+    private bool Write(Slv3LcdProtocol.CmdType cmd, byte[] buffer)
     {
+        bool complete;
+        string? line;
         lock (_io)
         {
             if (_disposed)
@@ -156,17 +163,31 @@ public sealed class FlexLcdTransport : ISlv3LcdTransport, IFlexScreenVersion
             {
                 System.Runtime.InteropServices.Marshal.StructureToPtr(new System.Threading.NativeOverlapped { EventHandle = _writeEvent }, ov, false);
                 Slv3WinUsbInterop.ResetEvent(_writeEvent);
+                var error = 0;
+                var waitExpired = false;
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 var ok = Slv3WinUsbInterop.WinUsb_WritePipe(
                     _usb, Slv3LcdProtocol.WritePipeId, pin.AddrOfPinnedObject(), (uint)buffer.Length, out var sent, ov);
-                if (!ok && System.Runtime.InteropServices.Marshal.GetLastWin32Error() == (int)Slv3WinUsbInterop.ERROR_IO_PENDING)
+                if (!ok)
+                {
+                    error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                }
+                if (!ok && error == (int)Slv3WinUsbInterop.ERROR_IO_PENDING)
                 {
                     if (Slv3WinUsbInterop.WaitForSingleObject(_writeEvent, WriteTimeoutMs) != 0)
                     {
+                        waitExpired = true;
                         Slv3WinUsbInterop.WinUsb_AbortPipe(_usb, Slv3LcdProtocol.WritePipeId);
                     }
                     ok = Slv3WinUsbInterop.WinUsb_GetOverlappedResult(_usb, ov, out sent, wait: true);
+                    error = ok ? 0 : System.Runtime.InteropServices.Marshal.GetLastWin32Error();
                 }
-                return ok && sent == buffer.Length;
+                var elapsedMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                complete = ok && sent == buffer.Length;
+                line = complete
+                    ? s_writeLog.Succeeded(_serial)
+                    : s_writeLog.Failed(_serial, new FlexLcdWriteFailure(
+                        cmd.ToString(), Slv3LcdProtocol.WritePipeId, error, sent, buffer.Length, elapsedMs, waitExpired));
             }
             finally
             {
@@ -174,6 +195,18 @@ public sealed class FlexLcdTransport : ISlv3LcdTransport, IFlexScreenVersion
                 pin.Free();
             }
         }
+        if (line is not null)
+        {
+            if (complete)
+            {
+                ServiceLog.Info(line);
+            }
+            else
+            {
+                ServiceLog.Warn(line);
+            }
+        }
+        return complete;
     }
 
     public void Dispose()

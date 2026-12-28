@@ -351,6 +351,10 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>One-time boot seeds and migrations over the profile files. Best effort per step and per file: a failed write is logged, the markers are still set, and the next shared flush fills the file.</summary>
     private void RunBootSeeds()
     {
+        if (_store.SavingStopped)
+        {
+            return;
+        }
         RunLiveSeeds();
         RunFileMigrations();
     }
@@ -1183,11 +1187,11 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>Same payload ExportProfileJson serializes, returned as an object so callers (CloudProfileSyncService) can hash/transmit it without a round-trip through JSON text.</summary>
     public ProfileExport? ExportProfileForSync(string profileId)
     {
-        // Sections this build could not read hold defaults; pushing them would replace the good copy in the cloud.
+        // Settings and sections that could not be read hold defaults; pushing them would replace the good copy in the cloud.
         lock (_lock)
         {
             // A non-active profile's payload is its own file; only the active one also reads the live settings.
-            if ((profileId == _manifest.ActiveProfileId && _store.Load().Unread is { Count: > 0 })
+            if ((profileId == _manifest.ActiveProfileId && (_store.SavingStopped || _store.Load().Unread is { Count: > 0 }))
                 || ReadProfileFile(profileId)?.Unread is { Count: > 0 })
             {
                 return null;
@@ -1912,7 +1916,8 @@ public sealed partial class ProfileManager : IDisposable
         {
             return;
         }
-        if (string.IsNullOrEmpty(_manifest.ActiveProfileId))
+        // Live settings are defaults then, not what the user saved.
+        if (string.IsNullOrEmpty(_manifest.ActiveProfileId) || _store.SavingStopped)
         {
             return;
         }
@@ -2346,7 +2351,8 @@ public sealed partial class ProfileManager : IDisposable
 
     private void SaveManifest()
     {
-        if (_manifestUnreadable)
+        // A switch saved while settings.json is not would pair its live state with another profile at the next start.
+        if (_manifestUnreadable || _store.SavingStopped)
         {
             return;
         }
