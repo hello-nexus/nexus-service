@@ -236,10 +236,32 @@ public class HardwareInventoryParsersTests
     }
 
     [Fact]
-    public void Memory_total_stays_the_os_figure_when_a_populated_module_is_missing()
+    public void Memory_total_stays_the_os_figure_when_a_module_size_is_unknown()
     {
-        var inventory = new HardwareInventory(new[] { Stick(16), Stick(16) }, System.Array.Empty<Nexus.Service.Telemetry.FleetEventDrive>(), RamModuleTotal: 4);
-        Assert.Equal("61.2 GB (2 × 16 GB Kingston KF560C36-16)", SystemSpecsCollector.WithModuleLayout("61.2 GB", inventory));
+        var unknown = new Nexus.Service.Telemetry.FleetEventRamModule { Manufacturer = "Kingston", PartNumber = "KF560C36-16" };
+        var inventory = new HardwareInventory(new[] { Stick(16), unknown }, System.Array.Empty<Nexus.Service.Telemetry.FleetEventDrive>());
+        Assert.Equal("30.6 GB (1 × 16 GB Kingston KF560C36-16)", SystemSpecsCollector.WithModuleLayout("30.6 GB", inventory));
+    }
+
+    [Fact]
+    public void Memory_total_stays_the_os_figure_above_the_module_cap()
+    {
+        var inventory = new HardwareInventory(new[] { Stick(16), Stick(16) }, System.Array.Empty<Nexus.Service.Telemetry.FleetEventDrive>(), RamModuleTotal: 18);
+        Assert.Equal("283.4 GB (2 × 16 GB Kingston KF560C36-16)", SystemSpecsCollector.WithModuleLayout("283.4 GB", inventory));
+    }
+
+    [Fact]
+    public void Memory_total_sums_mixed_kits()
+    {
+        var inventory = new HardwareInventory(new[] { Stick(16), Stick(16), Stick(8), Stick(8) }, System.Array.Empty<Nexus.Service.Telemetry.FleetEventDrive>());
+        Assert.Equal("48 GB (4 sticks Kingston KF560C36-16)", SystemSpecsCollector.WithModuleLayout("46.8 GB", inventory));
+    }
+
+    [Fact]
+    public void Memory_total_comes_from_modules_when_the_os_figure_is_missing()
+    {
+        var inventory = new HardwareInventory(new[] { Stick(16), Stick(16) }, System.Array.Empty<Nexus.Service.Telemetry.FleetEventDrive>());
+        Assert.Equal("32 GB (2 × 16 GB Kingston KF560C36-16)", SystemSpecsCollector.WithModuleLayout("", inventory));
     }
 
     [Fact]
