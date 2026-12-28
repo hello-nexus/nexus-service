@@ -225,6 +225,27 @@ public class HardwareInventoryParsersTests
         Assert.Equal("Corsair CMH32GX5M2E6000C36 + Kingston KF560C36-16", SystemSpecsCollector.PrimaryFirst(brands));
     }
 
+    private static Nexus.Service.Telemetry.FleetEventRamModule Stick(long gb) =>
+        new() { Manufacturer = "Kingston", PartNumber = "KF560C36-16", CapacityBytes = gb * 1024 * 1024 * 1024 };
+
+    [Fact]
+    public void Memory_total_is_the_module_sum_when_every_module_reports_a_capacity()
+    {
+        var inventory = new HardwareInventory(new[] { Stick(16), Stick(16) }, System.Array.Empty<Nexus.Service.Telemetry.FleetEventDrive>());
+        Assert.Equal("32 GB (2 × 16 GB Kingston KF560C36-16)", SystemSpecsCollector.WithModuleLayout("30.6 GB", inventory));
+    }
+
+    [Fact]
+    public void Memory_total_stays_the_os_figure_when_a_populated_module_is_missing()
+    {
+        var inventory = new HardwareInventory(new[] { Stick(16), Stick(16) }, System.Array.Empty<Nexus.Service.Telemetry.FleetEventDrive>(), RamModuleTotal: 4);
+        Assert.Equal("61.2 GB (2 × 16 GB Kingston KF560C36-16)", SystemSpecsCollector.WithModuleLayout("61.2 GB", inventory));
+    }
+
+    [Fact]
+    public void Memory_total_without_modules_is_unchanged() =>
+        Assert.Equal("30.6 GB", SystemSpecsCollector.WithModuleLayout("30.6 GB", HardwareInventory.Empty));
+
     [Fact]
     public void Linux_nvme_drive_resolves_bus_and_size()
     {
