@@ -124,20 +124,22 @@ public sealed partial class GalleonSdHub
                 if (!CapAllows(ob, _clock(), record: true)) return GalleonStillSaveResult.WriteCap;
 
                 // Same starting state as a saved-colors write: the board back in hardware mode, out of the live stream.
+                // The switch waits for its own reply; the board answers in order, so nothing older is owed once it is in.
                 if (slot.ModeTouched || slot.SoftwareMode)
                 {
-                    slot.HardwareHeld = ReleaseLocked(slot);
+                    slot.HardwareHeld = ReleaseLocked(slot, SlowReplyMs);
                     if (!slot.HardwareHeld) return GalleonStillSaveResult.WriteFailed;
+                    if (slot.ParsedReplyLength > 0) slot.TimedOutReplies.Clear();
                 }
                 var bodies = still.Layers.Select(GalleonSdOnboardCodec.BuildLayerBody).ToList();
                 ob.ReRun = false;
-                var ok = RunOnboardTx(slot, "still", () => UpdateTxBody(slot, bodies));
+                var ok = RunOnboardTx(slot, "still", () => UpdateTxBody(slot, bodies, freshLayers: true), StillTxBudgetMs);
                 // A profile switch undid the old layers first; the still goes onto the active profile now.
                 if (ok && ob.ReRun)
                 {
                     if (!CapAllows(ob, _clock(), record: true)) return GalleonStillSaveResult.WriteCap;
                     ob.ReRun = false;
-                    ok = RunOnboardTx(slot, "still", () => UpdateTxBody(slot, bodies)) && !ob.ReRun;
+                    ok = RunOnboardTx(slot, "still", () => UpdateTxBody(slot, bodies, freshLayers: true), StillTxBudgetMs) && !ob.ReRun;
                 }
                 if (!ok) return GalleonStillSaveResult.WriteFailed;
                 ob.LastLayers = still.Layers;

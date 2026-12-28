@@ -73,6 +73,9 @@ public class GalleonSdOnboardTests
         public int QuietAfterHardwareMs { get; set; }
         /// <summary>Same, after the close that commits a write on handle 2 (the layer list).</summary>
         public int QuietAfterListCommitMs { get; set; }
+        /// <summary>Quiet (virtual ms) after the nth create since the board was made; the create's reply queues behind it.</summary>
+        public Func<int, int>? QuietAfterCreate { get; set; }
+        public int Creates { get; private set; }
         /// <summary>The next close of a handle that committed a write answers an error status, once.</summary>
         public byte? FailNextCommitCloseOnHandle { get; set; }
         /// <summary>Active-profile replies served first, then the real index.</summary>
@@ -283,6 +286,8 @@ public class GalleonSdOnboardTests
                     if (Store.ContainsKey(res)) CreatedExisting++;
                     if (!forced) Store[res] = Array.Empty<byte>();
                     _replies.Enqueue(GarbleCreateReply ? Reply(0x7F) : Reply(cmd, (byte)(forced ? 1 : 0)));
+                    Creates++;
+                    if (QuietAfterCreate?.Invoke(Creates) is > 0 and var quiet) _quietMs = quiet;
                     break;
                 }
                 case GalleonSdProtocol.CmdDelete:
@@ -2181,6 +2186,76 @@ public class GalleonSdOnboardTests
         rig.Board.RefuseOpen = null;
         rig.Advance(1);
         Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(capture.Token));
+    }
+
+    [Fact]
+    public void A_hardware_switch_answered_after_its_window_is_waited_out_before_the_still_reads_the_active_profile()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        var capture = rig.Hub.CaptureStill(out _)!;
+        rig.Board.QuietAfterHardwareMs = 400;
+
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(capture.Token));
+
+        Assert.True(GalleonSdOnboardCodec.TryParseLayerList(rig.Board.Store[ListRes], out var refs));
+        Assert.All(rig.Record!.Owned, o => Assert.Contains((ushort)o.Id, refs));
+    }
+
+    [Fact]
+    public void A_create_the_board_answers_slowly_is_waited_for_and_the_still_is_saved()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        var capture = rig.Hub.CaptureStill(out _)!;
+        rig.Board.QuietAfterCreate = _ => 500;
+        // Log timing: a create takes the board about half a second, other steps a few tens of ms.
+        rig.Board.OnAnyWrite = () => rig.Clock += (long)((rig.Board.Writes[^1][3] == GalleonSdProtocol.CmdCreate ? 0.5 : 0.03) * Stopwatch.Frequency);
+        var start = rig.Clock;
+
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(capture.Token));
+
+        Assert.True((rig.Clock - start) / (double)Stopwatch.Frequency > 6, "the still outlasts the saved-colors budget");
+
+        Assert.Equal(capture.Layers.Count, rig.Record!.Owned.Count);
+        Assert.All(rig.Record.Owned, o => Assert.True(rig.Board.Store[(ushort)o.Id].AsSpan().SequenceEqual(Convert.FromBase64String(o.BodyB64))));
+        Assert.False(rig.Record.TailPending);
+    }
+
+    [Fact]
+    public void A_still_that_fails_after_a_good_one_keeps_the_good_one_and_removes_only_what_it_created()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(rig.Hub.CaptureStill(out _)!.Token));
+        var good = rig.Record!.Owned.ToDictionary(o => (ushort)o.Id, o => o.BodyB64);
+        var goodList = rig.Board.Store[ListRes].ToArray();
+
+        rig.Advance(1);
+        StreamLive(rig, Split(Red, Blue));
+        var second = rig.Hub.CaptureStill(out _)!;
+        var createsBefore = rig.Board.Creates;
+        rig.Board.QuietAfterCreate = n => n == createsBefore + 2 ? 2000 : 0;
+        rig.Board.Writes.Clear();
+
+        Assert.Equal(GalleonStillSaveResult.WriteFailed, rig.Hub.SaveStill(second.Token));
+
+        var attempted = rig.Board.Tokens().Where(t => t.StartsWith("CREATE:", StringComparison.Ordinal)).Select(t => Convert.ToUInt16(t[7..], 16)).ToList();
+        Assert.Equal(2, attempted.Count);
+        Assert.Equal(goodList, rig.Board.Store[ListRes]);
+        Assert.Equal(good.Keys.OrderBy(k => k), rig.Record!.Owned.Select(o => (ushort)o.Id).OrderBy(k => k));
+        Assert.All(good, g => Assert.Equal(g.Value, Convert.ToBase64String(rig.Board.Store[g.Key])));
+        Assert.All(attempted, id => Assert.False(rig.Board.Store.ContainsKey(id)));
+        Assert.Equal(0, rig.Board.DeletedWhileReferenced);
+        Assert.Equal("01", rig.Board.Modes[^1]);
+
+        rig.Board.QuietAfterCreate = null;
+        rig.Advance(2);
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(second.Token));
+        Assert.True(GalleonSdOnboardCodec.TryParseLayerList(rig.Board.Store[ListRes], out var refs));
+        Assert.DoesNotContain(refs, r => good.ContainsKey(r));
+        Assert.All(good.Keys, id => Assert.False(rig.Board.Store.ContainsKey(id)));
+        Assert.Equal(0, rig.Board.DeletedWhileReferenced);
     }
 
     [Fact]

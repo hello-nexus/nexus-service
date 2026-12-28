@@ -546,7 +546,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
 
     // True when the board is in hardware mode afterwards (or nothing was taken). An error-status reply counts like a throw:
     // ModeTouched stays armed so the next release retries, until the failure threshold gives up.
-    private bool ReleaseLocked(Slot slot)
+    private bool ReleaseLocked(Slot slot, int replyMs = ProbeReplyMs)
     {
         if (!slot.ModeTouched) return true;
         slot.SoftwareMode = false;
@@ -554,7 +554,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         var confirmed = false;
         try
         {
-            var reply = Exchange(slot, GalleonSdProtocol.SetMode(GalleonSdProtocol.ModeHardware), "mode->hardware", ProbeReplyMs, log: true);
+            var reply = Exchange(slot, GalleonSdProtocol.SetMode(GalleonSdProtocol.ModeHardware), "mode->hardware", replyMs, log: true);
             confirmed = RestoreConfirmed(reply);
             if (!confirmed && slot.ErrorLogs++ < MaxErrorLogs) ServiceLog.Warn($"[galleon-sd] hardware-mode handback not confirmed (parsed={reply.Parsed} status={reply.Status:X2})");
         }
@@ -921,13 +921,16 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                 if (_clock() >= deadline) break;
                 continue;
             }
+            // The board answers in order: inside an onboard transaction a reply owed to an earlier command, the same command
+            // included, comes before this one's, and this one's window starts once it is in.
             if (GalleonSdProtocol.TryReadVendorReply(span, out var earlyCmd)
-                && earlyCmd != cmd
+                && (earlyCmd != cmd || slot.OwnOnboardTx)
                 && earlyCmd != expectedContinuationCmd
                 && TryConsumeLateReplyLocked(slot, earlyCmd))
             {
                 if (log) ServiceLog.Info($"[galleon-sd] IN  {label} (late {earlyCmd:X2}, dropped): {Hex(span)}");
-                if (_clock() >= deadline) break;
+                if (slot.OwnOnboardTx) deadline = Math.Max(deadline, _clock() + (long)(replyTimeoutMs * Stopwatch.Frequency / 1000.0));
+                else if (_clock() >= deadline) break;
                 continue;
             }
             gotAny = true;

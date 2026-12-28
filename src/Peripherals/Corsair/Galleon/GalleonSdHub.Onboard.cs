@@ -23,9 +23,14 @@ public sealed partial class GalleonSdHub
     // A failed transaction is retried soon: the board's replies come back in order, so a stall clears quickly.
     private const double MinRetryMs = 1500;
     private const double TxBudgetMs = 6000;
+    // A still creates up to 8 layers, and a create or commit can take the board about half a second each.
+    private const double StillTxBudgetMs = 20_000;
+    private const double RollbackBudgetMs = 5000;
     // A frame still changing this long after its change run began animates; the writer marks known animated looks sooner.
     private const double AnimatedMs = 15_000;
     private const int MaxOnboardFailures = 5;
+    // Each step waits for its own reply; flash-writing steps (create, delete, commits) can take the board this long, and a fast reply ends the wait at once.
+    private const int OnboardReplyMs = SlowReplyMs;
     private const int MaxLogLines = 700;
     private const int MaxObjectBytes = 2048;
     private const int ReadChunkBytes = GalleonSdProtocol.WireLength - 5;
@@ -294,13 +299,13 @@ public sealed partial class GalleonSdHub
         }
     }
 
-    private bool RunOnboardTx(Slot slot, string kind, Func<bool> body)
+    private bool RunOnboardTx(Slot slot, string kind, Func<bool> body, double budgetMs = TxBudgetMs)
     {
         var ob = slot.Ob;
         SettleInput(slot);
         ob.OpenHandle = -1;
         ob.InTail = false;
-        ob.TxDeadline = _clock() + (long)(TxBudgetMs * Stopwatch.Frequency / 1000);
+        ob.TxDeadline = _clock() + (long)(budgetMs * Stopwatch.Frequency / 1000);
         ServiceLog.Info($"[galleon-sd-onboard] {kind} begin serial={slot.Info.Serial}");
         var ok = false;
         var ioFailure = false;
@@ -325,7 +330,7 @@ public sealed partial class GalleonSdHub
                 ob.Unsettled = true;
                 if (ob.OpenHandle >= 0)
                 {
-                    try { Exchange(slot, GalleonSdProtocol.StopTransaction((byte)ob.OpenHandle), $"onboard abort close h={ob.OpenHandle}", ProbeReplyMs, log: true, expectedContinuationCmd: GalleonSdProtocol.CmdBlockNext); }
+                    try { Exchange(slot, GalleonSdProtocol.StopTransaction((byte)ob.OpenHandle), $"onboard abort close h={ob.OpenHandle}", OnboardReplyMs, log: true, expectedContinuationCmd: GalleonSdProtocol.CmdBlockNext); }
                     catch (Exception) { /* the device is gone; the failure count below handles it */ }
                     ob.OpenHandle = -1;
                 }
@@ -387,7 +392,7 @@ public sealed partial class GalleonSdHub
         if (!slot.Ob.InTail && _clock() > slot.Ob.TxDeadline) throw new TxAbort("time budget exceeded");
     }
 
-    private GalleonReply TxEx(Slot slot, byte[] wire, string label, bool force = false, int replyMs = ProbeReplyMs)
+    private GalleonReply TxEx(Slot slot, byte[] wire, string label, bool force = false, int replyMs = OnboardReplyMs)
     {
         Step(slot);
         return Exchange(slot, wire, $"onboard {label}", replyMs, Lg(slot) || force, check: true, drainFirst: true);
@@ -406,7 +411,7 @@ public sealed partial class GalleonSdHub
     private OpenOutcome TxOpen(Slot slot, byte handle, ushort res, string tag, bool force = false)
     {
         Step(slot);
-        var reply = Exchange(slot, GalleonSdProtocol.StartTransaction(handle, res), $"onboard {tag} open", ProbeReplyMs, Lg(slot) || force, check: true, drainFirst: true);
+        var reply = Exchange(slot, GalleonSdProtocol.StartTransaction(handle, res), $"onboard {tag} open", OnboardReplyMs, Lg(slot) || force, check: true, drainFirst: true);
         if (reply.IsOk)
         {
             slot.Ob.OpenHandle = handle;
@@ -421,8 +426,7 @@ public sealed partial class GalleonSdHub
         if (outcome != OpenOutcome.Ok) throw new TxAbort($"{tag} open {outcome.ToString().ToLowerInvariant()}", refusalIsFinal && outcome == OpenOutcome.Refused);
     }
 
-    // A close after a write commits it, and the board can answer it long after a normal reply window.
-    private void TxClose(Slot slot, byte handle, string tag, int replyMs = ProbeReplyMs, byte expectedContinuationCmd = 0)
+    private void TxClose(Slot slot, byte handle, string tag, int replyMs = OnboardReplyMs, byte expectedContinuationCmd = 0)
     {
         var reply = Exchange(slot, GalleonSdProtocol.StopTransaction(handle), $"onboard {tag} close", replyMs, Lg(slot), check: true, drainFirst: true, expectedContinuationCmd: expectedContinuationCmd);
         slot.Ob.OpenHandle = -1;
@@ -492,7 +496,7 @@ public sealed partial class GalleonSdHub
             var log = Lg(slot);
             var chunks = GalleonSdProtocol.BlockWrite(handle, data);
             Step(slot);
-            var ack = Exchange(slot, chunks[0], $"onboard {tag} write first", ProbeReplyMs, log, check: true, drainFirst: true);
+            var ack = Exchange(slot, chunks[0], $"onboard {tag} write first", OnboardReplyMs, log, check: true, drainFirst: true);
             for (var i = 1; i < chunks.Count; i++)
             {
                 if (!SendWire(slot, chunks[i], $"onboard {tag} write next {i}", log)) throw new InvalidOperationException($"write failed: {tag}");
@@ -500,7 +504,7 @@ public sealed partial class GalleonSdHub
             }
             DrainInput(slot);
             if (!ack.IsOk) throw new TxAbort($"{tag} write not acknowledged (parsed={ack.Parsed} status={ack.Status:X2})");
-            TxClose(slot, handle, tag, SlowReplyMs, GalleonSdProtocol.CmdBlockNext);
+            TxClose(slot, handle, tag, expectedContinuationCmd: GalleonSdProtocol.CmdBlockNext);
         }
         catch (Exception)
         {
@@ -642,7 +646,9 @@ public sealed partial class GalleonSdHub
         _onboard.Save(serial, rec, flush);
     }
 
-    private bool UpdateTxBody(Slot slot, List<byte[]> bodies)
+    // freshLayers (a still): every color goes into a newly created layer and the old Nexus layers are deleted only after the
+    // list points at the new ones, so a failure before that leaves the keyboard showing what it had.
+    private bool UpdateTxBody(Slot slot, List<byte[]> bodies, bool freshLayers = false)
     {
         var ob = slot.Ob;
         var serial = slot.Info.Serial;
@@ -690,7 +696,7 @@ public sealed partial class GalleonSdHub
         // Stable assignment: a color keeps its layer; leftovers take free owned layers (empty ones included); extras are created or deleted.
         var assigned = new ushort?[bodies.Count];
         var pool = owned.ToList();
-        for (var d = 0; d < bodies.Count; d++)
+        for (var d = 0; d < bodies.Count && !freshLayers; d++)
         {
             if (!GalleonSdOnboardCodec.TryReadLayerColor(bodies[d], out var color)) continue;
             var at = pool.FindIndex(o => GalleonSdOnboardCodec.TryReadLayerColor(o.Body, out var c) && c == color);
@@ -699,7 +705,7 @@ public sealed partial class GalleonSdHub
             pool.RemoveAt(at);
         }
         pool.Sort((a, b) => a.Id.CompareTo(b.Id));
-        for (var d = 0; d < bodies.Count && pool.Count > 0; d++)
+        for (var d = 0; d < bodies.Count && pool.Count > 0 && !freshLayers; d++)
         {
             if (assigned[d] is not null) continue;
             assigned[d] = pool[0].Id;
@@ -724,31 +730,42 @@ public sealed partial class GalleonSdHub
         }
 
         HashSet<ushort>? reserved = null;
-        for (var d = 0; d < bodies.Count; d++)
+        var createdNow = new List<ushort>();
+        try
         {
-            if (assigned[d] is { } id)
+            for (var d = 0; d < bodies.Count; d++)
             {
-                if (existing[id].AsSpan().SequenceEqual(bodies[d])) continue;
-                SetOwned(serial, rec, id, B64(existing[id]), B64(bodies[d]), flush: true);
-                TxWrite(slot, LayerHandle, id, bodies[d], $"layer {id:X4}");
-                SetOwned(serial, rec, id, B64(bodies[d]), "", flush: false);
-                continue;
+                if (assigned[d] is { } id)
+                {
+                    if (existing[id].AsSpan().SequenceEqual(bodies[d])) continue;
+                    SetOwned(serial, rec, id, B64(existing[id]), B64(bodies[d]), flush: true);
+                    TxWrite(slot, LayerHandle, id, bodies[d], $"layer {id:X4}");
+                    SetOwned(serial, rec, id, B64(bodies[d]), "", flush: false);
+                    continue;
+                }
+                if (reserved is null)
+                {
+                    reserved = new HashSet<ushort>(others);
+                    foreach (var r in view.ProfileSlots) if (r != 0) reserved.Add(r);
+                    foreach (var r in view.ListRefs) reserved.Add(r);
+                    foreach (var g in persistedIds.Concat(gone)) reserved.Add(g);
+                    foreach (var o in verifiedAll) reserved.Add(o.Id);
+                }
+                var fresh = AllocateId(slot, reserved, view.ListRes);
+                SetOwned(serial, rec, fresh, "", B64(bodies[d]), flush: true);
+                var created = TxEx(slot, GalleonSdProtocol.CreateResource(fresh), $"create {fresh:X4}", force: true);
+                // An unanswered create may still have happened; a refused one did not, and is not deleted on its behalf.
+                if (created.IsOk || !created.Parsed) createdNow.Add(fresh);
+                if (!created.IsOk) throw new TxAbort($"create {fresh:X4} not accepted (parsed={created.Parsed} status={created.Status:X2}); the layer stays recorded until a rollback, the next run or undo removes it");
+                TxWrite(slot, LayerHandle, fresh, bodies[d], $"layer {fresh:X4}");
+                SetOwned(serial, rec, fresh, B64(bodies[d]), "", flush: false);
+                assigned[d] = fresh;
             }
-            if (reserved is null)
-            {
-                reserved = new HashSet<ushort>(others);
-                foreach (var r in view.ProfileSlots) if (r != 0) reserved.Add(r);
-                foreach (var r in view.ListRefs) reserved.Add(r);
-                foreach (var g in persistedIds.Concat(gone)) reserved.Add(g);
-                foreach (var o in verifiedAll) reserved.Add(o.Id);
-            }
-            var fresh = AllocateId(slot, reserved, view.ListRes);
-            SetOwned(serial, rec, fresh, "", B64(bodies[d]), flush: true);
-            var created = TxEx(slot, GalleonSdProtocol.CreateResource(fresh), $"create {fresh:X4}", force: true);
-            if (!created.IsOk) throw new TxAbort($"create {fresh:X4} not accepted (parsed={created.Parsed} status={created.Status:X2}); the layer stays recorded so undo can remove it");
-            TxWrite(slot, LayerHandle, fresh, bodies[d], $"layer {fresh:X4}");
-            SetOwned(serial, rec, fresh, B64(bodies[d]), "", flush: false);
-            assigned[d] = fresh;
+        }
+        catch (TxAbort) when (freshLayers)
+        {
+            RollBackCreated(slot, rec, createdNow);
+            throw;
         }
 
         // Every id of ours, including ones that vanished, is removed from the list; foreign entries stay exactly as they were.
@@ -771,6 +788,29 @@ public sealed partial class GalleonSdHub
         rec.WrittenListB64 = B64(listBytes);
         _onboard.Save(serial, rec, flush: true);
         return true;
+    }
+
+    // Deletes the layers a failed still created; none is in any list yet. Stops at the first delete the board does not confirm,
+    // and whatever is left stays recorded for the next run or undo.
+    private void RollBackCreated(Slot slot, GalleonOnboardRecord rec, List<ushort> created)
+    {
+        var deadline = _clock() + (long)(RollbackBudgetMs * Stopwatch.Frequency / 1000);
+        foreach (var id in created)
+        {
+            if (_stopRequested || _clock() > deadline) return;
+            try
+            {
+                var reply = Exchange(slot, GalleonSdProtocol.DeleteResource(id), $"onboard rollback delete {id:X4}", OnboardReplyMs, log: true, check: true, drainFirst: true);
+                if (!reply.IsOk) return;
+            }
+            catch (Exception)
+            {
+                return;
+            }
+            rec.Owned.RemoveAll(o => o.Id == id);
+            _onboard.Save(slot.Info.Serial, rec, flush: true);
+            ServiceLog.Info($"[galleon-sd-onboard] rolled back layer {id:X4} the failed still created");
+        }
     }
 
     // Reads of a listed layer are optional: a refused or malformed foreign entry is opaque and stays in the list untouched.
@@ -897,7 +937,7 @@ public sealed partial class GalleonSdHub
         var stamp = (uint)Math.Max(UtcNow().ToUnixTimeSeconds(), (long)oldStamp + 1);
         TxWrite(slot, ProfileHandle, view.ProfileRes, GalleonSdOnboardCodec.WithTimestamp(profile, stamp), "profile");
 
-        var hw = TxEx(slot, GalleonSdProtocol.SetMode(GalleonSdProtocol.ModeHardware), "mode->hardware", replyMs: SlowReplyMs);
+        var hw = TxEx(slot, GalleonSdProtocol.SetMode(GalleonSdProtocol.ModeHardware), "mode->hardware");
         if (hw.Parsed && hw.Status != 0) throw new TxAbort($"hardware mode refused (status {hw.Status:X2})");
         TxWrite(slot, LayerHandle, GalleonSdOnboardProbe.RegistryResource, view.Registry, "registry");
         RestoreHardwareLocked(slot, "done");
