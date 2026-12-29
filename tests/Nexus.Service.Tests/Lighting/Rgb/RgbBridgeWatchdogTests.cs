@@ -1306,4 +1306,36 @@ public class RgbBridgeWatchdogTests : IDisposable
         scope.Dispose();
         Assert.True(await WaitUntilAsync(() => _controller.Count("rescan") == 1, TimeSpan.FromSeconds(5)));
     }
+
+    [Fact]
+    public async Task A_rescan_asked_for_during_a_slow_first_pass_waits_for_it_to_finish()
+    {
+        UseFakeClock();
+        _bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => _controller.IsConnected, TimeSpan.FromSeconds(10)));
+
+        // The pass began before we connected, so no STARTED was seen; the next detector then runs past the quiet window.
+        _controller.RaiseProgress();
+        Advance(TimeSpan.FromSeconds(15));
+
+        _bridge.RecoverAfterConflictExit();
+        Assert.True(_bridge.IsRescanning);
+        Assert.Equal(0, _controller.Count("rescan"));
+
+        _controller.CompleteDetection();
+        Assert.True(await WaitUntilAsync(() => _controller.Count("rescan") == 1, TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task A_first_pass_with_no_rescan_asked_for_holds_no_longer_than_the_quiet_window()
+    {
+        UseFakeClock();
+        _bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => _controller.IsConnected, TimeSpan.FromSeconds(10)));
+
+        _controller.RaiseProgress();
+        Advance(TimeSpan.FromSeconds(15));
+
+        Assert.False(_bridge.IsRescanning);
+    }
 }

@@ -160,6 +160,10 @@ public sealed class RgbBridge : IDisposable
     private long _detectionActivityTicks;
     // 1 between a STARTED seen on this session and its COMPLETE.
     private int _detectionStartedSeen;
+    // 1 from a daemon spawn until a detection pass finishes.
+    private int _initialDetectionPending;
+    // Last PROGRESS of that first pass, 0 when none; UtcNow ticks, Interlocked.
+    private long _initialProgressTicks;
     // When the outstanding re-detect was requested; 0 when none or once COMPLETE arrives. UtcNow ticks, Interlocked.
     private long _redetectRequestedTicks;
     // Addresses of the committed list, compared against the cheap poll. Guarded by _lock.
@@ -583,6 +587,7 @@ public sealed class RgbBridge : IDisposable
             // The list starts empty, so detection streams devices straight in;
             // this only drives the scanning spinner.
             Volatile.Write(ref _detectionStartedSeen, 0);
+            ArmInitialDetection();
             MarkDetectionActivity();
 
             _proc.ResetLoaderFailures();
@@ -1365,6 +1370,7 @@ public sealed class RgbBridge : IDisposable
             BounceSubprocess(reason, release);
             return;
         }
+        HoldUnfinishedFirstPass();
         if (DetectionInProgress())
         {
             // The daemon skips a rescan while a pass runs, and that pass may have
@@ -1494,6 +1500,27 @@ public sealed class RgbBridge : IDisposable
         }
     }
 
+    private void ArmInitialDetection()
+    {
+        Interlocked.Exchange(ref _initialProgressTicks, 0);
+        Volatile.Write(ref _initialDetectionPending, 1);
+    }
+
+    /// <summary>
+    /// A daemon's first pass can start before we connect, so no STARTED is seen and a slow detector outlasts the quiet
+    /// window. A rescan asked for then would be skipped by the daemon, so progress seen within the stall limit holds it
+    /// until COMPLETE. Only a rescan request does this; the device list commits as before.
+    /// </summary>
+    private void HoldUnfinishedFirstPass()
+    {
+        var last = Interlocked.Read(ref _initialProgressTicks);
+        if (Volatile.Read(ref _initialDetectionPending) != 0 && last != 0 && NowTicks() - last < DetectionStallLimit.Ticks)
+        {
+            Volatile.Write(ref _detectionStartedSeen, 1);
+            MarkDetectionActivity();
+        }
+    }
+
     private void MarkDetectionActivity()
     {
         Interlocked.Exchange(ref _detectionActivityTicks, NowTicks());
@@ -1525,6 +1552,10 @@ public sealed class RgbBridge : IDisposable
     /// </summary>
     private void OnDetectionProgress()
     {
+        if (Volatile.Read(ref _initialDetectionPending) != 0)
+        {
+            Interlocked.Exchange(ref _initialProgressTicks, NowTicks());
+        }
         if (DetectionInProgress())
         {
             MarkDetectionActivity();
@@ -1540,6 +1571,7 @@ public sealed class RgbBridge : IDisposable
             return;
         }
         Volatile.Write(ref _detectionStartedSeen, 0);
+        Volatile.Write(ref _initialDetectionPending, 0);
         RaiseDaemonStateReset();
         OpenRgbDetectorMap.EndHold();
         Interlocked.Exchange(ref _detectionActivityTicks, 0);
@@ -1653,6 +1685,7 @@ public sealed class RgbBridge : IDisposable
         Interlocked.Increment(ref _bounceCount);
         ServiceLog.Info($"[rgb-bridge] bouncing subprocess ({reason})");
         Volatile.Write(ref _detectionStartedSeen, 0);
+        ArmInitialDetection();
         MarkDetectionActivity();
         Interlocked.Exchange(ref _redetectRequestedTicks, 0);
         Interlocked.Exchange(ref _daemonFailures, 0);
