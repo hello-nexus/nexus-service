@@ -98,7 +98,7 @@ internal sealed class SystemProfileService : BackgroundService
         // the OS names (recognized even if unsupported).
         var devices = connected
             .Select(d => d.Name)
-            .Concat(_devices.GetUsbDevices().Select(u => u.Name))
+            .Concat(_devices.GetUsbDevices(withDeviceStrings: false).Select(u => u.Name))
             .Where(n => !string.IsNullOrWhiteSpace(n))
             .Select(n => n.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)

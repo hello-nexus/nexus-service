@@ -2258,20 +2258,24 @@ public static class NexusServiceCollectionExtensions
         });
         services.AddSingleton<Nexus.Service.Devices.Detection.IUsbEnumerator>(sp =>
             sp.GetRequiredService<Nexus.Service.Devices.Detection.CachingUsbEnumerator>());
+        services.AddSingleton<Nexus.Service.Devices.Detection.IUsbDeviceStrings, Nexus.Service.Devices.Detection.WindowsUsbDeviceStrings>();
         services.AddHostedService(sp =>
             new Nexus.Service.Devices.Detection.UsbDeviceChangeNotifier(
                 sp.GetRequiredService<Nexus.Service.Devices.Detection.CachingUsbEnumerator>()));
 #elif MACOS
+        services.AddSingleton<Nexus.Service.Devices.Detection.IUsbDeviceStrings>(Nexus.Service.Devices.Detection.EntryUsbDeviceStrings.Instance);
         services.AddSingleton<Nexus.Service.Devices.Detection.MacUsbEnumerator>();
         services.AddSingleton<Nexus.Service.Devices.Detection.IUsbEnumerator>(sp =>
             new Nexus.Service.Devices.Detection.CachingUsbEnumerator(
                 sp.GetRequiredService<Nexus.Service.Devices.Detection.MacUsbEnumerator>()));
 #elif LINUX
+        services.AddSingleton<Nexus.Service.Devices.Detection.IUsbDeviceStrings>(Nexus.Service.Devices.Detection.EntryUsbDeviceStrings.Instance);
         services.AddSingleton<Nexus.Service.Devices.Detection.LinuxUsbEnumerator>();
         services.AddSingleton<Nexus.Service.Devices.Detection.IUsbEnumerator>(sp =>
             new Nexus.Service.Devices.Detection.CachingUsbEnumerator(
                 sp.GetRequiredService<Nexus.Service.Devices.Detection.LinuxUsbEnumerator>()));
 #else
+        services.AddSingleton<Nexus.Service.Devices.Detection.IUsbDeviceStrings>(Nexus.Service.Devices.Detection.EntryUsbDeviceStrings.Instance);
         services.AddSingleton<Nexus.Service.Devices.Detection.StubUsbEnumerator>();
         services.AddSingleton<Nexus.Service.Devices.Detection.IUsbEnumerator>(sp =>
             new Nexus.Service.Devices.Detection.CachingUsbEnumerator(
