@@ -283,7 +283,7 @@ public class BulkPanelDriverTests
         Assert.True(driver.SendFrame(pipe, null, Frame(1280, 440)));
         Assert.True(driver.SetBrightness(pipe, null, 75));
 
-        Assert.True(DeviceControlPolicy.DefaultOn(driver.HandlerId));
+        Assert.False(DeviceControlPolicy.DefaultOn(driver.HandlerId));
         Assert.False(DeviceControlPolicy.IsExperimental(driver.HandlerId));
     }
 

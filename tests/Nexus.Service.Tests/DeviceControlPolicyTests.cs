@@ -40,6 +40,7 @@ public class DeviceControlPolicyTests
     [InlineData("tryx")]
     [InlineData("zmatrices-lcd")]
     [InlineData("zmatrices-max-e87")]
+    [InlineData("lmk100")]
     [InlineData("nollie")]
     [InlineData("asus-ryujin-lcd")]
     [InlineData("asus-ryujin-extreme")]
