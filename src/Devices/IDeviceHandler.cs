@@ -89,4 +89,7 @@ public sealed class UsbDeviceEntry
 
     /// <summary>Serial of the composite interface node this device node replaced in the enumeration dedupe, else empty.</summary>
     public string InterfaceNodeSerial { get; init; } = "";
+
+    /// <summary>Windows: PnP instance id of the physical USB device node (an interface node's composite parent). Empty on other platforms.</summary>
+    public string DeviceInstanceId { get; init; } = "";
 }

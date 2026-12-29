@@ -102,6 +102,42 @@ public class PanelRotationTests : IDisposable
         Assert.Null(store.Load().PanelDevices[record.Id].Rotation);
     }
 
+    private static PanelDeviceCapabilities Lmk100Caps()
+    {
+        var caps = Caps(PanelSurfaces.LcdWide, 1280, 440);
+        caps.Family = Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.Lmk100.HandlerId;
+        return caps;
+    }
+
+    [Fact]
+    public void The_lmk100_defaults_to_a_half_turn_and_keeps_a_picked_rotation_even_zero()
+    {
+        var store = new InMemoryConfigStore();
+        var registry = new PanelDeviceRegistry(store);
+        var record = registry.Allocate("LMK100", Lmk100Caps());
+
+        Assert.Equal(180, registry.Get(record.Id)!.Rotation);
+        Assert.True(registry.TryGetOrientation(record.Id, out var rotation, out _));
+        Assert.Equal(180, rotation);
+
+        Assert.Equal(0, registry.Patch(record.Id, new PanelDevicePatch { Rotation = 0 })!.Rotation);
+        Assert.Equal(0, store.Load().PanelDevices[record.Id].Rotation);
+        Assert.True(registry.TryGetOrientation(record.Id, out rotation, out _));
+        Assert.Equal(0, rotation);
+
+        Assert.Equal(180, registry.Patch(record.Id, new PanelDevicePatch { Rotation = 180 })!.Rotation);
+        Assert.Null(store.Load().PanelDevices[record.Id].Rotation);
+    }
+
+    [Fact]
+    public void The_max_e87_keeps_its_zero_default()
+    {
+        var caps = Caps(PanelSurfaces.LcdWide, 1280, 440);
+        caps.Family = Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.MaxE87.HandlerId;
+        Assert.Equal(0, PanelRotation.Effective(Record(caps)));
+        Assert.Equal(0, PanelRotation.DefaultFor(caps));
+    }
+
     [Theory]
     [InlineData(PanelSurfaces.LcdSquare, 640, 480, 135)]
     [InlineData(PanelSurfaces.LcdWide, 1600, 720, 360)]
@@ -384,6 +420,21 @@ public class PanelRotationTests : IDisposable
         Assert.False(registry.IsCustomized(record.Id));
 
         registry.Patch(record.Id, new PanelDevicePatch { Rotation = 90 });
+
+        Assert.True(PanelDeviceRegistry.IsCustomized(registry.Get(record.Id)!));
+        Assert.True(registry.IsCustomized(record.Id));
+    }
+
+    [Fact]
+    public void An_lmk100_on_its_half_turn_default_is_not_customized_but_a_chosen_zero_is()
+    {
+        var registry = new PanelDeviceRegistry(new InMemoryConfigStore());
+        var record = registry.Allocate("LMK100", Lmk100Caps());
+
+        Assert.False(PanelDeviceRegistry.IsCustomized(registry.Get(record.Id)!));
+        Assert.False(registry.IsCustomized(record.Id));
+
+        registry.Patch(record.Id, new PanelDevicePatch { Rotation = 0 });
 
         Assert.True(PanelDeviceRegistry.IsCustomized(registry.Get(record.Id)!));
         Assert.True(registry.IsCustomized(record.Id));
