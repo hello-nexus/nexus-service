@@ -86,10 +86,7 @@ public static class KnownPanelDisplays
     public static bool HasMeridianEdidId(string? manufacturer, string? model) =>
         EqualsIgnoreCase(manufacturer, MeridianEdidManufacturer) && EqualsIgnoreCase(model, MeridianEdidModel);
 
-    /// <summary>
-    /// Whether a display with the Meridian's EDID id is one: by its own native size (Horizon's), never the current OS mode.
-    /// With no native size it is not; the touch digitizer is machine-wide, so it says nothing about this display.
-    /// </summary>
+    /// <summary>Whether a display with the Meridian's EDID id is one: by its own native size (Horizon's), never the current OS mode.</summary>
     internal static bool IsMeridianPanel(DisplayNativeFacts? native) =>
         native is { HasSize: true } && IsHorizonResolution(native.Width, native.Height);
 
