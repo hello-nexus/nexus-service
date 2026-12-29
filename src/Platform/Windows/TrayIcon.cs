@@ -703,7 +703,8 @@ public static class TrayIcon
                                 foreach (var row in rows)
                                 {
                                     // Informational only: grayed, and no id since nothing handles a press.
-                                    AppendMenu(batterySub, MF_STRING | MF_GRAYED, 0, Nexus.Service.Peripherals.Battery.TrayBatterySnapshot.MenuText(row));
+                                    // A lone ampersand in a device name would be read as a mnemonic prefix.
+                                    AppendMenu(batterySub, MF_STRING | MF_GRAYED, 0, Nexus.Service.Peripherals.Battery.TrayBatterySnapshot.MenuText(row).Replace("&", "&&"));
                                 }
                                 AppendMenu(menu, MF_SEPARATOR, 0, string.Empty);
                                 AppendMenu(menu, MF_POPUP, batterySub, ServiceText.Get("tray.batteries"));
