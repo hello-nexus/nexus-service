@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Localization;
 using Nexus.Service.Platform.Linux.DBus;
@@ -18,6 +19,14 @@ public sealed class LinuxTrayHost : IDisposable
     private readonly int _pid = Environment.ProcessId;
     // dbusmenu layout revision: hosts cache the layout until this moves and a LayoutUpdated signal arrives.
     private uint _layoutRevision = 1;
+    private readonly SemaphoreSlim _registerLock = new(1, 1);
+    // Times a watcher has gone away, and that count when the last successful registration began (-1: none).
+    // Equal means the current watcher already has the icon.
+    private volatile int _watcherLosses;
+    private int _registeredAtLosses = -1;
+    private volatile bool _disposed;
+
+    private const string WatcherName = "org.kde.StatusNotifierWatcher";
 
     private const int MenuRoot = 0;
     private const int MenuOpenDashboard = 1;
@@ -37,20 +46,47 @@ public sealed class LinuxTrayHost : IDisposable
     {
         _dbus.RegisterHandler("/StatusNotifierItem", HandleSni);
         _dbus.RegisterHandler("/MenuBar", HandleMenu);
+        _dbus.RegisterNameOwnerHandler(WatcherName, OnWatcherOwnerChanged);
 
         var sniName = $"org.kde.StatusNotifierItem-{_pid}-1";
         _ = await _dbus.RequestNameAsync(sniName);
 
+        // Subscribed before the first attempt: at login the watcher can appear at any moment, seconds after us.
+        await _dbus.AddMatchAsync(
+            $"type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='{WatcherName}'");
+        await RegisterWithWatcherAsync();
+    }
+
+    private void OnWatcherOwnerChanged(string oldOwner, string newOwner)
+    {
+        if (oldOwner.Length > 0)
+            _watcherLosses++;
+        if (newOwner.Length > 0)
+            _ = Task.Run(RegisterWithWatcherAsync);
+    }
+
+    private async Task RegisterWithWatcherAsync()
+    {
+        await _registerLock.WaitAsync();
         try
         {
-            await _dbus.CallAsync("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
-                "org.kde.StatusNotifierWatcher", "RegisterStatusNotifierItem", "s",
+            // Read before the call, so a watcher lost while it runs leaves the next one unregistered, never skipped.
+            var losses = _watcherLosses;
+            if (_disposed || _registeredAtLosses == losses)
+                return;
+            await _dbus.CallAsync(WatcherName, "/StatusNotifierWatcher",
+                WatcherName, "RegisterStatusNotifierItem", "s",
                 w => w.WriteString(_dbus.UniqueName));
+            _registeredAtLosses = losses;
             Console.Error.WriteLine($"[tray] SNI registered at {_dbus.UniqueName}/StatusNotifierItem");
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"[tray] watcher registration failed: {ex.Message}");
+            Console.Error.WriteLine($"[tray] watcher registration failed, will register when a watcher appears: {ex.Message}");
+        }
+        finally
+        {
+            _registerLock.Release();
         }
     }
 
@@ -84,6 +120,8 @@ public sealed class LinuxTrayHost : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
+        _dbus.UnregisterNameOwnerHandler(WatcherName);
         _dbus.UnregisterHandler("/StatusNotifierItem");
         _dbus.UnregisterHandler("/MenuBar");
     }
