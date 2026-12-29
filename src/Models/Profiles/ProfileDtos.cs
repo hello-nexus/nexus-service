@@ -124,6 +124,9 @@ public sealed class ProfileExport
 
     /// <summary>One-way digest (<c>PcSetupBackup.MachineDigest</c>) of the install id of the machine a profile FILE was exported on, so an import can tell its own machine's file from another's without the file carrying the id. Absent in a cloud payload and in older files.</summary>
     public string? InstallDigest { get; set; }
+
+    /// <summary>This PC's lighting wiring, in a profile FILE only: device ids can name serials, so a cloud payload or a support rep's export never carries it.</summary>
+    public DeviceWiring? DeviceWiring { get; set; }
 }
 
 /// <summary>Response of <c>POST /profiles/import/inspect</c>; nothing is written.</summary>
