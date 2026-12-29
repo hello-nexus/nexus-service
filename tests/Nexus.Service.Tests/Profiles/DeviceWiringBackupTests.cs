@@ -117,6 +117,58 @@ public class DeviceWiringBackupTests
         Assert.DoesNotContain(WiringFixture.Galleon + ":leds", p.Devices);
     }
 
+    [Theory]
+    [InlineData("galleon-sd:SN-G1", "galleon-sd:SN-G1:leds", false)]
+    [InlineData("galleon-sd:SN-G1", "galleon-sd:SN-G1:leds", true)]
+    [InlineData("openrgb-s-B0ARD0000003", "openrgb-s-B0ARD0000003-0", true)]
+    [InlineData("slv3:AA11BB22", "slv3:AA11BB22:lancool217", false)]
+    public void A_file_saved_on_the_default_partition_restores_onto_a_device_since_split(string deviceId, string defaultCard, bool withBareId)
+    {
+        var saved = WiringFixture.PriorState();
+        saved.Devices.AppliedMappings[defaultCard] = new AppliedMappingRef { Name = "Default card" };
+        saved.Devices.LedGroups[defaultCard] = [new MappingGroup { Name = "Ring" }];
+        if (withBareId)
+        {
+            saved.Devices.DeviceLedOverrides[deviceId] = [new SegmentLedOverride { Segment = 0, LedIndex = 2, Disabled = true }];
+        }
+        var file = CaptureOf(saved);
+        var live = WiringFixture.PriorState();
+        live.Devices.ZonePartitions[deviceId] =
+        [
+            new ZoneDef { Name = "A", Slices = [new ZoneSlice { Segment = 0, Start = 0, Count = 40 }] },
+            new ZoneDef { Name = "B", Slices = [new ZoneSlice { Segment = 0, Start = 40, Count = 40 }] },
+        ];
+        live.Devices.AppliedMappings[deviceId + ":z1"] = new AppliedMappingRef { Name = "Split" };
+        var device = WiringFixture.Single(deviceId, defaultCard, 80);
+        var presence = WiringFixture.Presence(live, device);
+        Assert.Equal([deviceId + ":z0", deviceId + ":z1"], presence.Zones[deviceId]);
+
+        var result = DeviceWiringBackup.Restore(live, file, presence, keepLayouts: false);
+
+        Assert.Empty(result.Absent);
+        Assert.Contains(deviceId, result.RestoredIds);
+        Assert.False(live.Devices.ZonePartitions.ContainsKey(deviceId));
+        Assert.False(live.Devices.AppliedMappings.ContainsKey(deviceId + ":z1"));
+        Assert.Equal("Default card", live.Devices.AppliedMappings[defaultCard].Name);
+        Assert.Equal("Ring", Assert.Single(live.Devices.LedGroups[defaultCard]).Name);
+        Assert.Equal(withBareId, live.Devices.DeviceLedOverrides.ContainsKey(deviceId));
+    }
+
+    [Fact]
+    public void A_device_id_keeps_its_own_owner_even_when_another_structure_lists_it_as_a_zone()
+    {
+        var live = WiringFixture.PriorState();
+        var parent = WiringFixture.Single("hub-1", "hub-1-port", 30);
+        parent.DefaultZones.Add(new DefaultZoneDef { Id = "hub-1:child", Name = "child", Slices = [new ZoneSlice { Segment = 0, Start = 0, Count = 30 }] });
+        var child = WiringFixture.Single("hub-1:child", "hub-1:child:leds", 30);
+
+        var before = WiringPresence.From([parent, child], live, []);
+        var after = WiringPresence.From([child, parent], live, []);
+
+        Assert.Equal("hub-1:child", before.OwnerOf("hub-1:child"));
+        Assert.Equal("hub-1:child", after.OwnerOf("hub-1:child"));
+    }
+
     [Fact]
     public void Restore_reaches_devices_whose_cards_use_provider_suffixes()
     {

@@ -194,8 +194,8 @@ public sealed class WiringRestoreResult
 }
 
 /// <summary>
-/// This PC's lighting devices as the wiring is keyed: every structure's device id with the ids of its resolved
-/// zones (provider-defined shapes such as "{id}:leds" or "{id}:lancool217"), plus every card no structure owns,
+/// This PC's lighting devices as the wiring is keyed: every structure's device id with the ids of its resolved and
+/// default zones (provider-defined shapes such as "{id}:leds" or "{id}:lancool217"), plus every card no structure owns,
 /// which is its own device.
 /// </summary>
 public sealed class WiringPresence
@@ -210,13 +210,19 @@ public sealed class WiringPresence
     public static WiringPresence From(IEnumerable<Nexus.Service.Lighting.Zones.DeviceStructure> structures, NexusSettings settings, IEnumerable<string> cardIds)
     {
         var p = new WiringPresence();
-        foreach (var structure in structures)
+        var list = structures.ToList();
+        // Device ids own themselves before any zone id is placed, so a zone id never takes over a device id.
+        foreach (var structure in list)
         {
             p.Devices.Add(structure.DeviceId);
             p._owners[structure.DeviceId] = structure.DeviceId;
+        }
+        foreach (var structure in list)
+        {
             var zones = Nexus.Service.Lighting.Zones.ZoneResolution.Resolve(structure, settings).Select(z => z.Id).ToList();
             p.Zones[structure.DeviceId] = zones;
-            foreach (var zone in zones)
+            // Default zones too: a file saved on the default partition keys cards this PC has since split.
+            foreach (var zone in zones.Concat(structure.DefaultZones.Select(z => z.Id)))
             {
                 p._owners.TryAdd(zone, structure.DeviceId);
             }
