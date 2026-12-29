@@ -40,7 +40,7 @@ public sealed class LinuxAudioDeviceProvider : IAudioDeviceProvider
 
     // Parse `pactl list sinks/sources` blocks: each device has a "Name:" line
     // (the stable id) and a "Description:" line (the friendly name).
-    private static IEnumerable<AudioDevice> Parse(string output, string direction, string defaultId)
+    internal static IEnumerable<AudioDevice> Parse(string output, string direction, string defaultId)
     {
         string? name = null;
         string? description = null;
@@ -58,13 +58,18 @@ public sealed class LinuxAudioDeviceProvider : IAudioDeviceProvider
 
             if (name is not null && description is not null)
             {
-                yield return new AudioDevice
+                // Every sink has a ".monitor" source that records what it plays: not a
+                // microphone, so list one only when it is already the default.
+                if (name == defaultId || !name.EndsWith(".monitor", StringComparison.Ordinal))
                 {
-                    Id = name,
-                    Name = string.IsNullOrEmpty(description) ? name : description,
-                    IsDefault = name == defaultId,
-                    Direction = direction,
-                };
+                    yield return new AudioDevice
+                    {
+                        Id = name,
+                        Name = string.IsNullOrEmpty(description) ? name : description,
+                        IsDefault = name == defaultId,
+                        Direction = direction,
+                    };
+                }
                 name = null;
                 description = null;
             }
