@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Models.Sensors;
 using Nexus.Service.Persistence;
@@ -45,7 +46,11 @@ internal sealed class FleetEventService
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     // Not persisted: USB set captured once per process after the bus settles; later passes reuse it so hot-plugging never changes the hash.
+    private List<UsbDeviceEntry>? _bootUsb;
     private List<FleetEventDevice>? _bootDevices;
+
+    // Not persisted: set when nexus-api answered Bad Request to the device strings; later passes in this process skip them, a restart tries again.
+    private bool _deviceStringsRejected;
 
     // Not persisted: RAM module and drive identity read once per process, so a flaky re-read can never flip the hash.
     private HardwareInventory? _inventory;
@@ -290,8 +295,9 @@ internal sealed class FleetEventService
             });
         }
 
-        _bootDevices ??= FleetDeviceCollector.Collect(_usb.Enumerate(), _usbStrings);
-        var devices = _bootDevices;
+        var devices = BootDevices();
+        if (_deviceStringsRejected)
+            devices = WithoutDeviceStrings(devices);
         var y70Seen = _store.Load().Telemetry.FleetY70Seen;
         var ibuypowerSystem = _ibuypowerSystem();
         // The platform read happens once per process; an empty one falls back to the last good inventory instead of erasing it server-side.
@@ -340,6 +346,18 @@ internal sealed class FleetEventService
         }
 
         var result = await _transport.PostAsync(payload, ct).ConfigureAwait(false);
+        if (result == FleetSendResult.Rejected && !_deviceStringsRejected && devices.Any(HasDeviceStrings))
+        {
+            // The newest keys go first, so an older nexus-api refusing them never marks OpenRGB or inventory as rejected.
+            _deviceStringsRejected = true;
+            devices = WithoutDeviceStrings(devices);
+            payload.Specs.Devices = devices;
+            hash = ComputeSpecsHash(specs.Processor, gpu, ramBytes, specs.Motherboard, devices, y70Seen, ibuypowerSystem, hashedInventory, hashedGpuCards);
+            specsChanged = hash != currentTelemetry.FleetSpecsHash;
+            if (!specsChanged && !attachOpenRgb)
+                return;
+            result = await _transport.PostAsync(payload, ct).ConfigureAwait(false);
+        }
         if (result == FleetSendResult.Rejected && attachOpenRgb && !_openRgbRejected)
         {
             // An older nexus-api refuses openRgbControllers with Bad Request; strip it so specs still update when changed.
@@ -377,6 +395,28 @@ internal sealed class FleetEventService
                 ("cpu", specs.Processor), ("gpu", gpu), ("ram_bytes", ramBytes), ("motherboard", specs.Motherboard));
         }
     }
+
+    /// <summary>The boot snapshot; a model whose string read failed is collected again from the same entries until every read answers.</summary>
+    private List<FleetEventDevice> BootDevices()
+    {
+        _bootUsb ??= _usb.Enumerate();
+        if (_bootDevices is null)
+            return _bootDevices = FleetDeviceCollector.Collect(_bootUsb, _usbStrings);
+        if (!_bootDevices.Any(d => d.DeviceReadFailed))
+            return _bootDevices;
+
+        var reread = FleetDeviceCollector.Collect(_bootUsb, _usbStrings).ToDictionary(d => (d.Vid, d.Pid));
+        // Replaced only by a complete read, so a string already reported is never taken back.
+        return _bootDevices = _bootDevices
+            .Select(d => d.DeviceReadFailed && reread.TryGetValue((d.Vid, d.Pid), out var fresh) && !fresh.DeviceReadFailed ? fresh : d)
+            .ToList();
+    }
+
+    private static bool HasDeviceStrings(FleetEventDevice device) =>
+        device.DeviceManufacturer is not null || device.DeviceProduct is not null;
+
+    private static List<FleetEventDevice> WithoutDeviceStrings(IEnumerable<FleetEventDevice> devices) =>
+        devices.Select(d => new FleetEventDevice { Vid = d.Vid, Pid = d.Pid, Name = d.Name, Manufacturer = d.Manufacturer }).ToList();
 
     /// <summary>Discrete cards with a readable subsystem vendor, sorted and capped; a read with no GPUs at all reuses the remembered list, a read with GPUs but no boards sends none.</summary>
     internal static IReadOnlyList<FleetEventGpuCard> ResolveGpuCards(IReadOnlyList<GpuCard> read, bool gpuReadEmpty, IReadOnlyList<FleetEventGpuCard> persisted)
@@ -531,7 +571,7 @@ internal sealed class FleetEventService
             input = string.Join((char)0x1F, input, "gpc:" + GpuCardSignature(gpuCards));
         // Same rule again: only an install whose devices report descriptor strings is re-sent for them.
         var deviceStrings = devices?
-            .Where(d => d.DeviceManufacturer is not null || d.DeviceProduct is not null)
+            .Where(HasDeviceStrings)
             .Select(d => string.Join('|', $"{d.Vid:x4}:{d.Pid:x4}", d.DeviceManufacturer, d.DeviceProduct))
             .OrderBy(x => x, StringComparer.Ordinal)
             .ToArray();

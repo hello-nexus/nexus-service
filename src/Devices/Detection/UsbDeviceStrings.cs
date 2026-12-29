@@ -6,10 +6,10 @@ namespace Nexus.Service.Devices.Detection;
 
 /// <summary>
 /// The maker and serial Connected Devices and telemetry show for a USB device.
-/// DeviceManufacturer is only the device's own iManufacturer string, else empty;
-/// Manufacturer may name a driver package instead.
+/// DeviceManufacturer is only the device's own iManufacturer string: empty when
+/// it has none, null when the read failed. Manufacturer may name a driver package instead.
 /// </summary>
-public readonly record struct UsbDeviceLabels(string Manufacturer, string Serial, string DeviceManufacturer);
+public readonly record struct UsbDeviceLabels(string Manufacturer, string Serial, string? DeviceManufacturer);
 
 /// <summary>The device's own manufacturer and serial strings, for display and reporting only; device matching reads <see cref="UsbDeviceEntry"/>.</summary>
 public interface IUsbDeviceStrings
@@ -39,7 +39,7 @@ internal static class UsbDeviceLabelRules
         var manufacturer = !string.IsNullOrEmpty(deviceManufacturer) ? deviceManufacturer
             : IsThirdPartyDriverPackage(entry.Driver) ? entry.Manufacturer : "";
         var serial = serialIsUnique ? InstanceIdTail(entry.DeviceInstanceId) : "";
-        return new UsbDeviceLabels(manufacturer, serial, deviceManufacturer ?? "");
+        return new UsbDeviceLabels(manufacturer, serial, deviceManufacturer);
     }
 
     /// <summary>
@@ -184,7 +184,7 @@ internal sealed class UsbDeviceStringCache : IUsbDeviceStrings
     public UsbDeviceLabels Read(UsbDeviceEntry entry)
     {
         var id = entry.DeviceInstanceId;
-        if (id.Length == 0) return UsbDeviceLabelRules.Resolve(entry, null, false);
+        if (id.Length == 0) return UsbDeviceLabelRules.Resolve(entry, "", false);
         var arrival = _arrival(id);
         var now = _nowMs();
         Lazy<UsbHubRead> pending;

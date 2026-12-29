@@ -42,8 +42,9 @@ internal static class FleetDeviceCollector
     {
         strings ??= Nexus.Service.Devices.Detection.EntryUsbDeviceStrings.Instance;
         var byId = new Dictionary<(int Vid, int Pid), FleetEventDevice>();
-        var deviceManufacturers = new Dictionary<(int Vid, int Pid), string>();
-        var deviceProducts = new Dictionary<(int Vid, int Pid), string>();
+        var units = new Dictionary<(int Vid, int Pid, string Unit), (string Product, string Manufacturer)>();
+        var readFailed = new HashSet<(int Vid, int Pid)>();
+        var row = 0;
         foreach (var d in usb)
         {
             var vid = d.VendorId;
@@ -56,9 +57,18 @@ internal static class FleetDeviceCollector
                 continue;
 
             var labels = strings.Read(d);
-            // Kept apart from the label row below: the row that wins the name need not be the one carrying these.
-            KeepDeviceString(deviceManufacturers, (vid, pid), labels.DeviceManufacturer);
-            KeepDeviceString(deviceProducts, (vid, pid), d.ProductString);
+            if (labels.DeviceManufacturer is null)
+                readFailed.Add((vid, pid));
+            // Interface rows share their device node's id; without one, each row is its own unit.
+            row++;
+            var unit = (vid, pid, d.DeviceInstanceId.Length > 0 ? d.DeviceInstanceId.ToUpperInvariant() : $"#{row}");
+            var (product, manufacturer) = (Trim(d.ProductString), Trim(labels.DeviceManufacturer));
+            if (units.TryGetValue(unit, out var seen))
+            {
+                if (product.Length == 0) product = seen.Product;
+                if (manufacturer.Length == 0) manufacturer = seen.Manufacturer;
+            }
+            units[unit] = (product, manufacturer);
 
             var candidate = new FleetEventDevice
             {
@@ -76,10 +86,23 @@ internal static class FleetDeviceCollector
             }
         }
 
+        // Both strings come from one unit, so the pair is one that a device reported.
+        var sources = new Dictionary<(int Vid, int Pid), (string Product, string Manufacturer)>();
+        foreach (var ((vid, pid, _), strung) in units)
+        {
+            if (strung.Product.Length == 0 && strung.Manufacturer.Length == 0)
+                continue;
+            if (!sources.TryGetValue((vid, pid), out var best) || Precedes(strung, best))
+                sources[(vid, pid)] = strung;
+        }
+
         foreach (var (id, device) in byId)
         {
-            device.DeviceManufacturer = deviceManufacturers.GetValueOrDefault(id);
-            device.DeviceProduct = deviceProducts.GetValueOrDefault(id);
+            device.DeviceReadFailed = readFailed.Contains(id);
+            if (!sources.TryGetValue(id, out var source))
+                continue;
+            device.DeviceProduct = source.Product.Length > 0 ? source.Product : null;
+            device.DeviceManufacturer = source.Manufacturer.Length > 0 ? source.Manufacturer : null;
         }
 
         return byId.Values
@@ -101,13 +124,15 @@ internal static class FleetDeviceCollector
             || HubWord.IsMatch(lower);
     }
 
-    // Ordinal minimum, so two units of one model give the same answer in any enumeration order.
-    private static void KeepDeviceString(Dictionary<(int Vid, int Pid), string> into, (int Vid, int Pid) id, string value)
+    // A total order over (product, manufacturer), so enumeration order never picks the unit.
+    private static bool Precedes((string Product, string Manufacturer) a, (string Product, string Manufacturer) b)
     {
-        var v = Trim(value);
-        if (v.Length > 0 && (!into.TryGetValue(id, out var kept) || string.CompareOrdinal(v, kept) < 0))
-            into[id] = v;
+        var byProduct = CompareEmptyLast(a.Product, b.Product);
+        return byProduct != 0 ? byProduct < 0 : CompareEmptyLast(a.Manufacturer, b.Manufacturer) < 0;
     }
+
+    private static int CompareEmptyLast(string a, string b) =>
+        a.Length == 0 || b.Length == 0 ? b.Length.CompareTo(a.Length) : string.CompareOrdinal(a, b);
 
     private static string Trim(string? value)
     {

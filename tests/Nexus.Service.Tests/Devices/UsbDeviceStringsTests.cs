@@ -98,7 +98,7 @@ public class UsbDeviceStringsTests
     [Fact]
     public void Resolve_never_shows_an_inbox_driver_placeholder_or_a_generated_instance_id()
     {
-        Assert.Equal(new UsbDeviceLabels("", "", ""), UsbDeviceLabelRules.Resolve(WinEntry(), null, serialIsUnique: false));
+        Assert.Equal(new UsbDeviceLabels("", "", null), UsbDeviceLabelRules.Resolve(WinEntry(), null, serialIsUnique: false));
         Assert.Equal(new UsbDeviceLabels("", "", ""), UsbDeviceLabelRules.Resolve(WinEntry("(Standard system devices)", "input.inf"), "", false));
     }
 
@@ -109,7 +109,7 @@ public class UsbDeviceStringsTests
         Assert.Equal("Logitech", UsbDeviceLabelRules.Resolve(entry, "", false).Manufacturer);
         Assert.Equal("Logitech", UsbDeviceLabelRules.Resolve(entry, null, false).Manufacturer);
         Assert.Equal("", UsbDeviceLabelRules.Resolve(entry, "", false).DeviceManufacturer);
-        Assert.Equal("", UsbDeviceLabelRules.Resolve(entry, null, false).DeviceManufacturer);
+        Assert.Null(UsbDeviceLabelRules.Resolve(entry, null, false).DeviceManufacturer);
     }
 
     [Fact]
@@ -274,7 +274,7 @@ public class UsbDeviceStringsTests
     public void Cache_treats_a_throwing_read_as_failed()
     {
         var h = new CacheHarness { Next = () => throw new InvalidOperationException("hub gone") };
-        Assert.Equal(new UsbDeviceLabels("", "", ""), h.Cache.Read(CachedEntry));
+        Assert.Equal(new UsbDeviceLabels("", "", null), h.Cache.Read(CachedEntry));
         h.Next = () => new UsbHubRead("iBUYPOWER", true);
         h.Now = UsbDeviceStringCache.RetryAfterMs;
         Assert.Equal("iBUYPOWER", h.Cache.Read(CachedEntry).Manufacturer);
@@ -284,7 +284,7 @@ public class UsbDeviceStringsTests
     public void Cache_never_reads_an_entry_without_a_device_instance_id()
     {
         var h = new CacheHarness();
-        h.Cache.Read(new UsbDeviceEntry { Manufacturer = "x", Driver = "usb.inf" });
+        Assert.Equal("", h.Cache.Read(new UsbDeviceEntry { Manufacturer = "x", Driver = "usb.inf" }).DeviceManufacturer);
         Assert.Equal(0, h.Reads);
     }
 

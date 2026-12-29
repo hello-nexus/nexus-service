@@ -170,6 +170,9 @@ public sealed class FleetEventDevice
 
     /// <summary>The device's own iProduct string descriptor; null when it reported none or the read failed.</summary>
     public string? DeviceProduct { get; set; }
+
+    /// <summary>A string read failed for this model, so it is worth repeating. Internal, so never serialized.</summary>
+    internal bool DeviceReadFailed { get; set; }
 }
 
 /// <summary>

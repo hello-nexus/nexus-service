@@ -133,6 +133,43 @@ public class FleetDeviceCollectorTests
         Assert.Equal(("Maker A", "Unit A"), (device.DeviceManufacturer, device.DeviceProduct));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Manufacturer_and_product_come_from_one_unit(bool reversed)
+    {
+        var rows = new[]
+        {
+            new UsbDeviceEntry { VendorId = 1, ProductId = 2, ProductString = "Alpha", ManufacturerString = "Zeta" },
+            new UsbDeviceEntry { VendorId = 1, ProductId = 2, ProductString = "Zulu", ManufacturerString = "Acme" },
+        };
+        if (reversed)
+            System.Array.Reverse(rows);
+
+        var device = Assert.Single(FleetDeviceCollector.Collect(rows));
+
+        Assert.Equal(("Zeta", "Alpha"), (device.DeviceManufacturer, device.DeviceProduct));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Interface_rows_join_their_device_nodes_unit(bool reversed)
+    {
+        var rows = new[]
+        {
+            new UsbDeviceEntry { VendorId = 1, ProductId = 2, DeviceInstanceId = "B", ManufacturerString = "Acme" },
+            new UsbDeviceEntry { VendorId = 1, ProductId = 2, DeviceInstanceId = "b", ProductString = "Zulu" },
+            new UsbDeviceEntry { VendorId = 1, ProductId = 2, DeviceInstanceId = "A", ProductString = "Zz", ManufacturerString = "Zeta" },
+        };
+        if (reversed)
+            System.Array.Reverse(rows);
+
+        var device = Assert.Single(FleetDeviceCollector.Collect(rows));
+
+        Assert.Equal(("Acme", "Zulu"), (device.DeviceManufacturer, device.DeviceProduct));
+    }
+
     [Fact]
     public void Payload_names_the_device_fields_and_omits_them_when_null()
     {
