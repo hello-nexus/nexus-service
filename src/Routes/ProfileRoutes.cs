@@ -297,7 +297,9 @@ public static class ProfileRoutes
 
             try
             {
-                var entry = pm.ImportProfileJson(parsed.ProfileJson, replace == true);
+                // A file saved under bus-numbered Linux i2c ids takes the ids this PC's devices carry.
+                var smbusIds = bridge?.SmbusIds ?? Nexus.Service.Lighting.Rgb.SmbusIdMap.Empty;
+                var entry = pm.ImportProfileJson(Nexus.Service.Lighting.Rgb.SmbusIdMigration.ApplyText(parsed.ProfileJson, smbusIds), replace == true);
                 string? setupOutcome = null;
                 if (!skipAppData)
                 {
@@ -336,14 +338,13 @@ public static class ProfileRoutes
                     }
                 }
 
-                // Only a replace restores wiring, and only onto devices this PC shows; the file's install digest is not checked, since a reinstall changes the install id.
+                // Wiring goes only onto devices this PC shows: a replace restores it, a new profile only fills devices with none. The file's install digest is not checked, since a reinstall changes the install id.
                 // Wiring is this PC's, not the profile's, so replacing an inactive profile restores it too; only replacing the active one loaded the file's layouts.
                 WiringImportOutcome? wiringOutcome = null;
-                if (parsed.DeviceWiring is { } wiring)
+                if (Nexus.Service.Lighting.Rgb.SmbusIdMigration.Apply(parsed.DeviceWiring, smbusIds) is { } wiring)
                 {
-                    wiringOutcome = replace == true
-                        ? RestoreWiring(wiring, store, lightingDevices, topology, bridge, nollie, layoutsFromFile: entry.Id == pm.ActiveProfileId)
-                        : new WiringImportOutcome { Outcome = "skipped_new_profile" };
+                    wiringOutcome = RestoreWiring(wiring, store, lightingDevices, topology, bridge, nollie,
+                        layoutsFromFile: replace == true && entry.Id == pm.ActiveProfileId, onlyUnwired: replace != true);
                 }
 
                 if (replace == true)
@@ -848,7 +849,7 @@ public static class ProfileRoutes
     /// <summary>Restores a file's wiring onto the devices this PC shows, then runs the follow-up the chain route runs after writing counts directly.</summary>
     private static WiringImportOutcome RestoreWiring(DeviceWiring wiring, IConfigStore store, Nexus.Service.Devices.ILightingDeviceProvider lightingDevices,
         Nexus.Service.Lighting.Zones.ZoneTopology topology, Nexus.Service.Lighting.Rgb.RgbBridge? bridge, Nexus.Service.Lighting.NollieLightingDeviceProvider nollie,
-        bool layoutsFromFile)
+        bool layoutsFromFile, bool onlyUnwired)
     {
         // Device lists are read before the store lock is taken, as the chain route does.
         var cardIds = lightingDevices.GetAll().Devices.Select(d => d.Id).ToList();
@@ -858,9 +859,16 @@ public static class ProfileRoutes
         var changed = store.TryUpdate(s =>
         {
             presence = WiringPresence.From(structures, s, cardIds);
-            return (result = DeviceWiringBackup.Restore(s, wiring, presence, layoutsFromFile)).Restored > 0;
+            return (result = DeviceWiringBackup.Restore(s, wiring, presence, layoutsFromFile, onlyUnwired)).Restored > 0;
         });
-        var outcome = new WiringImportOutcome { Restored = result.Restored, Absent = result.Absent, Invalid = result.Invalid };
+        var outcome = new WiringImportOutcome
+        {
+            Outcome = onlyUnwired ? "filled" : "applied",
+            Restored = result.Restored,
+            Absent = result.Absent,
+            Invalid = result.Invalid,
+            Kept = result.Kept,
+        };
         if (!changed || presence is null)
         {
             return outcome;

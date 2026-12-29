@@ -31,6 +31,24 @@ public sealed class DeviceWiring
 /// </summary>
 public static partial class DeviceWiringBackup
 {
+    /// <summary>Owners with wiring on this PC: any entry in a wiring map, apart from an LED count still at the seed detection wrote (<see cref="Nexus.Service.Lighting.Zones.ZoneSeedCounts"/>).</summary>
+    private static HashSet<string> WiredOwners(DevicesSettings d, WiringPresence presence)
+    {
+        var maps = new DeviceWiring
+        {
+            PortChains = d.PortChains,
+            ZonePartitions = d.ZonePartitions,
+            DeviceLedOverrides = d.DeviceLedOverrides,
+            DeviceAspectRatios = d.DeviceAspectRatios,
+            AppliedMappings = d.AppliedMappings,
+            LedGroups = d.LedGroups,
+        };
+        return Keys(maps)
+            .Concat(d.ZoneLedCounts.Where(kv => !Nexus.Service.Lighting.Zones.ZoneSeedCounts.IsSeed(kv.Key, kv.Value)).Select(kv => kv.Key))
+            .Select(presence.OwnerOf)
+            .ToHashSet(StringComparer.Ordinal);
+    }
+
     /// <summary>A copy of the live wiring detached from the store, or null when there is none.</summary>
     public static DeviceWiring? Capture(IConfigStore store)
     {
@@ -57,15 +75,17 @@ public static partial class DeviceWiringBackup
     }
 
     /// <summary>
-    /// Replaces the wiring of each device the file covers that <paramref name="presence"/> shows on this PC.
+    /// Replaces the wiring of each device the file covers that <paramref name="presence"/> shows on this PC; with
+    /// <paramref name="onlyUnwired"/>, only of a device with no wiring here (a seeded LED count is none), the rest kept.
     /// The file is untrusted: a device whose entries hold a null element keeps its live wiring. A device whose
     /// partition changes loses its old cards' per-zone state, as a partition edit does; their canvas layouts
     /// go too unless <paramref name="keepLayouts"/>, for an import that just loaded them from the same file.
     /// </summary>
-    public static WiringRestoreResult Restore(NexusSettings live, DeviceWiring file, WiringPresence presence, bool keepLayouts)
+    public static WiringRestoreResult Restore(NexusSettings live, DeviceWiring file, WiringPresence presence, bool keepLayouts, bool onlyUnwired = false)
     {
         var result = new WiringRestoreResult();
         var clean = Clean(file, presence, out var malformed);
+        var wired = onlyUnwired ? WiredOwners(live.Devices, presence) : null;
         var owners = new HashSet<string>(StringComparer.Ordinal);
         foreach (var owner in Keys(file).Select(presence.OwnerOf).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
         {
@@ -76,6 +96,10 @@ public static partial class DeviceWiringBackup
             else if (malformed.Contains(owner))
             {
                 result.Invalid.Add(owner);
+            }
+            else if (wired is not null && wired.Contains(owner))
+            {
+                result.Kept.Add(owner);
             }
             else
             {
@@ -190,6 +214,8 @@ public sealed class WiringRestoreResult
     public List<string> Absent { get; set; } = new();
     /// <summary>Present devices whose entries in the file are malformed, left as they were.</summary>
     public List<string> Invalid { get; set; } = new();
+    /// <summary>Present devices left as they were because they already have wiring (<c>onlyUnwired</c>).</summary>
+    public List<string> Kept { get; set; } = new();
     public HashSet<string> RestoredIds { get; set; } = new();
 }
 

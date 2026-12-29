@@ -2265,6 +2265,76 @@ public sealed partial class ProfileManager : IDisposable
         LoadProblems.NoteWritten(path, json);
     }
 
+    /// <summary>
+    /// Moves every profile file's bus-numbered i2c device ids to the bus-less ids, keeping a copy of each file it
+    /// rewrites. A file that does not read, or reads with sections it could not parse, is left alone. Returns the
+    /// number of files rewritten.
+    /// </summary>
+    internal int MigrateSmbusIds(Nexus.Service.Lighting.Rgb.SmbusIdMap map)
+    {
+        if (map.IsEmpty)
+        {
+            return 0;
+        }
+        lock (_lock)
+        {
+            if (_store.SavingStopped || SwapMarkerSet)
+            {
+                return 0;
+            }
+            var rewritten = 0;
+            foreach (var entry in _manifest.Profiles)
+            {
+                var path = ProfileFilePath(entry.Id);
+                try
+                {
+                    if (!File.Exists(path) || !map.MightMatch(File.ReadAllText(path)))
+                    {
+                        continue;
+                    }
+                    // Checked on the raw bytes: SafeJsonFile.ReadText puts a last good copy over a damaged file.
+                    if (!ParsesAsJson(File.ReadAllBytes(path))
+                        || SafeJsonFile.ReadText(path) is not { } json
+                        || ParseProfileText(path, json, out var data) != ProfileRead.Ok
+                        || data!.Unread is not null)
+                    {
+                        ServiceLog.Warn($"[profiles] profile {entry.Id} did not read whole; its i2c device ids stay bus-numbered");
+                        continue;
+                    }
+                    if (!Nexus.Service.Lighting.Rgb.SmbusIdMigration.Apply(data, map)
+                        || !Nexus.Service.Lighting.Rgb.SmbusIdMigration.TryKeepBackup(path))
+                    {
+                        continue;
+                    }
+                    WriteProfile(path, data);
+                    rewritten++;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    ServiceLog.Warn($"[profiles] could not move i2c device ids in profile {entry.Id}: {ex.Message}");
+                }
+            }
+            if (rewritten > 0)
+            {
+                ServiceLog.Info($"[profiles] moved bus-numbered i2c device ids to bus-less ids in {rewritten} profile file(s)");
+            }
+            return rewritten;
+        }
+    }
+
+    private static bool ParsesAsJson(byte[] bytes)
+    {
+        try
+        {
+            using var _ = JsonDocument.Parse(bytes);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Moves a profile file's stored keeb brightness from the old default to the new one, rewriting the file only when it changed.</summary>
     private void MigrateProfileKeebBrightness(string profileId)
     {
