@@ -427,9 +427,9 @@ internal sealed class FleetEventService
             .ToList();
     }
 
-    /// <summary>A model whose read failed reports what was last delivered for it, so a failed boot neither drops the strings nor changes the hash.</summary>
+    /// <summary>A model whose read failed and that yielded no descriptor string at all reports what was last delivered for it; strings read this run always win.</summary>
     private static List<FleetEventDevice> WithLastDeliveredStrings(List<FleetEventDevice> devices, IReadOnlyList<FleetUsbModelStrings> delivered) =>
-        devices.Select(d => d.DeviceReadFailed && delivered.FirstOrDefault(m => m.Vid == d.Vid && m.Pid == d.Pid) is { } last
+        devices.Select(d => d.DeviceReadFailed && !HasDeviceStrings(d) && delivered.FirstOrDefault(m => m.Vid == d.Vid && m.Pid == d.Pid) is { } last
             ? new FleetEventDevice
             {
                 Vid = d.Vid,

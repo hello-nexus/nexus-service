@@ -1275,10 +1275,17 @@ public class FleetEventServiceTests
         public int Asked;
         public int HubReads;
 
+        /// <summary>Hub answers for particular units; any other unit gets <see cref="Answer"/>.</summary>
+        public Dictionary<string, string?> ByInstance { get; } = new();
+
         public ScriptedStrings(string? answer = null)
         {
             Answer = answer;
-            _cache = new((_, _, _) => { HubReads++; return new Nexus.Service.Devices.Detection.UsbHubRead(Answer, false); }, _ => 1, () => NowMs);
+            _cache = new((id, _, _) =>
+            {
+                HubReads++;
+                return new Nexus.Service.Devices.Detection.UsbHubRead(ByInstance.TryGetValue(id, out var own) ? own : Answer, false);
+            }, _ => 1, () => NowMs);
         }
 
         public Nexus.Service.Devices.Detection.UsbDeviceLabels Read(UsbDeviceEntry entry)
@@ -1363,7 +1370,7 @@ public class FleetEventServiceTests
         var transport = new FakeFleetEventTransport();
         List<FleetEventPayload> Specs() => transport.Sent.Where(p => p.Type == TelemetryEvents.Specs).ToList();
         Task Boot(string? answer, StubSensors sensors) =>
-            MakeService(store, transport, sensors: sensors, usb: OneDevice("Panel", instanceId: "X"),
+            MakeService(store, transport, sensors: sensors, usb: OneDevice(instanceId: "X"),
                 usbStrings: new ScriptedStrings(answer)).RunPendingRetriesAsync(CancellationToken.None);
 
         await Boot("Maker", ReadySensors());
@@ -1380,6 +1387,52 @@ public class FleetEventServiceTests
         var json = System.Text.Json.JsonSerializer.Serialize(store.Load(), Nexus.Service.Serialization.PersistenceJsonContext.Default.NexusSettings);
         var back = System.Text.Json.JsonSerializer.Deserialize(json, Nexus.Service.Serialization.PersistenceJsonContext.Default.NexusSettings)!;
         Assert.Equal("Maker", back.Telemetry.FleetUsbStrings.Single().Manufacturer);
+    }
+
+    private static async Task<FleetEventDevice> BootAndReadDelivered(IConfigStore store, string product, ScriptedStrings strings, StubUsbEnumerator? usb = null)
+    {
+        var transport = new FakeFleetEventTransport();
+        await MakeService(store, transport, sensors: ReadySensors(), usb: usb ?? OneDevice(product, instanceId: "X"), usbStrings: strings)
+            .RunPendingRetriesAsync(CancellationToken.None);
+        return Assert.Single(transport.Sent, p => p.Type == TelemetryEvents.Specs).Specs!.Devices.Single();
+    }
+
+    [Fact]
+    public async Task Changed_strings_replace_the_remembered_ones()
+    {
+        var store = OptedInStore();
+        await BootAndReadDelivered(store, "Panel", new ScriptedStrings("Old"));
+
+        var device = await BootAndReadDelivered(store, "Panel", new ScriptedStrings("New"));
+
+        Assert.Equal(("New", "Panel"), (device.DeviceManufacturer, device.DeviceProduct));
+        Assert.Equal("New", store.Load().Telemetry.FleetUsbStrings.Single().Manufacturer);
+    }
+
+    [Fact]
+    public async Task A_string_read_from_one_unit_wins_over_the_remembered_pair_when_another_unit_fails()
+    {
+        var store = OptedInStore();
+        await BootAndReadDelivered(store, "Panel", new ScriptedStrings("Old"));
+        var strings = new ScriptedStrings("New");
+        strings.ByInstance["Y"] = null;
+        var twoUnits = OneDevice("Panel", instanceId: "X");
+        twoUnits.Entries.AddRange(OneDevice("Panel", instanceId: "Y").Entries);
+
+        var device = await BootAndReadDelivered(store, "Panel", strings, twoUnits);
+
+        Assert.Equal(("New", "Panel"), (device.DeviceManufacturer, device.DeviceProduct));
+    }
+
+    [Fact]
+    public async Task A_product_read_this_run_is_sent_without_the_failed_manufacturer()
+    {
+        var store = OptedInStore();
+        await BootAndReadDelivered(store, "Panel", new ScriptedStrings("Maker"));
+
+        var device = await BootAndReadDelivered(store, "Panel 2", new ScriptedStrings());
+
+        Assert.Equal(((string?)null, "Panel 2"), (device.DeviceManufacturer, device.DeviceProduct));
     }
 
     [Fact]
