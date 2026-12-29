@@ -92,7 +92,7 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
                     entry.Dpi = DisplayDensity.FromEdid(edid, entry.ResolutionWidth, entry.ResolutionHeight);
                     entry.Fingerprint = EdidFingerprint.FromEdid(edid)
                         ?? EdidFingerprint.FromParts(entry.Manufacturer, entry.Model);
-                    entry.Native = NativeFacts(edid, entry.Manufacturer, entry.Model);
+                    entry.Native = DisplayNativeFacts.FromEdid(edid);
 
                     results.Add(entry);
                 }
@@ -113,22 +113,6 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
             RestoreThreadDpiContext(previousContext);
         }
         return results;
-    }
-
-    private static DisplayNativeFacts NativeFacts(byte[] edid, string manufacturer, string model)
-    {
-        var facts = DisplayNativeFacts.FromEdid(edid);
-        if (facts.HasSize || !KnownPanelDisplays.HasMeridianEdidId(manufacturer, model)) return facts;
-        try
-        {
-            foreach (var id in CfgMgr32.GetPresentDeviceIds("USB"))
-                facts.MeridianTouchPresent |= TouchPanelCatalog.IsMeridianDigitizer(id);
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[displays-win] USB read for a display with no native size failed: {ex.Message}");
-        }
-        return facts;
     }
 
     /// <summary>
@@ -230,7 +214,7 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
                     Model = model,
                     Width = pixelWidth,
                     Height = pixelHeight,
-                    Native = NativeFacts(ReadEdid(monitorInterfacePath), manufacturer, model),
+                    Native = DisplayNativeFacts.FromEdid(ReadEdid(monitorInterfacePath)),
                 });
             }
 

@@ -257,23 +257,38 @@ public class PanelDisplayRelinkTests
             {
                 new RelinkDisplay("A", fp, false, 1280, 720, new() { Width = 1280, Height = 440 }),
                 new RelinkDisplay("B", fp, false, 1920, 1080, new() { Width = 1920, Height = 440 }),
-                new RelinkDisplay("C", fp, false, 1920, 1080, new()),
+                new RelinkDisplay("C", fp, false, 1920, 1080, new() { Width = 1280, Height = 440 }),
             });
 
         Assert.Empty(plan.Moves);
     }
 
     [Fact]
-    public void The_touch_digitizer_alone_never_releases_a_record()
+    public void An_unreadable_display_never_releases_a_record()
     {
         var fp = Fp(0, null, "DEL", "D0E6");
         var plan = PanelDisplayRelink.Plan(
             new[] { new RelinkRecord("l", "A", fp) },
             new[]
             {
-                new RelinkDisplay("A", fp, false, 1280, 720, new() { MeridianTouchPresent = true }),
+                new RelinkDisplay("A", fp, false, 1280, 720, new()),
                 new RelinkDisplay("C", fp, false, 1280, 720, new() { Width = 1280, Height = 440 }),
             });
+
+        Assert.Empty(plan.Moves);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(null, true)]
+    [InlineData(KnownPanelDisplays.MeridianFamily, false)]
+    [InlineData(KnownPanelDisplays.MeridianFamily, true)]
+    public void A_record_never_moves_onto_a_display_whose_kind_is_unknown(string? family, bool emptyFacts)
+    {
+        var fp = Fp(0, null, "DEL", "D0E6");
+        var plan = PanelDisplayRelink.Plan(
+            new[] { new RelinkRecord("p1", "old", fp, Family: family) },
+            new[] { new RelinkDisplay("new", fp, false, 1920, 440, emptyFacts ? new() : null) });
 
         Assert.Empty(plan.Moves);
     }

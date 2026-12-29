@@ -202,8 +202,8 @@ public class PanelAutoPromotionTests
 
     private const string Lmk100DisplayId = "DELD0E6-b-00000000-1-UID0";
 
-    private static DisplayNativeFacts Native(int width, int height, string name = "", bool touch = false) =>
-        new() { Width = width, Height = height, ProductName = name, MeridianTouchPresent = touch };
+    private static DisplayNativeFacts Native(int width, int height, string name = "") =>
+        new() { Width = width, Height = height, ProductName = name };
 
     private static DisplayTopologyEntryDto Lmk100Display(DisplayNativeFacts? native = null, int width = 1280, int height = 440)
     {
@@ -247,23 +247,35 @@ public class PanelAutoPromotionTests
     }
 
     [Theory]
-    [InlineData(1920, 440, "", false, true)]
-    [InlineData(440, 1920, "", false, true)]
-    [InlineData(1280, 440, "", true, false)]
-    [InlineData(1920, 1080, "", true, false)]
-    [InlineData(0, 0, "", true, true)]
-    [InlineData(0, 0, "", false, false)]
-    [InlineData(0, 0, "IBP LMK100", true, false)]
-    public void Meridian_needs_its_native_size_or_its_usb_touch_when_the_size_is_unreadable(int width, int height, string name, bool touch, bool expected)
+    [InlineData(1920, 440, "", true)]
+    [InlineData(440, 1920, "", true)]
+    [InlineData(1280, 440, "", false)]
+    [InlineData(1920, 1080, "", false)]
+    [InlineData(0, 0, "", false)]
+    [InlineData(0, 0, "IBP LMK100", false)]
+    public void Meridian_needs_its_own_native_size(int width, int height, string name, bool expected)
     {
-        Assert.Equal(expected, KnownPanelDisplays.Match("DEL", "D0E6", "DEL D0E6", 1280, 720, Native(width, height, name, touch))?.Family == "meridian");
+        Assert.Equal(expected, KnownPanelDisplays.Match("DEL", "D0E6", "DEL D0E6", 1280, 720, Native(width, height, name))?.Family == "meridian");
     }
 
     [Fact]
-    public void A_display_named_lmk100_by_the_os_is_not_a_meridian()
+    public void A_display_with_no_native_facts_is_not_a_meridian()
     {
-        Assert.Null(KnownPanelDisplays.Match("DEL", "D0E6", "IBP LMK100", 1920, 440, Native(0, 0, touch: true)));
         Assert.Null(KnownPanelDisplays.Match("DEL", "D0E6", "DEL D0E6", 1920, 440));
+    }
+
+    [Fact]
+    public void Two_displays_with_unread_edids_are_not_promoted()
+    {
+        var (promotion, registry, store) = Build();
+        var first = MeridianDisplay(1920, 440);
+        first.Native = Native(0, 0);
+        var second = Lmk100Display(Native(0, 0), 1920, 440);
+
+        Assert.Empty(promotion.Reconcile(Topology(first, second)));
+        Assert.Null(registry.FindByDisplayId(MeridianDisplayId));
+        Assert.Null(registry.FindByDisplayId(Lmk100DisplayId));
+        Assert.Empty(store.Load().AutoPromotedPanelModels);
     }
 
     [Fact]
@@ -336,7 +348,7 @@ public class PanelAutoPromotionTests
     public void Meridian_facts_name_the_mode_orientation_and_edid_size()
     {
         var facts = PanelAutoPromotion.DescribeFacts("meridian", MeridianDisplay(1920, 440, dpi: 194.8, orientation: "Landscape"));
-        Assert.Contains("mode 1920x440, native 1920x440 name '' USB touch=False, orientation Landscape", facts);
+        Assert.Contains("mode 1920x440, native 1920x440 name '', orientation Landscape", facts);
         Assert.Contains("EDID size 194.8 dpi", facts);
         Assert.Contains("orientation not reported, scale 1, EDID size missing", PanelAutoPromotion.DescribeFacts("meridian", MeridianDisplay(1920, 440)));
     }

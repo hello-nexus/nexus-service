@@ -84,7 +84,8 @@ internal static class PanelDisplayRelink
                    || (d.Fingerprint is not null
                        && KnownPanelDisplays.Match(d.Fingerprint.Manufacturer, d.Fingerprint.Product, null, d.Width, d.Height) is not null))
                && (!KnownPanelDisplays.HasMeridianEdidId(orphan.Fingerprint!.Manufacturer, orphan.Fingerprint.Product)
-                   || (orphan.Family == KnownPanelDisplays.MeridianFamily) == KnownPanelDisplays.IsMeridianPanel(d.Native));
+                   || (KnownPanelDisplays.MeridianKindKnown(d.Native)
+                       && (orphan.Family == KnownPanelDisplays.MeridianFamily) == KnownPanelDisplays.IsMeridianPanel(d.Native)));
 
         foreach (var orphan in orphans.Where(o => IsStrong(o.Fingerprint!)).ToList())
         {

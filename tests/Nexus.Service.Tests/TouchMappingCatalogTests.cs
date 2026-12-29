@@ -104,6 +104,23 @@ public sealed class TouchMappingCatalogTests
         Assert.Equal("panel", Assert.Single(TouchMappingDecision.Decide(snapshot).Plans).PanelDisplayId);
     }
 
+    [Fact]
+    public void An_lmk100_monitor_with_an_unread_edid_is_not_taken_for_the_meridian_beside_it()
+    {
+        var snapshot = new TouchMapSnapshot
+        {
+            PointerQueryOk = true,
+            Displays =
+            {
+                new TouchMapDisplayInfo { Id = "lmk100", MonitorInterfacePath = MeridianMonitorPath.Replace("UID0", "UID1"), Manufacturer = "DEL", Model = "D0E6", Width = 1280, Height = 440, Native = new() },
+                new TouchMapDisplayInfo { Id = "panel", MonitorInterfacePath = MeridianMonitorPath, Manufacturer = "DEL", Model = "D0E6", Width = 1920, Height = 440, Native = MeridianNative },
+            },
+            Digitizers = { new TouchMapDigitizerInfo { InterfacePath = MeridianDigitizerPath, AssociatedDisplayId = "lmk100", IsUsbAttached = true } },
+        };
+
+        Assert.Equal("panel", Assert.Single(TouchMappingDecision.Decide(snapshot).Plans).PanelDisplayId);
+    }
+
     [Theory]
     [InlineData("DELD0E5")]
     [InlineData("DELD0E7")]

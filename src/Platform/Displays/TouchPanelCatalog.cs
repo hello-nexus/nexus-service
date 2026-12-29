@@ -104,10 +104,6 @@ public static class TouchPanelCatalog
         return null;
     }
 
-    /// <summary>Whether a device path or USB instance id is the Meridian's touch digitizer.</summary>
-    public static bool IsMeridianDigitizer(string devicePath) =>
-        MatchesDigitizer(Array.Find(Entries, e => e.Family == KnownPanelDisplays.MeridianFamily)!, devicePath);
-
     public static bool MatchesDigitizer(TouchPanelCatalogEntry entry, string digitizerInterfacePath)
     {
         if (string.IsNullOrEmpty(digitizerInterfacePath)) return false;

@@ -11,8 +11,6 @@ public sealed class DisplayNativeFacts
     public int Height { get; set; }
     /// <summary>The product name in the EDID, which Windows does not report as the display's name; "" when absent.</summary>
     public string ProductName { get; set; } = "";
-    /// <summary>The Meridian's USB touch digitizer is attached. Read only when the native size is not.</summary>
-    public bool MeridianTouchPresent { get; set; }
 
     public bool HasSize => Width > 0 && Height > 0;
 

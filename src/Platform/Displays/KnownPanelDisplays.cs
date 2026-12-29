@@ -84,17 +84,11 @@ public static class KnownPanelDisplays
         EqualsIgnoreCase(manufacturer, MeridianEdidManufacturer) && EqualsIgnoreCase(model, MeridianEdidModel);
 
     /// <summary>
-    /// Whether a display with the Meridian's EDID id is one: by its native size (Horizon's), never the current OS mode.
-    /// With no native size, its USB touch digitizer must be attached and the display must not be named LMK100.
+    /// Whether a display with the Meridian's EDID id is one: by its own native size (Horizon's), never the current OS mode.
+    /// With no native size it is not; the touch digitizer is machine-wide, so it says nothing about this display.
     /// </summary>
-    internal static bool IsMeridianPanel(DisplayNativeFacts? native, string? name = null)
-    {
-        if (native is null) return false;
-        if (native.HasSize) return IsHorizonResolution(native.Width, native.Height);
-        return native.MeridianTouchPresent
-            && !ContainsIgnoreCase(name, Lmk100NameFragment)
-            && !ContainsIgnoreCase(native.ProductName, Lmk100NameFragment);
-    }
+    internal static bool IsMeridianPanel(DisplayNativeFacts? native) =>
+        native is { HasSize: true } && IsHorizonResolution(native.Width, native.Height);
 
     /// <summary>The display has the Meridian's EDID id and its native facts say it is not the kind the record was made for; false when they cannot tell.</summary>
     internal static bool IsOtherMeridianKind(DisplayFingerprint? fingerprint, DisplayNativeFacts? native, bool recordIsMeridian)
@@ -103,7 +97,7 @@ public static class KnownPanelDisplays
         return MeridianKindKnown(native) && IsMeridianPanel(native) != recordIsMeridian;
     }
 
-    /// <summary>The display's own facts tell a Meridian from an LMK100 monitor; the touch digitizer is machine-wide, so it does not count.</summary>
+    /// <summary>The display's own facts tell a Meridian from an LMK100 monitor.</summary>
     internal static bool MeridianKindKnown(DisplayNativeFacts? native) =>
         native is not null && (native.HasSize || ContainsIgnoreCase(native.ProductName, Lmk100NameFragment));
 
@@ -133,7 +127,7 @@ public static class KnownPanelDisplays
         }
         if (IsHorizonResolution(width, height) && EqualsIgnoreCase(manufacturer, HorizonEdidManufacturer) && EqualsIgnoreCase(model, HorizonEdidModel))
             return Horizon;
-        if (HasMeridianEdidId(manufacturer, model) && IsMeridianPanel(native, name))
+        if (HasMeridianEdidId(manufacturer, model) && IsMeridianPanel(native))
             return Meridian;
         // Corsair EISA id "CRX", Xeneon Edge product code 0xED00.
         if (EqualsIgnoreCase(manufacturer, "CRX") && EqualsIgnoreCase(model, "ED00"))

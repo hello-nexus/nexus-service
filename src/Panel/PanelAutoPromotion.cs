@@ -218,7 +218,7 @@ public sealed class PanelAutoPromotion
     {
         var edidDensity = display.Dpi is { } measured ? $"{measured} dpi" : "missing or implausible";
         var orientation = string.IsNullOrEmpty(display.Orientation) ? "not reported" : display.Orientation;
-        var native = display.Native is { } facts ? $"{facts.Width}x{facts.Height} name '{facts.ProductName}' USB touch={facts.MeridianTouchPresent}" : "not reported";
+        var native = display.Native is { } facts ? $"{facts.Width}x{facts.Height} name '{facts.ProductName}'" : "not reported";
         return $"{family} display '{display.Id}': mode {display.Resolution?.Width ?? 0}x{display.Resolution?.Height ?? 0}, native {native}, orientation {orientation}, scale {display.ScaleFactor}, EDID size {edidDensity}, digitizer associated by the OS={display.IsTouch}";
     }
 

@@ -76,8 +76,6 @@ public sealed class LinuxDisplayTopologyProvider : IDisplayTopologyProvider
         var dpi = DisplayDensity.FromEdid(edid, width, height);
 
         var native = DisplayNativeFacts.FromEdid(edid);
-        native.MeridianTouchPresent = !native.HasSize
-            && usb.Any(n => TouchPanelCatalog.IsMeridianDigitizer($"VID_{n.VendorId:X4}&PID_{n.ProductId:X4}"));
 
         return new RawDisplayInfo
         {
