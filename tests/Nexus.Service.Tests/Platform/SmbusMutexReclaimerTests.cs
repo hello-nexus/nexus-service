@@ -553,6 +553,27 @@ public class SmbusMutexReclaimerTests
         Assert.True(afterAcquired);
     }
 
+    [Fact]
+    public async Task SmbusKillGate_blocks_sync_and_async_waiters_until_released_and_fast_paths_when_idle()
+    {
+        var gate = new SmbusKillGate();
+        Assert.False(gate.IsActive);
+        Assert.True(gate.WaitIfActiveAsync().IsCompletedSuccessfully);
+
+        var scope = gate.Enter();
+        Assert.True(gate.IsActive);
+
+        var syncWaiter = Task.Run(() => gate.WaitIfActive(TimeSpan.FromSeconds(5)));
+        var asyncWaiter = gate.WaitIfActiveAsync(TimeSpan.FromSeconds(5));
+
+        Assert.NotSame(syncWaiter, await Task.WhenAny(syncWaiter, Task.Delay(50)));
+        Assert.False(asyncWaiter.IsCompleted);
+
+        scope.Dispose();
+        Assert.False(gate.IsActive);
+        await Task.WhenAll(syncWaiter, asyncWaiter).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     [Theory]
     [InlineData(SmbusMutexReclaimer.Outcome.Clean)]
     [InlineData(SmbusMutexReclaimer.Outcome.NotPresent)]
