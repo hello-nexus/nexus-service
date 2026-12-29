@@ -1364,13 +1364,28 @@ public class FleetEventServiceTests
     }
 
     [Fact]
+    public async Task Failed_read_reuses_the_delivered_manufacturer_of_a_device_without_a_product()
+    {
+        var store = OptedInStore();
+        await BootAndReadDelivered(store, "", new ScriptedStrings("Maker"));
+        var hash = store.Load().Telemetry.FleetSpecsHash;
+        var transport = new FakeFleetEventTransport();
+
+        await MakeService(store, transport, sensors: ReadySensors(), usb: OneDevice(instanceId: "X"), usbStrings: new ScriptedStrings())
+            .RunPendingRetriesAsync(CancellationToken.None);
+
+        Assert.DoesNotContain(transport.Sent, p => p.Type == TelemetryEvents.Specs);
+        Assert.Equal(hash, store.Load().Telemetry.FleetSpecsHash);
+    }
+
+    [Fact]
     public async Task Failed_read_on_a_later_boot_reuses_the_delivered_strings()
     {
         var store = OptedInStore();
         var transport = new FakeFleetEventTransport();
         List<FleetEventPayload> Specs() => transport.Sent.Where(p => p.Type == TelemetryEvents.Specs).ToList();
         Task Boot(string? answer, StubSensors sensors) =>
-            MakeService(store, transport, sensors: sensors, usb: OneDevice(instanceId: "X"),
+            MakeService(store, transport, sensors: sensors, usb: OneDevice("Panel", instanceId: "X"),
                 usbStrings: new ScriptedStrings(answer)).RunPendingRetriesAsync(CancellationToken.None);
 
         await Boot("Maker", ReadySensors());
@@ -1383,7 +1398,8 @@ public class FleetEventServiceTests
         await Boot(null, new StubSensors { Cpu = "CPU B", GpuModels = new[] { "GPU A" }, MemoryFormatted = "32 GB (2x16)", Motherboard = "Board A" });
 
         Assert.Equal(2, Specs().Count);
-        Assert.Equal("Maker", Specs()[1].Specs!.Devices.Single().DeviceManufacturer);
+        var resent = Specs()[1].Specs!.Devices.Single();
+        Assert.Equal(("Maker", "Panel"), (resent.DeviceManufacturer, resent.DeviceProduct));
         var json = System.Text.Json.JsonSerializer.Serialize(store.Load(), Nexus.Service.Serialization.PersistenceJsonContext.Default.NexusSettings);
         var back = System.Text.Json.JsonSerializer.Deserialize(json, Nexus.Service.Serialization.PersistenceJsonContext.Default.NexusSettings)!;
         Assert.Equal("Maker", back.Telemetry.FleetUsbStrings.Single().Manufacturer);
@@ -1425,7 +1441,7 @@ public class FleetEventServiceTests
     }
 
     [Fact]
-    public async Task A_product_read_this_run_is_sent_without_the_failed_manufacturer()
+    public async Task A_changed_product_drops_the_remembered_manufacturer_when_its_read_fails()
     {
         var store = OptedInStore();
         await BootAndReadDelivered(store, "Panel", new ScriptedStrings("Maker"));
@@ -1433,6 +1449,44 @@ public class FleetEventServiceTests
         var device = await BootAndReadDelivered(store, "Panel 2", new ScriptedStrings());
 
         Assert.Equal(((string?)null, "Panel 2"), (device.DeviceManufacturer, device.DeviceProduct));
+        var saved = store.Load().Telemetry.FleetUsbStrings.Single();
+        Assert.Equal(((string?)null, "Panel 2"), (saved.Manufacturer, saved.Product));
+    }
+
+    private static StubUsbEnumerator TwoUnits(string productX, string productY)
+    {
+        var units = OneDevice(productX, instanceId: "X");
+        units.Entries.AddRange(OneDevice(productY, instanceId: "Y").Entries);
+        return units;
+    }
+
+    [Fact]
+    public async Task A_unit_that_was_read_supplies_the_pair_even_when_a_failed_unit_sorts_first()
+    {
+        var store = OptedInStore();
+        await BootAndReadDelivered(store, "Alpha", new ScriptedStrings("Old"));
+        var strings = new ScriptedStrings("New");
+        strings.ByInstance["Y"] = null;
+
+        var device = await BootAndReadDelivered(store, "", strings, TwoUnits("Zulu", "Alpha"));
+
+        Assert.Equal(("New", "Zulu"), (device.DeviceManufacturer, device.DeviceProduct));
+    }
+
+    [Fact]
+    public async Task The_first_unit_read_on_a_later_pass_replaces_the_unread_model()
+    {
+        var strings = new ScriptedStrings();
+        strings.ByInstance["Y"] = null;
+        var transport = new FakeFleetEventTransport();
+        var svc = MakeService(OptedInStore(), transport, sensors: ReadySensors(), usb: TwoUnits("Panel", "Panel"), usbStrings: strings);
+
+        await strings.RunPasses(svc, 1);
+        strings.Answer = "Maker";
+        await strings.RunPasses(svc, 4);
+
+        var sent = transport.Sent.Where(p => p.Type == TelemetryEvents.Specs).Select(p => p.Specs!.Devices.Single().DeviceManufacturer).ToArray();
+        Assert.Equal(new[] { null, "Maker" }, sent);
     }
 
     [Fact]

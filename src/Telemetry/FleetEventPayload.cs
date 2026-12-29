@@ -174,6 +174,9 @@ public sealed class FleetEventDevice
     /// <summary>A string read failed for this model. Internal, so never serialized.</summary>
     internal bool DeviceReadFailed { get; set; }
 
+    /// <summary>No unit of this model was read without failure.</summary>
+    internal bool DeviceUnread { get; set; }
+
     /// <summary>A failed read of this model can still be repeated.</summary>
     internal bool DeviceReadRetryable { get; set; }
 }

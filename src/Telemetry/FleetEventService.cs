@@ -413,13 +413,13 @@ internal sealed class FleetEventService
             return _bootDevices;
 
         var reread = FleetDeviceCollector.Collect(_bootUsb, _usbStrings).ToDictionary(d => (d.Vid, d.Pid));
-        // Replaced only by a complete read, so a string already reported is never taken back.
+        // Replaced by a complete read, or by the first read of any unit, so a string already read is never taken back.
         return _bootDevices = _bootDevices
             .Select(d =>
             {
                 if (!d.DeviceReadRetryable || !reread.TryGetValue((d.Vid, d.Pid), out var fresh))
                     return d;
-                if (!fresh.DeviceReadFailed)
+                if (!fresh.DeviceReadFailed || (d.DeviceUnread && !fresh.DeviceUnread))
                     return fresh;
                 d.DeviceReadRetryable = fresh.DeviceReadRetryable;
                 return d;
@@ -427,9 +427,11 @@ internal sealed class FleetEventService
             .ToList();
     }
 
-    /// <summary>A model whose read failed and that yielded no descriptor string at all reports what was last delivered for it; strings read this run always win.</summary>
+    /// <summary>A model no unit of which was read takes its manufacturer from the last delivery, only for the same product (or none both times); strings read this run always win.</summary>
     private static List<FleetEventDevice> WithLastDeliveredStrings(List<FleetEventDevice> devices, IReadOnlyList<FleetUsbModelStrings> delivered) =>
-        devices.Select(d => d.DeviceReadFailed && !HasDeviceStrings(d) && delivered.FirstOrDefault(m => m.Vid == d.Vid && m.Pid == d.Pid) is { } last
+        devices.Select(d => d.DeviceUnread
+            && delivered.FirstOrDefault(m => m.Vid == d.Vid && m.Pid == d.Pid) is { } last
+            && last.Product == d.DeviceProduct
             ? new FleetEventDevice
             {
                 Vid = d.Vid,
@@ -437,7 +439,7 @@ internal sealed class FleetEventService
                 Name = d.Name,
                 Manufacturer = d.Manufacturer,
                 DeviceManufacturer = last.Manufacturer,
-                DeviceProduct = last.Product,
+                DeviceProduct = d.DeviceProduct,
             }
             : d).ToList();
 

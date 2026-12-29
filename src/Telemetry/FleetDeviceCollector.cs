@@ -42,7 +42,7 @@ internal static class FleetDeviceCollector
     {
         strings ??= Nexus.Service.Devices.Detection.EntryUsbDeviceStrings.Instance;
         var byId = new Dictionary<(int Vid, int Pid), FleetEventDevice>();
-        var units = new Dictionary<(int Vid, int Pid, string Unit), (string Product, string Manufacturer)>();
+        var units = new Dictionary<(int Vid, int Pid, string Unit), (string Product, string Manufacturer, bool Failed)>();
         var readFailed = new HashSet<(int Vid, int Pid)>();
         var readRetryable = new HashSet<(int Vid, int Pid)>();
         var row = 0;
@@ -67,13 +67,14 @@ internal static class FleetDeviceCollector
             // Interface rows share their device node's id; without one, each row is its own unit.
             row++;
             var unit = (vid, pid, d.DeviceInstanceId.Length > 0 ? d.DeviceInstanceId.ToUpperInvariant() : $"#{row}");
-            var (product, manufacturer) = (Trim(d.ProductString), Trim(labels.DeviceManufacturer));
+            var (product, manufacturer, failed) = (Trim(d.ProductString), Trim(labels.DeviceManufacturer), labels.DeviceManufacturer is null);
             if (units.TryGetValue(unit, out var seen))
             {
                 if (product.Length == 0) product = seen.Product;
                 if (manufacturer.Length == 0) manufacturer = seen.Manufacturer;
+                failed &= seen.Failed;
             }
-            units[unit] = (product, manufacturer);
+            units[unit] = (product, manufacturer, failed);
 
             var candidate = new FleetEventDevice
             {
@@ -91,19 +92,24 @@ internal static class FleetDeviceCollector
             }
         }
 
-        // Both strings come from one unit, so the pair is one that a device reported.
+        var read = units.Where(u => !u.Value.Failed).Select(u => (u.Key.Vid, u.Key.Pid)).ToHashSet();
+
+        // Both strings come from one unit, so the pair is one that a device reported; a unit that was read beats one that was not.
         var sources = new Dictionary<(int Vid, int Pid), (string Product, string Manufacturer)>();
-        foreach (var ((vid, pid, _), strung) in units)
+        foreach (var ((vid, pid, _), (product, manufacturer, failed)) in units)
         {
-            if (strung.Product.Length == 0 && strung.Manufacturer.Length == 0)
+            if (failed && read.Contains((vid, pid)))
                 continue;
-            if (!sources.TryGetValue((vid, pid), out var best) || Precedes(strung, best))
-                sources[(vid, pid)] = strung;
+            if (product.Length == 0 && manufacturer.Length == 0)
+                continue;
+            if (!sources.TryGetValue((vid, pid), out var best) || Precedes((product, manufacturer), best))
+                sources[(vid, pid)] = (product, manufacturer);
         }
 
         foreach (var (id, device) in byId)
         {
             device.DeviceReadFailed = readFailed.Contains(id);
+            device.DeviceUnread = device.DeviceReadFailed && !read.Contains(id);
             device.DeviceReadRetryable = readRetryable.Contains(id);
             if (!sources.TryGetValue(id, out var source))
                 continue;
