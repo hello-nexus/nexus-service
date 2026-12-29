@@ -181,6 +181,8 @@ internal sealed class SymmetricalHysteresis
         return false;
     }
 
+    public void ResetDown() => _down.Reset();
+
     public void Reset()
     {
         _up.Reset();
@@ -190,53 +192,63 @@ internal sealed class SymmetricalHysteresis
 }
 
 /// <summary>
-/// Trigger curve: a two-state latch. Holds the last command until the
-/// temperature sits past a threshold for the response time, then steps to that
-/// side's speed. Port of FanControl's TriggerFanCurve.
+/// Trigger curve: a two-state latch (idle or load) based on FanControl's
+/// TriggerFanCurve, with two deliberate differences: it always returns the
+/// latched side's current speed (so edits apply immediately) and the
+/// response-time counter only counts toward the opposite side, including right
+/// after a cold start.
 /// </summary>
 internal sealed class TriggerCurveState
 {
     private readonly ResponseTicks _debounce = new();
-    private double? _previousTemp;
+    private bool? _isLoad;
 
     public void Reset()
     {
         _debounce.Reset();
-        _previousTemp = null;
+        _isLoad = null;
+    }
+
+    /// <summary>Drops a count toward idle, keeping one toward load.</summary>
+    public void ForgetProgressDown()
+    {
+        if (_isLoad == true)
+        {
+            _debounce.Reset();
+        }
     }
 
     public double? Evaluate(TriggerCurveData cfg, double temp, double? previousCommand, int responseTicks)
     {
         _debounce.Value = Math.Max(1, responseTicks);
 
-        if (previousCommand is null)
+        if (_isLoad is null || previousCommand is null)
         {
             _debounce.Reset();
-            return temp > cfg.LoadTemp ? cfg.LoadSpeed : cfg.IdleSpeed;
+            _isLoad = temp > cfg.LoadTemp;
+            return _isLoad.Value ? cfg.LoadSpeed : cfg.IdleSpeed;
         }
 
-        if (temp >= cfg.LoadTemp && (_previousTemp is null || _previousTemp < cfg.LoadTemp))
+        if (!_isLoad.Value && temp >= cfg.LoadTemp)
         {
             if (_debounce.Trigger())
             {
-                _previousTemp = temp;
-                return cfg.LoadSpeed;
+                _isLoad = true;
             }
-            return previousCommand;
         }
-
-        if (temp <= cfg.IdleTemp && (_previousTemp is null || _previousTemp > cfg.IdleTemp))
+        else if (_isLoad.Value && temp <= cfg.IdleTemp)
         {
             if (_debounce.Trigger())
             {
-                _previousTemp = temp;
-                return cfg.IdleSpeed;
+                _isLoad = false;
             }
-            return previousCommand;
+        }
+        else
+        {
+            _debounce.Reset();
         }
 
-        _debounce.Reset();
-        return previousCommand;
+        return _isLoad.Value ? cfg.LoadSpeed : cfg.IdleSpeed;
     }
 }
 
@@ -267,6 +279,14 @@ internal sealed class AutoCurveState
         _longTrend.Reset();
         _responseUp.Reset();
         _responseDown.Reset();
+    }
+
+    /// <summary>Drops the counts and the trend that lead to less speed (the long trend feeds nothing else), keeping the load latch and progress toward more.</summary>
+    public void ForgetProgressDown()
+    {
+        _responseDown.Reset();
+        _hysteresis.ResetDown();
+        _longTrend.Reset();
     }
 
     /// <summary>Rebuild the trend windows when the response time changes; their size is baked in at construction.</summary>

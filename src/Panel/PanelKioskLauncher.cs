@@ -31,7 +31,7 @@ public sealed class PanelKioskLauncher
     {
         get
         {
-            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return false;
+            if (!OperatingSystem.IsWindows()) return false;
             return FindWindowW(PanelKioskClassName, null) != IntPtr.Zero;
         }
     }

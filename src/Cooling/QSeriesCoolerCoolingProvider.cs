@@ -888,6 +888,7 @@ public sealed class QSeriesCoolerCoolingProvider : IFanControlProvider, ICooling
 
         if (anyLegacyBinding)
         {
+            using var cause = CoolingChangeCause.Begin(CoolingChangeCause.FanIdUpdate);
             _store.Update(s =>
             {
                 MigrateMap(s.Cooling.ManualSpeeds, legacyId, newIds);

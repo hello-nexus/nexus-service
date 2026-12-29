@@ -26,6 +26,13 @@ public sealed class GallerySource
     /// files stay on disk untouched; restoring clears this list.
     /// </summary>
     public List<string> Excluded { get; set; } = new();
+    /// <summary>
+    /// OS user identity (Windows SID or Unix UID) that registered this source.
+    /// Null for legacy sources persisted before H4; those read under the active
+    /// interactive user's rights rather than SYSTEM or root.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OwnerUserId { get; set; }
 }
 
 /// <summary>

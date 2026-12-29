@@ -62,6 +62,24 @@ public static class PanelLayoutSlotsMigration
             return null;
         }
         var widgetIds = new System.Collections.Generic.Dictionary<string, string>(System.StringComparer.Ordinal);
+        void ReidentifyWidget(PanelWidgetDto widget)
+        {
+            var old = widget.Id;
+            widget.Id = FreshId(old);
+            widgetIds[old] = widget.Id;
+            var oldRow = Deck.DeckInstanceResolver.WidgetInstanceId(old);
+            var newRow = Deck.DeckInstanceResolver.WidgetInstanceId(widget.Id);
+            if (doc.StreamDeck.Instances.TryGetValue(oldRow, out var row) && !doc.StreamDeck.Instances.ContainsKey(newRow))
+            {
+                doc.StreamDeck.Instances[newRow] = new DeckInstance
+                {
+                    Mode = row.Mode,
+                    ActivePresetId = row.ActivePresetId,
+                    ShowPageNumbers = row.ShowPageNumbers,
+                    ExtensionData = UnknownFields.Clone(row.ExtensionData),
+                };
+            }
+        }
         foreach (var page in copy.Pages)
         {
             var newPage = FreshId(page.Id);
@@ -72,16 +90,12 @@ public static class PanelLayoutSlotsMigration
             page.Id = newPage;
             foreach (var widget in page.Widgets)
             {
-                var old = widget.Id;
-                widget.Id = FreshId(old);
-                widgetIds[old] = widget.Id;
-                var oldRow = Deck.DeckInstanceResolver.WidgetInstanceId(old);
-                var newRow = Deck.DeckInstanceResolver.WidgetInstanceId(widget.Id);
-                if (doc.StreamDeck.Instances.TryGetValue(oldRow, out var row) && !doc.StreamDeck.Instances.ContainsKey(newRow))
-                {
-                    doc.StreamDeck.Instances[newRow] = new DeckInstance { Mode = row.Mode, ActivePresetId = row.ActivePresetId };
-                }
+                ReidentifyWidget(widget);
             }
+        }
+        if (copy.Docked is not null)
+        {
+            ReidentifyWidget(copy.Docked);
         }
         if (copy.ImmersiveOnLoadWidgetId is { } mark && widgetIds.TryGetValue(mark, out var moved))
         {

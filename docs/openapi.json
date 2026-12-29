@@ -9228,6 +9228,16 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -15086,6 +15096,38 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/PanelDevicePatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/panel/devices/{id}/page": {
+      "post": {
+        "tags": [
+          "Nexus"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PanelPageSwitchBody"
               }
             }
           },
@@ -28714,6 +28756,20 @@
           }
         }
       },
+      "PanelPageSwitchBody": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "type": "string"
+          },
+          "pageId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
       "PanelPhoneClaimBody": {
         "type": "object",
         "properties": {
@@ -34051,6 +34107,9 @@
               "string"
             ]
           },
+          "pageKeys": {
+            "type": "string"
+          },
           "brightness": {
             "pattern": "^-?(?:0|[1-9]\\d*)$",
             "type": [
@@ -35859,6 +35918,12 @@
             ]
           },
           "infoScreen": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "pageKeys": {
             "type": [
               "null",
               "string"

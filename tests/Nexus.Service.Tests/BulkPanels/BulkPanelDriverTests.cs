@@ -250,12 +250,78 @@ public class BulkPanelDriverTests
 
         Assert.Equal((1280, 440), driver.Connect(pipe, null));
         Assert.Equal("zmatrices-max-e87", driver.HandlerId);
+        Assert.Equal("ZMatrices MAX E87", driver.Name);
         Assert.Equal(new[] { 0x0032 }, driver.ProductIds);
         Assert.Equal(0x38C1, driver.VendorId);
+        Assert.Equal(218, driver.Dpi);
+        Assert.Equal(60, driver.Fps);
         Assert.True(driver.HasTouch);
         Assert.Equal(ZMatricesProtocol.InputPipe, driver.ReadPipeId);
         Assert.Equal(ZMatricesProtocol.CommandPipe, Assert.Single(pipe.PipeWrites).Item1);
         Assert.True(driver.SendFrame(pipe, null, Frame(1280, 440)));
+    }
+
+    [Fact]
+    public void ZMatrices_lmk100_matches_ibp_vid_pid_with_e87_profile_and_lmk100_name()
+    {
+        var driver = new ZMatricesPanelDriver(ZMatricesModel.Lmk100);
+        var pipe = new FakeBulkPipe();
+
+        Assert.Equal((1280, 440), driver.Connect(pipe, null));
+        Assert.Equal("lmk100", driver.HandlerId);
+        Assert.Equal("LMK100", driver.Name);
+        Assert.Equal(0x3402, driver.VendorId);
+        Assert.Equal(new[] { 0x0C07 }, driver.ProductIds);
+        Assert.Equal(218, driver.Dpi);
+        Assert.Equal(60, driver.Fps);
+        Assert.Equal("keyboard", driver.Category);
+        Assert.True(driver.HasTouch);
+        Assert.True(driver.SupportsBrightness);
+        Assert.True(driver.SupportsSecondaryMonitor);
+        Assert.Equal(ZMatricesProtocol.InputPipe, driver.ReadPipeId);
+        Assert.Equal(ZMatricesProtocol.CommandPipe, Assert.Single(pipe.PipeWrites).Item1);
+        Assert.True(driver.SendFrame(pipe, null, Frame(1280, 440)));
+        Assert.True(driver.SetBrightness(pipe, null, 75));
+
+        Assert.False(DeviceControlPolicy.DefaultOn(driver.HandlerId));
+        Assert.False(DeviceControlPolicy.IsExperimental(driver.HandlerId));
+    }
+
+    [Fact]
+    public void ZMatrices_lmk100_does_not_claim_other_0x3402_pids_and_never_sends_forbidden_command()
+    {
+        var lmk = new ZMatricesPanelDriver(ZMatricesModel.Lmk100);
+        var e87 = new ZMatricesPanelDriver(ZMatricesModel.MaxE87);
+        var arc = new ZMatricesPanelDriver(ZMatricesModel.Arc);
+
+        // Only claims 0x0C07; never claims LMK100 keyboard (0x0307), MK11 (0x0306), MEK 4 (0x0302), Arc (0x0C08), or Y70 (0x0C00).
+        Assert.Equal(new[] { 0x0C07 }, lmk.ProductIds);
+        Assert.DoesNotContain(0x0307, lmk.ProductIds);
+        Assert.DoesNotContain(0x0306, lmk.ProductIds);
+        Assert.DoesNotContain(0x0302, lmk.ProductIds);
+        Assert.DoesNotContain(0x0C08, lmk.ProductIds);
+        Assert.DoesNotContain(0x0C00, lmk.ProductIds);
+        Assert.DoesNotContain(0x0C07, e87.ProductIds);
+        Assert.DoesNotContain(0x0C07, arc.ProductIds);
+        Assert.DoesNotContain(Nexus.Service.Peripherals.Ibp.IbpPeripheralProtocol.Models, m => m.ProductId == 0x0C07);
+
+        // MONITOR\DELD0E6 ("IBP LMK100") is not auto-promoted as a duplicate monitor panel.
+        Assert.Null(Nexus.Service.Platform.Displays.KnownPanelDisplays.Match("DEL", "D0E6", "IBP LMK100", 1280, 440));
+
+        // Hard rule: never send 55 2E A1 04 on connect, frame send, or brightness writes.
+        var pipe = new FakeBulkPipe();
+        lmk.Connect(pipe, null);
+        lmk.SendFrame(pipe, null, Frame(1280, 440));
+        lmk.SetBrightness(pipe, null, 50);
+        byte[] forbidden = { 0x55, 0x2E, 0xA1, 0x04 };
+        foreach (var (_, payload) in pipe.PipeWrites)
+        {
+            Assert.Equal(-1, payload.AsSpan().IndexOf(forbidden));
+        }
+        foreach (var payload in pipe.Writes)
+        {
+            Assert.Equal(-1, payload.AsSpan().IndexOf(forbidden));
+        }
     }
 
     [Fact]
@@ -416,7 +482,7 @@ public class BulkPanelDriverTests
     // ── policy ──
 
     [Fact]
-    public void Every_bulk_driver_defaults_to_nexus_control_off_and_only_lianli_reads_as_experimental()
+    public void Every_bulk_driver_defaults_to_nexus_control_off_and_none_reads_as_experimental()
     {
         IBulkPanelDriver[] drivers =
         {
@@ -426,9 +492,8 @@ public class BulkPanelDriverTests
 
         Assert.All(drivers, d =>
         {
-            var isLianLi = d is UniversalScreen88Driver or HydroShift2LcdDriver or HydroShift2CurveLcdDriver;
             Assert.False(DeviceControlPolicy.DefaultOn(d.HandlerId));
-            Assert.Equal(isLianLi, DeviceControlPolicy.IsExperimental(d.HandlerId));
+            Assert.False(DeviceControlPolicy.IsExperimental(d.HandlerId));
             Assert.NotEmpty(d.ProductIds);
             Assert.NotEqual(0, d.WritePipeId);
         });

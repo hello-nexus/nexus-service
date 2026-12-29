@@ -25,6 +25,6 @@ public static class KlipyRoutes
             }
             // A slug's file is immutable, so the WebView can keep it.
             return Results.File(bytes, "image/webp", entityTag: new EntityTagHeaderValue($"\"{slug}\""));
-        }).AllowPanel();
+        }).AllowPanel().AllowQueryToken();
     }
 }

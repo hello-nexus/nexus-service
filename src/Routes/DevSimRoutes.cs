@@ -13,6 +13,7 @@ using Nexus.Service.Diagnostics;
 using Nexus.Service.Models;
 using Nexus.Service.Serialization;
 using Nexus.Service.Sockets;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

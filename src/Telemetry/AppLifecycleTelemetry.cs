@@ -44,16 +44,21 @@ public static class AppLifecycleTelemetry
     internal static Dictionary<string, string> AppWidgets(PanelLayoutDto? layout)
     {
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (layout?.Pages is null) return result;
-        foreach (var page in layout.Pages.ToArray())
+        if (layout is null) return result;
+        if (layout.Pages is not null)
         {
-            if (page?.Widgets is null) continue;
-            foreach (var w in page.Widgets.ToArray())
+            foreach (var page in layout.Pages.ToArray())
             {
-                if (w is not null && WidgetSettingsService.MarketplaceIdFromType(w.Type) is { } appId && AppIds.IsValid(appId))
-                    result[w.Id] = appId;
+                if (page?.Widgets is null) continue;
+                foreach (var w in page.Widgets.ToArray())
+                {
+                    if (w is not null && WidgetSettingsService.MarketplaceIdFromType(w.Type) is { } appId && AppIds.IsValid(appId))
+                        result[w.Id] = appId;
+                }
             }
         }
+        if (layout.Docked is { } docked && WidgetSettingsService.MarketplaceIdFromType(docked.Type) is { } dockedAppId && AppIds.IsValid(dockedAppId))
+            result[docked.Id] = dockedAppId;
         return result;
     }
 

@@ -47,9 +47,9 @@ public static class FileDialogCommands
     /// reported as <see cref="OpenFolderOutcome.TimedOut"/> because Explorer
     /// may still appear.
     /// </summary>
-    public static async Task<OpenFolderOutcome> TryOpenFolderAsync(HelperRegistry? r, string path, CancellationToken ct = default)
+    public static async Task<OpenFolderOutcome> TryOpenFolderAsync(HelperRegistry? r, string path, CancellationToken ct = default, Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
     {
-        var conn = r?.GetAny();
+        var conn = r is null ? null : SystemCommands.ResolveTarget(r, caller);
         if (conn is null)
         {
             return OpenFolderOutcome.NoHelper;
@@ -85,12 +85,12 @@ public static class FileDialogCommands
     }
 
     /// <summary>Opened-only view of <see cref="TryOpenFolderAsync"/> for callers that treat a timeout as failure.</summary>
-    public static async Task<bool> OpenFolderAsync(HelperRegistry r, string path, CancellationToken ct = default) =>
-        await TryOpenFolderAsync(r, path, ct).ConfigureAwait(false) == OpenFolderOutcome.Opened;
+    public static async Task<bool> OpenFolderAsync(HelperRegistry r, string path, CancellationToken ct = default, Nexus.Service.Auth.LoopbackPeerInfo? caller = null) =>
+        await TryOpenFolderAsync(r, path, ct, caller).ConfigureAwait(false) == OpenFolderOutcome.Opened;
 
-    public static async Task<FileDialogResult> PickAsync(HelperRegistry r, FileDialogPickMode mode, CancellationToken ct = default)
+    public static async Task<FileDialogResult> PickAsync(HelperRegistry r, FileDialogPickMode mode, CancellationToken ct = default, Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
     {
-        var conn = r.GetAny();
+        var conn = SystemCommands.ResolveTarget(r, caller);
         if (conn is null)
         {
             return new FileDialogResult { Error = "no interactive user session" };

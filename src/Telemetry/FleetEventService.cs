@@ -24,6 +24,9 @@ internal sealed class FleetEventService
     // A box whose inventory read keeps failing stops reporting the remembered hardware after this long, rather than for ever.
     internal static readonly TimeSpan PersistedInventoryMaxAge = TimeSpan.FromDays(30);
 
+    // OpenRGB controller updates are sent on change, bounded to at most once per day per install.
+    internal static readonly TimeSpan OpenRgbMinResend = TimeSpan.FromHours(24);
+
     private readonly IConfigStore _store;
     private readonly IFleetEventTransport _transport;
     private readonly ITelemetry _telemetry;
@@ -32,6 +35,8 @@ internal sealed class FleetEventService
     private readonly IUsbEnumerator _usb;
     private readonly Func<bool> _ibuypowerSystem;
     private readonly Func<HardwareInventory> _inventorySource;
+    private readonly Func<List<FleetEventOpenRgbController>?>? _openRgbSource;
+    private readonly Func<string> _versionProvider;
     private readonly TimeProvider _clock;
     // USB devices can enumerate late on a cold boot; specs snapshot the bus only after this delay.
     internal static readonly TimeSpan UsbSettleDelay = TimeSpan.FromMinutes(2);
@@ -46,6 +51,9 @@ internal sealed class FleetEventService
 
     // Not persisted: set when nexus-api answered Bad Request to the inventory keys; later passes in this process skip them, a restart tries again.
     private bool _inventoryRejected;
+
+    // Not persisted: set when nexus-api answered Bad Request to openRgbControllers; later passes in this process skip it, a restart tries again.
+    private bool _openRgbRejected;
     private readonly DateTimeOffset _startedAt;
     private readonly TimeSpan _usbSettle;
 
@@ -62,10 +70,16 @@ internal sealed class FleetEventService
         IEnumerable<ITelemetrySink> sinks,
         SystemSpecsCollector specs,
         IUsbEnumerator usb,
-        HardwareAppCatalog hardware)
+        HardwareAppCatalog hardware,
+        Nexus.Service.Lighting.Rgb.RgbBridge? rgbBridge = null)
         : this(store, transport, telemetry, sinks, specs, usb,
             () => hardware.IsMatched(HardwareAppCatalog.IbuypowerAppId), TimeProvider.System,
-            inventorySource: HardwareInventoryCollector.GetCached)
+            inventorySource: HardwareInventoryCollector.GetCached,
+            openRgbSource: rgbBridge is null
+                ? null
+                : () => rgbBridge.IsConnected && !rgbBridge.IsRescanning
+                    ? FleetOpenRgbCollector.Collect(rgbBridge.Devices)
+                    : null)
     {
     }
 
@@ -79,9 +93,13 @@ internal sealed class FleetEventService
         Func<bool> ibuypowerSystem,
         TimeProvider clock,
         TimeSpan? usbSettle = null,
-        Func<HardwareInventory>? inventorySource = null)
+        Func<HardwareInventory>? inventorySource = null,
+        Func<List<FleetEventOpenRgbController>?>? openRgbSource = null,
+        Func<string>? versionProvider = null)
     {
         _inventorySource = inventorySource ?? (() => HardwareInventory.Empty);
+        _openRgbSource = openRgbSource;
+        _versionProvider = versionProvider ?? (() => BuildInfo.Version);
         _startedAt = clock.GetUtcNow();
         _usbSettle = usbSettle ?? UsbSettleDelay;
         _store = store;
@@ -284,8 +302,19 @@ internal sealed class FleetEventService
         var hashedInventory = _inventoryRejected ? HardwareInventory.Empty : inventory;
         var hashedGpuCards = _inventoryRejected ? null : gpuCards;
         var hash = ComputeSpecsHash(specs.Processor, gpu, ramBytes, specs.Motherboard, devices, y70Seen, ibuypowerSystem, hashedInventory, hashedGpuCards);
-        if (hash == _store.Load().Telemetry.FleetSpecsHash)
-            return; // unchanged since the last successful send.
+        var currentTelemetry = _store.Load().Telemetry;
+        var specsChanged = hash != currentTelemetry.FleetSpecsHash;
+
+        var nowUtc = _clock.GetUtcNow();
+        var version = _versionProvider();
+        var openRgb = _openRgbRejected ? null : _openRgbSource?.Invoke();
+        var openRgbHash = openRgb is null ? null : ComputeOpenRgbHash(version, openRgb);
+        var attachOpenRgb = openRgbHash is not null
+            && openRgbHash != currentTelemetry.FleetOpenRgbHash
+            && IsOpenRgbRateAllowed(currentTelemetry.FleetOpenRgbSentAt, nowUtc);
+
+        if (!specsChanged && !attachOpenRgb)
+            return; // unchanged since the last successful send (or OpenRGB change rate-limited).
 
         var payload = BuildEnvelope(TelemetryEvents.Specs, installId);
         payload.Specs = new FleetEventSpecs
@@ -297,6 +326,7 @@ internal sealed class FleetEventService
             Devices = devices,
             Y70Seen = y70Seen,
             IbuypowerSystem = ibuypowerSystem,
+            OpenRgbControllers = attachOpenRgb ? openRgb : null,
         };
         if (!_inventoryRejected)
         {
@@ -305,6 +335,16 @@ internal sealed class FleetEventService
         }
 
         var result = await _transport.PostAsync(payload, ct).ConfigureAwait(false);
+        if (result == FleetSendResult.Rejected && attachOpenRgb && !_openRgbRejected)
+        {
+            // An older nexus-api refuses openRgbControllers with Bad Request; strip it so specs still update when changed.
+            _openRgbRejected = true;
+            attachOpenRgb = false;
+            payload.Specs.OpenRgbControllers = null;
+            if (!specsChanged)
+                return;
+            result = await _transport.PostAsync(payload, ct).ConfigureAwait(false);
+        }
         if (result == FleetSendResult.Rejected && !_inventoryRejected && inventory.PopulatedModules + inventory.Drives.Count + gpuCards.Count > 0)
         {
             // An older nexus-api refuses the unknown keys with Bad Request; resend once without them so cpu, gpu and devices still update.
@@ -317,9 +357,20 @@ internal sealed class FleetEventService
         if (result != FleetSendResult.Delivered)
             return;
 
-        _store.Update(s => s.Telemetry.FleetSpecsHash = hash);
-        _telemetry.Capture(TelemetryEvents.Specs,
-            ("cpu", specs.Processor), ("gpu", gpu), ("ram_bytes", ramBytes), ("motherboard", specs.Motherboard));
+        _store.Update(s =>
+        {
+            s.Telemetry.FleetSpecsHash = hash;
+            if (attachOpenRgb && openRgbHash is not null)
+            {
+                s.Telemetry.FleetOpenRgbHash = openRgbHash;
+                s.Telemetry.FleetOpenRgbSentAt = nowUtc.ToString("O", CultureInfo.InvariantCulture);
+            }
+        });
+        if (specsChanged)
+        {
+            _telemetry.Capture(TelemetryEvents.Specs,
+                ("cpu", specs.Processor), ("gpu", gpu), ("ram_bytes", ramBytes), ("motherboard", specs.Motherboard));
+        }
     }
 
     /// <summary>Discrete cards with a readable subsystem vendor, sorted and capped; a read with no GPUs at all reuses the remembered list, a read with GPUs but no boards sends none.</summary>
@@ -429,16 +480,27 @@ internal sealed class FleetEventService
             ? current
             : persisted.Split(" + ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-    private static FleetEventPayload BuildEnvelope(string type, string installId) => new()
+    private FleetEventPayload BuildEnvelope(string type, string installId) => new()
     {
         InstallId = installId,
         Type = type,
         DeviceType = "desktop",
-        Version = BuildInfo.Version,
+        Version = _versionProvider(),
         Os = TelemetryPlatform.OsTag(),
         OsVersion = RuntimeInformation.OSDescription,
         Arch = RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant(),
     };
+
+    internal static bool IsOpenRgbRateAllowed(string sentAt, DateTimeOffset now) =>
+        !DateTimeOffset.TryParse(sentAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var last)
+        || now - last >= OpenRgbMinResend;
+
+    internal static string ComputeOpenRgbHash(string version, IReadOnlyList<FleetEventOpenRgbController> controllers)
+    {
+        var input = string.Join((char)0x1F, version, FleetOpenRgbCollector.Signature(controllers));
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(input));
+        return Convert.ToHexString(bytes);
+    }
 
     // Unit-separator delimiter stops a field containing it from colliding two summaries into one hash.
     internal static string ComputeSpecsHash(string cpu, IReadOnlyList<string> gpu, long ramBytes, string motherboard,

@@ -63,12 +63,18 @@ internal static class CommandLineEntry
     // PawnIO install is briefly a second instance during the elevated install.
     public static int? TryEarlyExit(string[] args)
     {
+#if WINDOWS
         if (args.Length > 0 && args[0] == "--install-pawnio")
         {
             return PawnIoInstaller.RunElevatedInstall(
                 upgrade: args.Contains("--upgrade"),
                 repair: args.Contains("--repair"));
         }
+#else
+        // The installer is Windows-only code; other OSes still must not fall through to a full service start.
+        if (args.Length > 0 && args[0] == "--install-pawnio")
+            return 1;
+#endif
 
         // Detached finalizer spawned by POST /service/factory-reset: waits for
         // the live service to exit, wipes every Nexus data dir, then restarts.
@@ -101,9 +107,15 @@ internal static class CommandLineEntry
             }
         }
 
+#if MACOS
         // Detached OTA finalizer (macOS): swaps the staged Nexus.app in and relaunches.
         if (args.Length > 0 && args[0] == Nexus.Service.Update.UnixUpdateApplier.MacSwapFlag)
             return Nexus.Service.Update.UnixUpdateApplier.FinalizeMacSwap(args);
+#else
+        // The swap is macOS-only code; other OSes still must not fall through to a full service start.
+        if (args.Length > 0 && args[0] == Nexus.Service.Update.UnixUpdateApplier.MacSwapFlag)
+            return 1;
+#endif
 
 #if WINDOWS
         if (args.Length > 0 && WindowsHandlers.TryGetValue(args[0], out var handler))

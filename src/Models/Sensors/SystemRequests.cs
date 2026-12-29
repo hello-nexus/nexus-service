@@ -3,37 +3,6 @@ using System.Text.Json.Serialization;
 
 namespace Nexus.Service.Models.Sensors;
 
-public class GetPollingRateResponse
-{
-    public int PollingRate { get; set; }
-}
-
-public class GetModelResponse
-{
-    public string Model { get; set; } = "";
-}
-
-public class GetGpuModelsResponse : ApiResponse
-{
-    public List<string> Models { get; set; } = new();
-}
-
-public class CpuHealthResponse : ApiResponse
-{
-    public bool Healthy { get; set; } = true;
-    public float DistanceToTJMax { get; set; }
-}
-
-public class GetStoragePartitionsResponse : ApiResponse
-{
-    public List<string> Partitions { get; set; } = new();
-}
-
-public class GetDriveStorageResponse : ApiResponse
-{
-    public List<StorageDriveInfo> Storage { get; set; } = new();
-}
-
 /// <summary>
 /// Compact, one-line-per-field snapshot of the PC's hardware/software identity
 /// for the Devices → System Specs tab. Each property is a fully-formed display

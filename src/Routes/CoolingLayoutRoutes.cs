@@ -10,6 +10,7 @@ using Nexus.Service.Lighting.Scene;
 using Nexus.Service.Models;
 using Nexus.Service.Models.Cooling;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

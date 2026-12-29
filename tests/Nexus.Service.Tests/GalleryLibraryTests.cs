@@ -445,8 +445,8 @@ public sealed class GalleryLibraryTests : IDisposable
         lib.SetSort(Sort(GallerySortKeys.Modified, GallerySortDirections.Desc));
 
         var names = Names(lib);
-        Assert.Equal(new[] { "b.png", "a.png" }, names.Where(n => n != "gone.png").ToArray());
-        Assert.Contains("gone.png", names);
+        Assert.Equal(new[] { "b.png", "a.png" }, names);
+        Assert.DoesNotContain("gone.png", names);
     }
 
     [Fact]

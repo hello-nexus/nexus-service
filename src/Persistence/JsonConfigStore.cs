@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
+using Nexus.Service.Platform;
 using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Persistence;
@@ -36,6 +37,8 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
     // one, so no write replaces it until a clean load, or until every section that failed to read has been replaced.
     private volatile bool _freezeBackup;
     private volatile bool _freezeEndsWithUnread;
+    // True after a load that could neither read settings.json nor move it aside: nothing is written over it until the next start.
+    private volatile bool _keepUnreadableFile;
 
     public JsonConfigStore()
     {
@@ -63,6 +66,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
 
             _freezeBackup = false;
             _freezeEndsWithUnread = false;
+            _keepUnreadableFile = false;
             if (!File.Exists(SettingsPath))
             {
                 // A failed Replace can leave only the .bak behind; a fresh install has none and a factory reset deletes it before settings.json.
@@ -88,7 +92,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
             string? json = null;
             try
             {
-                json = File.ReadAllText(SettingsPath);
+                json = ReadSettingsFile();
                 ParseAndMigrate(json);
             }
             catch (Exception ex)
@@ -103,6 +107,10 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 {
                     LoadProblems.Report(SettingsPath, json, []);
                 }
+                else
+                {
+                    KeepUnreadableFile(ex);
+                }
                 // Only a document that failed to parse is replaced from the backup; an IO or migration failure may leave a valid newer file.
                 if (ex is UnparseableSettingsException && TryRecoverFromBackup(json))
                 {
@@ -116,17 +124,71 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 // Migrate() the same as any other pre-v8 document.
                 _cached = new NexusSettings { SchemaVersion = 0 };
                 _cached.Diagnostics.Notifications.Enabled = false;
-                Migrate(_cached);
+                _cached.Devices.AsiahorseUmbra.V1KeepMbOnConnect = true;
+                Migrate(_cached, storedFile: false);
                 Nexus.Service.Diagnostics.Alerts.BuiltInSensorRules.Ensure(_cached.Diagnostics, newInstall: false);
                 // Sign-ins and paired devices survive a reset of the rest of the file.
-                if (TryReadAuth(json) is { } auth)
+                if (TryReadAuth(json ?? ReadBackupText()) is { } auth)
                 {
                     _cached.Auth = auth;
                 }
-                Persist(_cached);
+                if (!_keepUnreadableFile)
+                {
+                    Persist(_cached);
+                }
             }
 
             return _cached!;
+        }
+    }
+
+    public bool SavingStopped => _keepUnreadableFile;
+
+    /// <summary>Waits between reads of a settings.json that cannot be opened.</summary>
+    private static readonly int[] ReadRetryDelaysMs = [100, 200, 300, 400, 500];
+
+    /// <summary>Reads settings.json, trying again while another process holds it.</summary>
+    private string ReadSettingsFile()
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return File.ReadAllText(SettingsPath);
+            }
+            catch (Exception ex) when (attempt < ReadRetryDelaysMs.Length && (ex is IOException or UnauthorizedAccessException))
+            {
+                Thread.Sleep(ReadRetryDelaysMs[attempt]);
+            }
+        }
+    }
+
+    /// <summary>Moves a settings.json that could not be read aside, so the defaults never replace it; when that fails too, nothing is saved until the next start.</summary>
+    private void KeepUnreadableFile(Exception cause)
+    {
+        string? kept = SettingsPath + ".unreadable-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff", System.Globalization.CultureInfo.InvariantCulture);
+        try
+        {
+            File.Move(SettingsPath, kept, overwrite: false);
+        }
+        catch (Exception ex)
+        {
+            kept = null;
+            _keepUnreadableFile = true;
+            ServiceLog.Error($"[persistence] settings.json could not be read ({cause.GetType().Name}: {cause.Message}) or moved aside ({ex.GetType().Name}: {ex.Message}); it stays as it is and NO setting is saved until the next start");
+        }
+        LoadProblems.ReportKept(SettingsPath, "", [], kept);
+    }
+
+    private string? ReadBackupText()
+    {
+        try
+        {
+            return File.ReadAllText(AtomicJsonFile.BackupPathFor(SettingsPath));
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -179,6 +241,12 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
             doc.ReadRamTemperatures = true;
             pinsMigrated = true;
         }
+        // A file without the key predates V1 fan control, whose V1 fans followed the motherboard header.
+        if (!HasStoredUmbraV1KeepMb(json))
+        {
+            doc.Devices.AsiahorseUmbra.V1KeepMbOnConnect = true;
+            pinsMigrated = true;
+        }
         // Keyed on the file's own content rather than the schema version, so it runs once on any build.
         if (Nexus.Service.Lighting.StrimerEffectsMigration.Apply(doc, keptJson))
         {
@@ -204,6 +272,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 && Nexus.Service.Panel.PanelLayoutSlotsMigration.WouldMove(doc);
             Migrate(doc);
             Nexus.Service.Conflicts.ConflictWhitelistMigration.ReconcileBetaLock(doc);
+            Nexus.Service.Deck.DeckPanelPageTargets.ClearDuplicates(doc);
             if (preUsbMonitor && doc.UsbMonitorPanelPairs is not null)
             {
                 // The v29 copy overwrites a USB device's look; keep the file it was read from, once.
@@ -237,7 +306,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 }
             }
             Nexus.Service.Diagnostics.Alerts.BuiltInSensorRules.Ensure(doc.Diagnostics, newInstall: false);
-            Persist(doc);
+            PersistMigrated(doc);
         }
         else
         {
@@ -260,6 +329,11 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 recovered = true;
             }
             if (NormalizeDeckInstanceModes(doc))
+            {
+                recovered = true;
+            }
+            // Every load: a build without the one-key-per-page rule can save two keys on the same panel page.
+            if (Nexus.Service.Deck.DeckPanelPageTargets.ClearDuplicates(doc))
             {
                 recovered = true;
             }
@@ -289,7 +363,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
             }
             if (recovered)
             {
-                Persist(doc);
+                PersistMigrated(doc);
             }
         }
     }
@@ -359,6 +433,16 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         using var doc = JsonDocument.Parse(json);
         return doc.RootElement.ValueKind != JsonValueKind.Object
             || TryGetIgnoreCase(doc.RootElement, "readRamTemperatures", out _);
+    }
+
+    /// <summary>True when the document is not an object, or it stores devices.asiahorseUmbra.v1KeepMbOnConnect.</summary>
+    private static bool HasStoredUmbraV1KeepMb(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.ValueKind != JsonValueKind.Object
+            || (TryGetIgnoreCase(doc.RootElement, "devices", out var d)
+                && TryGetIgnoreCase(d, "asiahorseUmbra", out var u)
+                && TryGetIgnoreCase(u, "v1KeepMbOnConnect", out _));
     }
 
     private static bool TryGetIgnoreCase(JsonElement parent, string name, out JsonElement value)
@@ -449,7 +533,8 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
     /// v32: the 8.8 inch strip's single layout moves to the slot of its mounted orientation (PanelLayoutSlotsMigration).
     /// v33: the keeb's keys zone level and firmware level fold into the one shared Keeb.FirmwareLighting.Brightness (KeebSharedBrightness). Profile files are covered by ProfileManager.
     /// </summary>
-    private static void Migrate(NexusSettings doc)
+    /// <param name="storedFile">False for the reset that replaces an unreadable file: it carries no source build, so it starts from today's defaults.</param>
+    private static void Migrate(NexusSettings doc, bool storedFile = true)
     {
         if (doc.SchemaVersion < 8)
         {
@@ -578,6 +663,10 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         {
             KeebSharedBrightness.Apply(doc);
         }
+        if (storedFile && doc.SchemaVersion < Nexus.Service.Devices.LianLiStableMigration.SchemaVersion)
+        {
+            Nexus.Service.Devices.LianLiStableMigration.Apply(doc);
+        }
         doc.SchemaVersion = NexusSettings.CurrentSchemaVersion;
     }
 
@@ -616,14 +705,26 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
 
     public event Action? OnChanged;
 
+    public event Action<NexusSettings>? OnMutated;
+
+    private void RaiseMutatedLocked(NexusSettings doc)
+    {
+        try
+        { OnMutated?.Invoke(doc); }
+        catch (Exception ex) { Console.Error.WriteLine($"[config-store] OnMutated handler threw: {ex.Message}"); }
+    }
+
     public void Update(Action<NexusSettings> mutator)
     {
         lock (_lock)
         {
             var doc = _cached ?? Load();
+            var guard = BeginRepWriteLocked(doc);
             mutator(doc);
+            RefuseRepWriteLocked(doc, guard);
             _dirty = true;
             ScheduleFlushLocked();
+            RaiseMutatedLocked(doc);
         }
         try
         { OnChanged?.Invoke(); }
@@ -635,14 +736,35 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         lock (_lock)
         {
             var doc = _cached ?? Load();
+            var guard = BeginRepWriteLocked(doc);
             if (!mutator(doc)) return false;
+            RefuseRepWriteLocked(doc, guard);
             _dirty = true;
             ScheduleFlushLocked();
+            RaiseMutatedLocked(doc);
         }
         try
         { OnChanged?.Invoke(); }
         catch (Exception ex) { Console.Error.WriteLine($"[config-store] OnChanged handler threw: {ex.Message}"); }
         return true;
+    }
+
+    private static (string Json, HashSet<string> Known)? BeginRepWriteLocked(NexusSettings doc) =>
+        Nexus.Service.Auth.RepWriteScope.IsActive
+            ? (JsonSerializer.Serialize(doc, PersistenceJsonContext.Default.NexusSettings), Nexus.Service.Deck.DeckActionPolicy.RepGuardedState(doc))
+            : null;
+
+    /// <summary>Puts the previous document back and throws when a rep-marked write added something a rep may not save.</summary>
+    private void RefuseRepWriteLocked(NexusSettings doc, (string Json, HashSet<string> Known)? guard)
+    {
+        if (guard is not { } before || Nexus.Service.Deck.DeckActionPolicy.RepGuardedState(doc).IsSubsetOf(before.Known))
+        {
+            return;
+        }
+        var restored = JsonSerializer.Deserialize(before.Json, PersistenceJsonContext.Default.NexusSettings)!;
+        restored.Unread = doc.Unread;
+        _cached = restored;
+        throw new Nexus.Service.Auth.RepWriteRefusedException();
     }
 
     public void Read(Action<NexusSettings> reader)
@@ -708,6 +830,21 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         }
     }
 
+    /// <summary>A migrated document whose write fails stays in use and is written by a later flush; the file keeps the old version, which migrates again at the next start.</summary>
+    private void PersistMigrated(NexusSettings doc)
+    {
+        try
+        {
+            Persist(doc);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ServiceLog.Warn($"[persistence] the migrated settings could not be written, will retry: {ex.GetType().Name}: {ex.Message}");
+            _dirty = true;
+            ScheduleFlushLocked();
+        }
+    }
+
     private void Persist(NexusSettings doc)
     {
         // Synchronous write for Load-time defaults, migrations and recovery; runtime updates go through the debounced flush path.
@@ -732,6 +869,10 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         // and cannot take _writeLock, yet it shares the temp file with the debounced flusher.
         lock (_fileLock)
         {
+            if (_keepUnreadableFile)
+            {
+                throw new IOException("settings.json could not be read at start and is not overwritten");
+            }
             var dir = Path.GetDirectoryName(SettingsPath)!;
             Directory.CreateDirectory(dir);
             // Restrict the temp file BEFORE the token-bearing JSON goes into it; the

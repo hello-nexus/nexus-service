@@ -52,6 +52,7 @@ public static class PanelLayoutDefaults
             for (var w = 0; w < page.Widgets.Count; w++)
                 page.Widgets[w].Id = StableId(seed, $"page{p}/widget{w}");
         }
+        layout.Docked?.Id = StableId(seed, "docked");
         return layout;
     }
 
@@ -78,7 +79,15 @@ public static class PanelLayoutDefaults
         new() { Id = Guid.NewGuid().ToString(), Type = type, Size = size, Col = col, Row = row, Config = config };
 
     /// <summary>Portrait starter stack of the Horizon panel on its grid; keep in step with the web's family default widgets.</summary>
-    private static PanelLayoutDto HorizonSeed(string surface) => new()
+    private static PanelLayoutDto HorizonSeed(string surface) =>
+        BarSeed(surface, calendar: (0, 4), monitoring: (0, 6), weather: (2, 6), media: (0, 8), deck: (0, 15));
+
+    /// <summary>The same widgets side by side, for the landscape Meridian; keep in step with the web's family default widgets.</summary>
+    private static PanelLayoutDto MeridianSeed(string surface) =>
+        BarSeed(surface, calendar: (4, 0), monitoring: (4, 2), weather: (6, 2), media: (8, 0), deck: (12, 3));
+
+    private static PanelLayoutDto BarSeed(
+        string surface, (int Col, int Row) calendar, (int Col, int Row) monitoring, (int Col, int Row) weather, (int Col, int Row) media, (int Col, int Row) deck) => new()
     {
         LayoutSchemaVersion = 2,
         Surface = surface,
@@ -90,28 +99,33 @@ public static class PanelLayoutDefaults
                 Widgets = new List<PanelWidgetDto>
                 {
                     Widget("clock", "4x4", 0, 0, new() { ["design"] = Json("\"digital\""), ["layout"] = Json("\"stacked\""), ["showDate"] = Json("true") }),
-                    Widget("calendar", "4x2", 0, 4),
-                    Widget("monitoring", "2x2", 0, 6, new()
+                    Widget("calendar", "4x2", calendar.Col, calendar.Row),
+                    Widget("monitoring", "2x2", monitoring.Col, monitoring.Row, new()
                     {
                         ["slotCount"] = Json("1"), ["slot0_device"] = Json("\"quick\""),
                         ["slot0_sensor"] = Json("\"summary/cpu-usage\""), ["slot0_design"] = Json("\"sparkline\""),
                     }),
-                    Widget("weather", "2x2", 2, 6),
-                    Widget("media", "4x4", 0, 8),
-                    Widget("deck", "4x1", 0, 15),
+                    Widget("weather", "2x2", weather.Col, weather.Row),
+                    Widget("media", "4x4", media.Col, media.Row),
+                    Widget("deck", "4x1", deck.Col, deck.Row),
                 },
             },
         },
     };
 
+    /// <summary>Both Meridian starters: a stored one stays when the panel is turned.</summary>
+    public static IEnumerable<PanelLayoutDto> MeridianSeeds(string surface) => new[] { MeridianSeed(surface), HorizonSeed(surface) };
+
     /// <summary>
     /// The starter layout a record gets in place of its surface default: the Horizon
-    /// portrait stack, else the strip seed for a streamed strip panel. Display-bound monitors
-    /// (a Xeneon Edge) keep the desktop seed.
+    /// portrait stack, the same widgets in a row for a Meridian unless it is turned to portrait, else
+    /// the strip seed for a streamed strip panel. Other display-bound monitors (a Xeneon Edge) keep the desktop seed.
     /// </summary>
     public static PanelLayoutDto? StripSeedFor(PanelDeviceRecord record) =>
         record.Capabilities is { Family: KnownPanelDisplays.HorizonFamily, Surface: { } horizonSurface }
             ? HorizonSeed(horizonSurface)
+        : record.Capabilities is { Family: KnownPanelDisplays.MeridianFamily, Surface: { } meridianSurface } meridian
+            ? meridian.CssHeight > meridian.CssWidth ? HorizonSeed(meridianSurface) : MeridianSeed(meridianSurface)
         : string.IsNullOrEmpty(record.DisplayId)
         && record.Capabilities is { } caps
         && IsStrip(caps.Surface, caps.CssWidth ?? 0, caps.CssHeight ?? 0)

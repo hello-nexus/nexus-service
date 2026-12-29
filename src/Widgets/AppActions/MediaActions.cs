@@ -38,7 +38,7 @@ public static class MediaActions
                 return Task.FromResult<JsonElement?>(Ack(false, "no active media"));
             media.Control(source!, action!);
             return Task.FromResult<JsonElement?>(Ack(true));
-        });
+        }, osTouching: true);
 
         registry.Register("media.setVolume", (services, args, _) =>
         {

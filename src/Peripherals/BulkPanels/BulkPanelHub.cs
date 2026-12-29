@@ -16,7 +16,9 @@ public sealed class BulkPanelHub : IDisposable
 
     private IBulkUsbPipe? _pipe;
     private IHidDevice? _hid;
+    private volatile string? _serial;
     private volatile bool _attached;
+    private int _attachGeneration;
     private int _width;
     private int _height;
     private bool _disposed;
@@ -52,6 +54,9 @@ public sealed class BulkPanelHub : IDisposable
     }
 
     public bool IsConnected => _attached;
+
+    /// <summary>Monotonically incremented on each successful attach so loops can detect a detach/re-attach that completes between ticks.</summary>
+    public int AttachGeneration => Volatile.Read(ref _attachGeneration);
 
     /// <summary>True while the last open of a present panel failed because the OS denied access.</summary>
     public bool OpenAccessDenied => _openAccessDenied;
@@ -93,6 +98,9 @@ public sealed class BulkPanelHub : IDisposable
 
     public string? Serial { get { lock (_lock) { return _hid?.Serial; } } }
 
+    /// <summary>The key the streamed panel is stored under: fixed for a one-per-PC panel, else its USB serial. Lock-free so RF ticks do not block on USB I/O.</summary>
+    public string StreamSerial => _driver.SingleUnitPerPc ? _driver.HandlerId : _serial ?? _driver.HandlerId;
+
     public bool PipeGone { get { lock (_lock) { return _pipe?.IsGone ?? false; } } }
 
     /// <summary>
@@ -106,6 +114,7 @@ public sealed class BulkPanelHub : IDisposable
             DetachLocked();
             _pipe = pipe;
             _hid = hid;
+            _serial = hid?.Serial;
 
             var geometry = _driver.Connect(pipe, hid);
             if (geometry is null)
@@ -118,6 +127,10 @@ public sealed class BulkPanelHub : IDisposable
             if (!_attached)
             {
                 DetachLocked();
+            }
+            else
+            {
+                Interlocked.Increment(ref _attachGeneration);
             }
             return _attached;
         }
@@ -195,6 +208,17 @@ public sealed class BulkPanelHub : IDisposable
         }
     }
 
+    /// <summary>A frame or command is on the pipe right now. Never waits for it.</summary>
+    public bool IsWriting
+    {
+        get
+        {
+            if (!Monitor.TryEnter(_lock)) return true;
+            Monitor.Exit(_lock);
+            return false;
+        }
+    }
+
     /// <summary>Runs <paramref name="exchange"/> on the open pipe between frames; <paramref name="fallback"/> while nothing is attached.</summary>
     public T Exchange<T>(Func<IBulkUsbPipe, T> exchange, T fallback)
     {
@@ -227,6 +251,7 @@ public sealed class BulkPanelHub : IDisposable
         _pipe = null;
         _hid?.Dispose();
         _hid = null;
+        _serial = null;
     }
 
     public void Dispose()

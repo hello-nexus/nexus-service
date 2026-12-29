@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
+using Nexus.Service.Devices.Detection.Native;
 using Nexus.Service.Peripherals.LianLiWireless;
 using Nexus.Service.Platform;
 
@@ -32,13 +33,20 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
     private readonly IntPtr _winUsbHandle;
     private readonly IntPtr _ioEvent;
     private readonly IntPtr _readEvent;
+    private readonly string _devicePath;
+    private readonly int _openedRemovalEpoch;
+    private readonly string _usbDeviceInstanceId;
+    private readonly int _openedUsbEpoch;
+    private readonly string _instanceId;
+    private readonly long _openedArrival;
     private readonly byte _writePipeId;
     private readonly byte _readPipeId;
     private readonly object _ioLock = new();
     // Reads wait on their own event and lock, so a read parked on a quiet IN pipe never
     // holds up frame writes; WinUSB takes overlapped transfers on different pipes at once.
     private readonly object _readLock = new();
-    private bool _disposed;
+    private volatile bool _disposed;
+    private volatile bool _gone;
 
     public int ProductId { get; }
 
@@ -46,10 +54,45 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
 
     public int LastWriteError => Volatile.Read(ref _lastWriteError);
 
+    /// <summary>
+    /// True once the underlying USB device was removed or re-enumerated (PnP removal event,
+    /// devnode arrival FILETIME change, or terminal Win32 device-gone error on I/O).
+    /// </summary>
+    public bool IsGone
+    {
+        get
+        {
+            if (_gone)
+            {
+                return true;
+            }
+            if (_disposed)
+            {
+                return false;
+            }
+            if (BulkPipeLiveness.IsPipeGone(
+                _devicePath, _openedRemovalEpoch,
+                _usbDeviceInstanceId, _openedUsbEpoch,
+                _instanceId, _openedArrival,
+                static id => (CfgMgr32.TryGetLastArrival(id, out var arrival), arrival)))
+            {
+                _gone = true;
+                return true;
+            }
+            return false;
+        }
+    }
+
     public WindowsBulkUsbPipe(string devicePath, byte writePipeId, byte readPipeId, int productId = 0)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(devicePath);
         ProductId = productId;
+        _devicePath = devicePath;
+        _openedRemovalEpoch = BulkPipeLiveness.RemovalEpoch(devicePath);
+        _usbDeviceInstanceId = CfgMgr32.GetUsbDeviceInstanceId(devicePath);
+        _openedUsbEpoch = BulkPipeLiveness.RemovalEpoch(_usbDeviceInstanceId);
+        _instanceId = CfgMgr32.GetInterfaceInstanceId(devicePath);
+        _openedArrival = _instanceId.Length > 0 && CfgMgr32.TryGetLastArrival(_instanceId, out var arrived) ? arrived : 0;
         _writePipeId = writePipeId;
         _readPipeId = readPipeId;
 
@@ -192,6 +235,10 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
             {
                 Volatile.Write(ref _lastWriteError, startError == (int)Slv3WinUsbInterop.ERROR_IO_PENDING ? 0 : startError);
             }
+            if (!ok && BulkPipeLiveness.IsDeviceGoneError(startError))
+            {
+                _gone = true;
+            }
             if (!ok && startError == (int)Slv3WinUsbInterop.ERROR_IO_PENDING)
             {
                 // A cancel that landed before the transfer was queued found nothing to abort.
@@ -203,9 +250,14 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
                 {
                     Slv3WinUsbInterop.WinUsb_AbortPipe(_winUsbHandle, pipeId);
                     bool settled = Slv3WinUsbInterop.WinUsb_GetOverlappedResult(_winUsbHandle, ovPtr, out var moved, wait: true);
+                    int abortErr = settled ? 0 : Marshal.GetLastWin32Error();
                     if (write)
                     {
-                        Volatile.Write(ref _lastWriteError, settled ? 0 : Marshal.GetLastWin32Error());
+                        Volatile.Write(ref _lastWriteError, abortErr);
+                    }
+                    if (!settled && BulkPipeLiveness.IsDeviceGoneError(abortErr))
+                    {
+                        _gone = true;
                     }
                     // A timed-out read is a quiet panel, not a broken one; a report that completed in the abort window still counts, a cancelled partial one does not.
                     if (!write)
@@ -215,10 +267,18 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
                     return settled || moved > 0 ? (int)moved : -1;
                 }
                 ok = Slv3WinUsbInterop.WinUsb_GetOverlappedResult(_winUsbHandle, ovPtr, out transferred, wait: true);
-                if (!ok && write)
+                if (!ok)
                 {
-                    Volatile.Write(ref _lastWriteError, Marshal.GetLastWin32Error());
-                    return (int)transferred;
+                    int resultErr = Marshal.GetLastWin32Error();
+                    if (BulkPipeLiveness.IsDeviceGoneError(resultErr))
+                    {
+                        _gone = true;
+                    }
+                    if (write)
+                    {
+                        Volatile.Write(ref _lastWriteError, resultErr);
+                        return (int)transferred;
+                    }
                 }
             }
             return ok ? (int)transferred : -1;

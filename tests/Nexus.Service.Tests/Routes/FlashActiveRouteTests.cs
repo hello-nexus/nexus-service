@@ -68,6 +68,16 @@ public sealed class FlashActiveRouteTests
     [Fact]
     public void Path_IsPublicSoTheInstallerNeedsNoToken()
     {
-        Assert.True(PathAuthMiddleware.IsPublicEndpoint(Ctx("127.0.0.1", "localhost:9400"), Path));
+        var builder = Microsoft.AspNetCore.Builder.WebApplication.CreateBuilder();
+        var app = builder.Build();
+        app.MapPingEndpoints();
+        var endpoint = ((Microsoft.AspNetCore.Routing.IEndpointRouteBuilder)app).DataSources
+            .SelectMany(ds => ds.Endpoints)
+            .OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>()
+            .FirstOrDefault(e => string.Equals(e.RoutePattern.RawText, Path, StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(endpoint);
+        var ctx = Ctx("127.0.0.1", "localhost:9400");
+        ctx.SetEndpoint(endpoint);
+        Assert.True(PathAuthMiddleware.IsPublicEndpoint(ctx, Path));
     }
 }

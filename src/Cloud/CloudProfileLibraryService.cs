@@ -179,6 +179,10 @@ public sealed class CloudProfileLibraryService
             {
                 return CloudActionResult.Fail("library_decision_pending", "Decide what to do with the profiles on this PC first.", 409);
             }
+            catch (AppDataUnreadableException)
+            {
+                return CloudActionResult.Fail("app_data_unreadable", "Some app data could not be read. Try again.", 503);
+            }
             catch (InvalidOperationException)
             {
                 return CloudActionResult.Fail("profile_limit_reached", "This computer already has the maximum number of profiles.", 400);
@@ -206,6 +210,10 @@ public sealed class CloudProfileLibraryService
         catch (LibraryDecisionPendingException)
         {
             return CloudActionResult.Fail("library_decision_pending", "Decide what to do with the profiles on this PC first.", 409);
+        }
+        catch (AppDataUnreadableException)
+        {
+            return CloudActionResult.Fail("app_data_unreadable", "Some app data could not be read. Try again.", 503);
         }
         catch (InvalidOperationException)
         {

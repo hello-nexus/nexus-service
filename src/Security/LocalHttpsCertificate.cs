@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -9,6 +10,16 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
 namespace Nexus.Service.Security;
+
+/// <summary>
+/// DI holder for the service's pinned self-signed LAN HTTPS certificate so
+/// secondary listeners (such as remote MCP) share the exact same certificate
+/// as the main HTTPS listener.
+/// </summary>
+public sealed class LocalHttpsCertificateHolder(X509Certificate2? certificate)
+{
+    public X509Certificate2? Certificate { get; } = certificate;
+}
 
 public static class LocalHttpsCertificate
 {
@@ -29,9 +40,10 @@ public static class LocalHttpsCertificate
             .TrimEnd('=');
     }
 
-    public static X509Certificate2 LoadOrCreate()
+    public static X509Certificate2 LoadOrCreate() => LoadOrCreate(ResolveCertificatePath());
+
+    internal static X509Certificate2 LoadOrCreate(string path)
     {
-        var path = ResolveCertificatePath();
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
         if (File.Exists(path))
@@ -79,13 +91,13 @@ public static class LocalHttpsCertificate
         return X509CertificateLoader.LoadPkcs12(pfx, password: null, GetStorageFlags());
     }
 
-    private static X509KeyStorageFlags GetStorageFlags()
+    internal static X509KeyStorageFlags GetStorageFlags()
     {
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
+            // Keep the imported private key non-exportable in the service's key store.
             return X509KeyStorageFlags.UserKeySet |
-                X509KeyStorageFlags.PersistKeySet |
-                X509KeyStorageFlags.Exportable;
+                X509KeyStorageFlags.PersistKeySet;
         }
 
         // .NET 10 on macOS rejects EphemeralKeySet for PKCS12 import.
@@ -100,15 +112,16 @@ public static class LocalHttpsCertificate
         if (Persistence.NexusDataPaths.SystemDaemonRoot is { } daemonRoot)
             return Path.Combine(daemonRoot, "nexus-local-https.pfx");
 
-        string root;
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
-            // Machine-scope cert: LocalSystem service owns it, shared across
-            // all users on the box. The phone trusts one cert per host, not
-            // one per user.
-            root = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            // Machine-scope cert under %ProgramData%\Nexus (or NEXUS_DATA_ROOT):
+            // LocalSystem service owns it, shared across all users on the box.
+            // The phone trusts one cert per host, not one per user.
+            return Path.Combine(Persistence.NexusDataPaths.NexusRoot(), "nexus-local-https.pfx");
         }
-        else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+
+        string root;
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
         {
             root = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
@@ -123,6 +136,36 @@ public static class LocalHttpsCertificate
 
         return Path.Combine(root, "Nexus", "nexus-local-https.pfx");
     }
+
+    /// <summary>
+    /// Names another machine can reach this one by that also validate against the
+    /// certificate: its DNS names except localhost, and the IPv4 addresses it was
+    /// issued for that this machine still holds.
+    /// </summary>
+    public static IReadOnlyList<string> RemoteHostNames(X509Certificate2 cert)
+    {
+        var san = cert.Extensions.OfType<X509SubjectAlternativeNameExtension>().FirstOrDefault();
+        if (san is null)
+            return Array.Empty<string>();
+        // Addresses first: a bare machine name resolves from Windows peers but not from macOS or Linux.
+        var names = new List<string>();
+        var current = GetLocalIpv4Addresses().ToHashSet();
+        foreach (var ip in san.EnumerateIPAddresses())
+        {
+            if (current.Contains(ip))
+                names.Add(ip.ToString());
+        }
+        foreach (var dns in san.EnumerateDnsNames())
+        {
+            if (!string.Equals(dns, "localhost", StringComparison.OrdinalIgnoreCase))
+                names.Add(dns);
+        }
+        return names;
+    }
+
+    /// <summary>SHA-256 of the DER certificate as colon-separated uppercase hex, the form OS certificate viewers show.</summary>
+    public static string ComputeSha256Fingerprint(X509Certificate2 cert) =>
+        string.Join(":", Convert.ToHexString(SHA256.HashData(cert.RawData)).Chunk(2).Select(c => new string(c)));
 
     private static IEnumerable<IPAddress> GetLocalIpv4Addresses()
     {

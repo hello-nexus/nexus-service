@@ -45,6 +45,9 @@ public sealed class FleetEventSpecs
 
     /// <summary>Board-level identity of each discrete GPU whose PCI subsystem could be read, capped at <see cref="FleetEventGpuCard.MaxCards"/>; <see cref="Gpu"/> keeps the adapter names as reported, without the maker prefix. Null when none could be read.</summary>
     public System.Collections.Generic.List<FleetEventGpuCard>? GpuCards { get; set; }
+
+    /// <summary>OpenRGB controllers detected by the bundled daemon, capped at <see cref="FleetEventOpenRgbController.MaxControllers"/>. Null when OpenRGB is unavailable, disconnected, or still detecting; empty array when connected with zero controllers.</summary>
+    public System.Collections.Generic.List<FleetEventOpenRgbController>? OpenRgbControllers { get; set; }
 }
 
 /// <summary>
@@ -159,4 +162,26 @@ public sealed class FleetEventDevice
     public int Pid { get; set; }
     public string Name { get; set; } = "";
     public string Manufacturer { get; set; } = "";
+}
+
+/// <summary>
+/// One OpenRGB controller detected by the bundled daemon. Identity only:
+/// static detector key from the compiled-in detector registry, OpenRGB device
+/// type enum, USB VID:PID when extractable from HID location, and zone/LED counts.
+/// Never carries RgbDevice.Name, serials, user-typed names, device paths, or IPs.
+/// </summary>
+public sealed class FleetEventOpenRgbController
+{
+    /// <summary>Bounds the specs event; nexus-api enforces the same caps.</summary>
+    internal const int MaxControllers = 32;
+    internal const int MaxDetectorLength = 64;
+    internal const int MaxType = 64;
+    internal const int MaxZones = 256;
+    internal const int MaxLeds = 65_535;
+
+    public string Detector { get; set; } = "";
+    public int Type { get; set; }
+    public string? VidPid { get; set; }
+    public int Zones { get; set; }
+    public int Leds { get; set; }
 }

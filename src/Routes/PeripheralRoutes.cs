@@ -1,6 +1,7 @@
 using System.Linq;
 using Nexus.Service.Models.Peripherals;
 using Nexus.Service.Peripherals;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

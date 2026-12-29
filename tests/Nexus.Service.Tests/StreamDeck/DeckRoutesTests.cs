@@ -368,6 +368,42 @@ public sealed class DeckRoutesTests : IClassFixture<DeckRoutesHostFactory>
     }
 
     [Fact]
+    public async Task UpdatePreset_TwoKeysOnOnePanelPage_SavesTheLaterOneWithoutAPage()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            store.Update(s => s.StreamDeck.Presets.Add(new DeckPreset { Id = "p1", Name = "P", Cols = 2, Rows = 2 }));
+
+            var res = await client.PutAsync("/deck/presets/p1", Json(
+                """{"deck":{"pages":[{"slots":[{"action":{"type":"panelPage","op":"goto","pageId":"a"}},{"action":{"type":"panelPage","op":"goto","pageId":"a"}}]}]}}"""));
+            Assert.True(res.IsSuccessStatusCode);
+            var slots = store.Load().StreamDeck.Presets.Find(p => p.Id == "p1")!.Deck.Pages[0].Slots;
+            Assert.Equal("a", slots[0].Action!.PageId);
+            Assert.Equal("", slots[1].Action!.PageId);
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            Assert.Equal("", doc.RootElement.GetProperty("preset").GetProperty("deck").GetProperty("pages")[0]
+                .GetProperty("slots")[1].GetProperty("action").GetProperty("pageId").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task CreatePreset_TwoKeysOnOnePanelPage_SavesTheLaterOneWithoutAPage()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var res = await client.PostAsync("/deck/presets", Json(
+                """{"name":"Pages","cols":2,"rows":1,"deck":{"pages":[{"slots":[{"action":{"type":"panelPage","op":"goto","pageId":"a"}},{"action":{"type":"panelPage","op":"goto","pageId":"a"}}]}]}}"""));
+            Assert.True(res.IsSuccessStatusCode);
+            var slots = factory.Services.GetRequiredService<IConfigStore>().Load().StreamDeck.Presets.Find(p => p.Name == "Pages")!.Deck.Pages[0].Slots;
+            Assert.Equal("a", slots[0].Action!.PageId);
+            Assert.Equal("", slots[1].Action!.PageId);
+        }
+    }
+
+    [Fact]
     public async Task UpdatePreset_ZeroPageDeck_NormalizesToOneEmptyPage()
     {
         var (factory, client) = Boot();

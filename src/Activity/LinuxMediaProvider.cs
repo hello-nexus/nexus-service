@@ -70,7 +70,7 @@ public sealed class LinuxMediaProvider : IMediaProvider
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"[media-linux] Control {action} on {source} failed: {ex.Message}");
+            Console.Error.WriteLine($"[media-linux] Control {action} on {Nexus.Service.Platform.ServiceLog.Redactable("app", source)} failed: {Nexus.Service.Platform.ServiceLog.RedactableException(ex)}");
         }
     }
 
@@ -87,7 +87,7 @@ public sealed class LinuxMediaProvider : IMediaProvider
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"[media-linux] GetAlbumArt for {source} failed: {ex.Message}");
+            Console.Error.WriteLine($"[media-linux] GetAlbumArt for {Nexus.Service.Platform.ServiceLog.Redactable("app", source)} failed: {Nexus.Service.Platform.ServiceLog.RedactableException(ex)}");
             return Array.Empty<byte>();
         }
     }
@@ -116,7 +116,7 @@ public sealed class LinuxMediaProvider : IMediaProvider
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"[media-linux] player {name} skipped: {ex.Message}");
+                Console.Error.WriteLine($"[media-linux] player {Nexus.Service.Platform.ServiceLog.Redactable("app", name)} skipped: {Nexus.Service.Platform.ServiceLog.RedactableException(ex)}");
             }
         }
         return sessions;
@@ -149,7 +149,7 @@ public sealed class LinuxMediaProvider : IMediaProvider
                 // singleton (tray SNI, screen-time, screencast), so an invalid
                 // trackid must never reach the wire. Spotify's Linux client
                 // publishes a `spotify:track:...` URI here rather than a path.
-                Console.Error.WriteLine($"[media-linux] Seek on {source} skipped: mpris:trackid is not an object path");
+                Console.Error.WriteLine($"[media-linux] Seek on {Nexus.Service.Platform.ServiceLog.Redactable("app", source)} skipped: mpris:trackid is not an object path");
                 return;
             }
             _dbus.CallAsync(source, MprisPath, PlayerIface, "SetPosition", "ox", w =>
@@ -160,7 +160,7 @@ public sealed class LinuxMediaProvider : IMediaProvider
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"[media-linux] Seek on {source} failed: {ex.Message}");
+            Console.Error.WriteLine($"[media-linux] Seek on {Nexus.Service.Platform.ServiceLog.Redactable("app", source)} failed: {Nexus.Service.Platform.ServiceLog.RedactableException(ex)}");
         }
     }
 

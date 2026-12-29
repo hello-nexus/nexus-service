@@ -262,6 +262,8 @@ internal static class WindowsServiceHost
         catch { }
         try { LogConsoleState($"after {why}"); }
         catch { }
+        try { SessionEventReceived?.Invoke(eventType, session); }
+        catch { }
         if (eventType == ConsoleLockTracker.SessionLogon)
         {
             try { SessionLogon?.Invoke(); }
@@ -295,6 +297,9 @@ internal static class WindowsServiceHost
     /// <summary>A session took over the physical console (fast user switching); per-session state keyed to the console must follow it.</summary>
     internal static event Action? ConsoleSessionChanged;
 
+    /// <summary>Every WTS session-change event observed by the existing SCM/poll watcher (eventType, sessionId). Subscribers must return promptly.</summary>
+    internal static event Action<uint, int>? SessionEventReceived;
+
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvStdcall) })]
     private static uint ControlHandler(uint dwControl, uint dwEventType, IntPtr lpEventData, IntPtr lpContext)
     {
@@ -306,6 +311,8 @@ internal static class WindowsServiceHost
             case SERVICE_CONTROL_SHUTDOWN:
                 HostShutdown.IsOsShutdown = true;
                 ReportStatus(SERVICE_STOP_PENDING, waitHintMs: 15_000, controlsAccepted: 0);
+                // Before the cancel, which can run the teardown inline.
+                try { s_watcher.Dispose(); } catch { }
                 try { s_cts?.Cancel(); } catch { }
                 // After the cancel, so this disk write never delays the teardown's lights-off race. A
                 // service started again later in this same shutdown reads it to hold off the OTA installer.

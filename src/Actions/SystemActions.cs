@@ -58,7 +58,7 @@ public sealed class SystemActions
     /// (non-service) Windows run use the local inputter directly, since they
     /// already execute in the user's own session.
     /// </summary>
-    public async Task<ApiResponse> SendKeysAsync(SendKeysBody body)
+    public async Task<ApiResponse> SendKeysAsync(SendKeysBody body, Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
     {
         var input = BuildKeyStrokes(body);
         if (input.Strokes.Count == 0)
@@ -69,13 +69,14 @@ public sealed class SystemActions
         if (OperatingSystem.IsWindows())
         {
             var registry = _sp.GetService<Nexus.Service.Helper.HelperRegistry>();
-            if (registry?.GetForConsoleOrAny() is not null)
+            var target = registry is null ? null : Nexus.Service.Helper.Domains.SystemCommands.ResolveTarget(registry, caller, preferConsole: true);
+            if (target is not null)
             {
                 var ok = await Nexus.Service.Helper.Domains.InputCommands
-                    .SendKeysAsync(registry, input).ConfigureAwait(false);
+                    .SendKeysAsync(registry!, input, caller: caller).ConfigureAwait(false);
                 return ok ? ApiResponse.Ok() : ApiResponse.Fail("send keys failed");
             }
-            if (!Environment.UserInteractive)
+            if (!Environment.UserInteractive || caller is not null)
             {
                 return ApiResponse.Fail("no interactive user session");
             }
@@ -96,7 +97,7 @@ public sealed class SystemActions
     /// use the local providers directly, since they already execute in the
     /// user's own session.
     /// </summary>
-    public async Task<ApiResponse> SendTextAsync(string text)
+    public async Task<ApiResponse> SendTextAsync(string text, Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
     {
         if (text.Length == 0)
         {
@@ -106,13 +107,14 @@ public sealed class SystemActions
         if (OperatingSystem.IsWindows())
         {
             var registry = _sp.GetService<Nexus.Service.Helper.HelperRegistry>();
-            if (registry?.GetForConsoleOrAny() is not null)
+            var target = registry is null ? null : Nexus.Service.Helper.Domains.SystemCommands.ResolveTarget(registry, caller, preferConsole: true);
+            if (target is not null)
             {
                 var ok = await Nexus.Service.Helper.Domains.ClipboardCommands
-                    .SetTextAndPasteAsync(registry, text).ConfigureAwait(false);
+                    .SetTextAndPasteAsync(registry!, text, caller: caller).ConfigureAwait(false);
                 return ok ? ApiResponse.Ok() : ApiResponse.Fail("paste failed");
             }
-            if (!Environment.UserInteractive)
+            if (!Environment.UserInteractive || caller is not null)
             {
                 return ApiResponse.Fail("no interactive user session");
             }
@@ -126,7 +128,7 @@ public sealed class SystemActions
         return ApiResponse.Ok();
     }
 
-    public async Task<ApiResponse> OpenSettingsAsync()
+    public async Task<ApiResponse> OpenSettingsAsync(Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
     {
         try
         {
@@ -134,12 +136,13 @@ public sealed class SystemActions
             {
 #if WINDOWS
                 var registry = _sp.GetService<Nexus.Service.Helper.HelperRegistry>();
-                if (registry?.GetAny() is not null)
+                var target = registry is null ? null : Nexus.Service.Helper.Domains.SystemCommands.ResolveTarget(registry, caller);
+                if (target is not null)
                 {
-                    await Nexus.Service.Helper.Domains.SystemCommands.OpenSettingsAsync(registry).ConfigureAwait(false);
+                    await Nexus.Service.Helper.Domains.SystemCommands.OpenSettingsAsync(registry!, caller: caller).ConfigureAwait(false);
                     return ApiResponse.Ok("opened");
                 }
-                if (!Environment.UserInteractive)
+                if (!Environment.UserInteractive || caller is not null)
                 {
                     return ApiResponse.Fail("no interactive user session");
                 }
@@ -189,7 +192,7 @@ public sealed class SystemActions
         }
     }
 
-    public async Task<ApiResponse> OpenUrlAsync(string url)
+    public async Task<ApiResponse> OpenUrlAsync(string url, Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
     {
         var trimmed = url?.Trim() ?? "";
         if (string.IsNullOrEmpty(trimmed))
@@ -202,11 +205,11 @@ public sealed class SystemActions
             return ApiResponse.Fail("invalid url - must be an absolute http or https URL");
         }
 
-        return await LaunchUrlAsync(parsed.AbsoluteUri).ConfigureAwait(false);
+        return await LaunchUrlAsync(parsed.AbsoluteUri, caller).ConfigureAwait(false);
     }
 
     /// <summary>Desktop-only launch of an http, https or steam URI (the deck launchApp fallback allowlist).</summary>
-    public async Task<ApiResponse> LaunchUriAsync(string uri)
+    public async Task<ApiResponse> LaunchUriAsync(string uri, Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
     {
         var target = Nexus.Service.Activity.ShortcutTargets.Normalize(uri);
         if (!Nexus.Service.Activity.ShortcutTargets.IsLaunchUri(target) ||
@@ -214,7 +217,7 @@ public sealed class SystemActions
         {
             return ApiResponse.Fail("invalid uri - must be http, https or a steam game id (rungameid or run)");
         }
-        return await LaunchUrlAsync(target).ConfigureAwait(false);
+        return await LaunchUrlAsync(target, caller).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -223,7 +226,7 @@ public sealed class SystemActions
     /// http/https (the SDK openUrl host action) shares this launch path
     /// without widening what the REST route accepts.
     /// </summary>
-    internal async Task<ApiResponse> LaunchUrlAsync(string absoluteUri)
+    internal async Task<ApiResponse> LaunchUrlAsync(string absoluteUri, Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
     {
         try
         {
@@ -231,12 +234,13 @@ public sealed class SystemActions
             if (OperatingSystem.IsWindows())
             {
                 var registry = _sp.GetService<Nexus.Service.Helper.HelperRegistry>();
-                if (registry?.GetAny() is not null)
+                var target = registry is null ? null : Nexus.Service.Helper.Domains.SystemCommands.ResolveTarget(registry, caller);
+                if (target is not null)
                 {
-                    await Nexus.Service.Helper.Domains.SystemCommands.OpenUrlAsync(registry, absoluteUri).ConfigureAwait(false);
+                    await Nexus.Service.Helper.Domains.SystemCommands.OpenUrlAsync(registry!, absoluteUri, caller: caller).ConfigureAwait(false);
                     return ApiResponse.Ok("opened");
                 }
-                if (!Environment.UserInteractive)
+                if (!Environment.UserInteractive || caller is not null)
                 {
                     return ApiResponse.Fail("no interactive user session");
                 }
@@ -381,8 +385,8 @@ public sealed class SystemActions
         return System.IO.Path.Combine(folder, $"Screenshot {DateTime.Now:yyyy-MM-dd} at {DateTime.Now:HH.mm.ss}.png");
     }
 
-    /// <summary>LAN-only in the route (denied on the relay) - opens arbitrary local files.</summary>
-    public async Task<ApiResponse> OpenPathAsync(string path)
+    /// <summary>LAN-only in the route (denied on the relay) - opens arbitrary local files in the caller's own session.</summary>
+    public async Task<ApiResponse> OpenPathAsync(string path, Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
     {
         var trimmed = path?.Trim() ?? "";
         if (string.IsNullOrEmpty(trimmed))
@@ -398,23 +402,23 @@ public sealed class SystemActions
         if (OperatingSystem.IsWindows())
         {
             var registry = _sp.GetService<Nexus.Service.Helper.HelperRegistry>();
-            var helperConnected = registry?.GetAny() is not null;
-            if (helperConnected)
+            var target = registry is null ? null : Nexus.Service.Helper.Domains.SystemCommands.ResolveTarget(registry, caller);
+            if (target is not null)
             {
                 if (Directory.Exists(trimmed))
                 {
-                    if (await Nexus.Service.Helper.Domains.FileDialogCommands.OpenFolderAsync(registry!, trimmed).ConfigureAwait(false))
+                    if (await Nexus.Service.Helper.Domains.FileDialogCommands.OpenFolderAsync(registry!, trimmed, caller: caller).ConfigureAwait(false))
                     {
                         return ApiResponse.Ok("opened");
                     }
                     return ApiResponse.Fail("failed to open folder");
                 }
 
-                await Nexus.Service.Helper.Domains.SystemCommands.OpenFileAsync(registry!, trimmed).ConfigureAwait(false);
+                await Nexus.Service.Helper.Domains.SystemCommands.OpenFileAsync(registry!, trimmed, caller: caller).ConfigureAwait(false);
                 return ApiResponse.Ok("opened");
             }
 
-            if (!Environment.UserInteractive)
+            if (!Environment.UserInteractive || caller is not null)
             {
                 return ApiResponse.Fail("no interactive user session");
             }
@@ -471,24 +475,29 @@ public sealed class SystemActions
     /// Opens the OS task manager: Windows Task Manager, macOS Activity
     /// Monitor. Best effort; false when the platform has neither.
     /// </summary>
-    public bool OpenTaskManager()
+    public bool OpenTaskManager(Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
     {
         if (OperatingSystem.IsWindows())
         {
 #if WINDOWS
             // Through the helper like every other launch, so its window comes to the front.
             var registry = _sp.GetService<Nexus.Service.Helper.HelperRegistry>();
-            if (registry?.GetAny() is not null)
+            var target = registry is null ? null : Nexus.Service.Helper.Domains.SystemCommands.ResolveTarget(registry, caller);
+            if (target is not null)
             {
                 try
                 {
-                    Nexus.Service.Helper.Domains.SystemCommands.OpenFileAsync(registry, "taskmgr.exe").GetAwaiter().GetResult();
+                    Nexus.Service.Helper.Domains.SystemCommands.OpenFileAsync(registry!, "taskmgr.exe", caller: caller).GetAwaiter().GetResult();
                     return true;
                 }
                 catch (Exception ex)
                 {
                     Nexus.Service.Platform.ServiceLog.Warn($"[system-actions] task manager launch via helper failed: {ex.Message}");
                 }
+            }
+            if (caller is not null)
+            {
+                return false;
             }
             // The service runs as LocalSystem in Session 0, where a directly
             // spawned taskmgr.exe has no interactive desktop to draw on - run

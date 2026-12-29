@@ -550,6 +550,7 @@ internal sealed partial class ErrorReporter
     {
         if (text.Length == 0)
             return text;
+        text = Diagnostics.BundleRedactor.ApplyRedactableMarkers(text, redact: true);
         text = WindowsUserPathRegex().Replace(text, "~");
         text = MacUserPathRegex().Replace(text, "~");
         text = LinuxHomePathRegex().Replace(text, "~");

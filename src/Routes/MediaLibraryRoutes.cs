@@ -125,7 +125,7 @@ public static class MediaLibraryRoutes
             }
 
             return Results.File(previewPath, "image/jpeg");
-        }).AllowPanel();
+        }).AllowPanel().AllowQueryToken();
 
         // The staged source itself, so the cropper can play it; range requests let a <video> seek.
         app.MapGet("/media/stage/{stageId}/raw", (string stageId, HttpContext ctx, MediaLibrary lib) =>
@@ -143,7 +143,7 @@ public static class MediaLibraryRoutes
 
             ctx.Response.Headers.CacheControl = "no-store";
             return Results.File(rawPath, MediaKinds.ContentTypeFor(rawPath), enableRangeProcessing: true);
-        }).AllowPanel();
+        }).AllowPanel().AllowQueryToken();
 
         app.MapPost("/media/commit", async (HttpContext ctx, MediaLibrary lib, MultiplexHub hub) =>
         {

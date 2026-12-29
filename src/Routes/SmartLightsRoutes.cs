@@ -2,6 +2,7 @@ using System.Threading;
 using Nexus.Service.Lighting.Smart;
 using Nexus.Service.Models;
 using Nexus.Service.Models.SmartLights;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

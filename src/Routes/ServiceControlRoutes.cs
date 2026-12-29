@@ -65,7 +65,7 @@ internal static class ServiceControlRoutes
 #endif
             return ok ? Results.Ok(new StartupModeDto { AutoStart = ReadAutoStart(startupProvider) })
                       : Results.Problem(failureDetail, statusCode: failureStatus);
-        }).LocalhostOnly();
+        }).LocalhostOnly().RequireAdmin();
 
         app.MapGet("/service/fast-startup", () => Results.Ok(FastStartupDto.From(FastStartup.Read()))).LocalhostOnly();
 
@@ -90,7 +90,7 @@ internal static class ServiceControlRoutes
             }
             ServiceLog.Info($"[service-control] fast startup set to {(body.Enabled ? "on" : "off")}");
             return Results.Ok(FastStartupDto.From(FastStartup.Read()));
-        }).LocalhostOnly();
+        }).LocalhostOnly().RequireAdmin();
 
         app.MapPost("/service/stop", (IHostApplicationLifetime lifetime,
             Nexus.Service.Devices.Firmware.FirmwareFlasher flasher) =>
@@ -117,7 +117,7 @@ internal static class ServiceControlRoutes
                 lifetime.StopApplication();
             });
             return Results.Ok(ApiResponse.Ok());
-        }).LocalhostOnly();
+        }).LocalhostOnly().RequireAdmin();
 
         app.MapPost("/service/factory-reset", (IHostApplicationLifetime lifetime,
             Nexus.Service.Devices.Firmware.FirmwareFlasher flasher) =>
@@ -151,7 +151,7 @@ internal static class ServiceControlRoutes
                 lifetime.StopApplication();
             });
             return Results.Ok(ApiResponse.Ok());
-        }).LocalhostOnly();
+        }).LocalhostOnly().RequireAdmin();
 
         // Plain restart (no data wipe). Applies restart-to-apply settings such as
         // the lighting render-GPU choice. Same detached finalizer as factory-reset
@@ -188,12 +188,23 @@ internal static class ServiceControlRoutes
                 lifetime.StopApplication();
             });
             return Results.Ok(ApiResponse.Ok());
-        }).LocalhostOnly();
+        }).LocalhostOnly().RequireAdmin();
 
-        app.MapPost("/service/open-app", (OpenAppBody? body) =>
+        app.MapPost("/service/open-app", (OpenAppBody? body, HttpContext ctx) =>
         {
             var route = OpenAppRoute.Normalize(body?.Route);
 #if WINDOWS
+            // Prevent a non-console interactive user from launching Edge in the active
+            // console user's session (audit H3).
+            var caller = PathAuthMiddleware.GetDesktopCaller(ctx);
+            var activeConsole = Nexus.Service.Helper.HelperRegistry.ActiveConsoleSessionId();
+            if (caller is not null && caller.SessionId > 0 && activeConsole > 0 && caller.SessionId != activeConsole)
+            {
+                return Results.Json(
+                    new ApiResponse { Error = true, Msg = "Cannot open the dashboard in another user's session." },
+                    Nexus.Service.Serialization.AppJsonContext.Default.ApiResponse,
+                    statusCode: 403);
+            }
             // The service runs as LocalSystem in Session 0 - spawning Edge
             // --app from here would land in a non-interactive session and
             // never show. Delegate to a one-shot Nexus.exe --open-app in the

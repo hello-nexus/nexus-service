@@ -95,14 +95,15 @@ internal sealed class QSeriesWatcherRig
 
     public DeviceData Device { get; } = new() { Serial = Serial, State = DeviceState.Online };
 
-    public QSeriesWatcherRig()
+    public QSeriesWatcherRig(
+        UsbDeviceEntry[]? usb = null, Func<string, string?>? findUsbInstanceId = null, Func<string, bool>? resetPanelUsb = null)
     {
         var store = new InMemoryConfigStore();
         Adb.Readback = () => Clock.GetUtcNow().ToUnixTimeSeconds().ToString();
         Monitor = new PanelTunnelMonitor(9401, () => Clock.MonotonicMs);
         Watcher = new QSeriesPortWatcher(
             9400,
-            new HardwarePresence(new FixedUsbEnumerator()),
+            new HardwarePresence(new FixedUsbEnumerator(usb ?? [])),
             new PanelDeviceRegistry(store),
             new DeviceControlGate(store),
             store,
@@ -111,7 +112,11 @@ internal sealed class QSeriesWatcherRig
             tunnelMonitor: Monitor,
             flashGate: null,
             clock: Clock,
-            adbClient: Adb);
+            adbClient: Adb)
+        {
+            FindUsbInstanceIdOverride = findUsbInstanceId,
+            ResetPanelUsbOverride = resetPanelUsb,
+        };
     }
 
     /// <summary>The first-sighting pass: anchors the grace clocks.</summary>

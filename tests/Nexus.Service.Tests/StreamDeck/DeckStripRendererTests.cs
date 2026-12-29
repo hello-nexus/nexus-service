@@ -316,4 +316,131 @@ public sealed class DeckStripRendererTests
         Assert.Equal((144, 112), (decoded.Width, decoded.Height));
         Assert.True(decoded.GetPixel(72, 56).Red < 10);
     }
+
+    [Fact]
+    public void Segment_FillsTheDeckBackgroundColor_DefaultWhenUnset_OpaqueWhenTranslucent()
+    {
+        using var plain = _renderer.RenderSegment(Value(0.5), 360, 384);
+        using var purple = _renderer.RenderSegment(Value(0.5).WithBackground("#4b1f7a"), 360, 384);
+        using var translucent = _renderer.RenderSegment(new DialSegmentInput().WithBackground("#4b1f7a80"), 360, 384);
+        using var empty = _renderer.RenderSegment(new DialSegmentInput().WithBackground("#4b1f7a"), 360, 384);
+
+        Assert.Equal(new SKColor(0x0b, 0x0e, 0x13), plain.GetPixel(2, 2));
+        Assert.Equal(new SKColor(0x4b, 0x1f, 0x7a), purple.GetPixel(2, 2));
+        Assert.Equal(new SKColor(0x4b, 0x1f, 0x7a), empty.GetPixel(2, 2));
+        Assert.Equal(255, translucent.GetPixel(2, 2).Alpha);
+    }
+
+    [Fact]
+    public void Segment_BackgroundIsPartOfTheStateKey()
+    {
+        Assert.NotEqual(Value(0.5).StateKey(), Value(0.5).WithBackground("#4b1f7a").StateKey());
+        Assert.Equal(Value(0.5).StateKey(), Value(0.5).WithBackground(null).StateKey());
+    }
+
+    [Fact]
+    public void HoldPrompt_AndStrip_UseTheBackgroundColor()
+    {
+        using var hold = _renderer.RenderHoldPrompt(0.5f, 360, 384, "#4b1f7a");
+        using var strip = _renderer.RenderStrip(new[] { Value(0.5).WithBackground("#4b1f7a"), new DialSegmentInput().WithBackground("#4b1f7a") }, 720, 384);
+
+        Assert.Equal(new SKColor(0x4b, 0x1f, 0x7a), hold.GetPixel(2, 2));
+        Assert.Equal(new SKColor(0x4b, 0x1f, 0x7a), strip.GetPixel(700, 2));
+    }
+
+    private static readonly SKColor DefaultAccentColor = new(0x4d, 0xa3, 0xff);
+
+    private static int CountNear(SKBitmap image, SKColor color, SKRectI area)
+    {
+        var count = 0;
+        for (var y = area.Top; y < area.Bottom; y++)
+        {
+            for (var x = area.Left; x < area.Right; x++)
+            {
+                var p = image.GetPixel(x, y);
+                if (Math.Abs(p.Red - color.Red) < 24 && Math.Abs(p.Green - color.Green) < 24 && Math.Abs(p.Blue - color.Blue) < 24)
+                {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static DialSegmentInput Media() => new() { Kind = DialSegmentKind.Custom, Title = "Media", IconName = "Music" };
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Split_OutlinesOnlyTheHalfTheDialControls(bool activeLower)
+    {
+        var top = Media();
+        var bottom = Value(0.5);
+        using var image = _renderer.RenderSegment(top.WithSplit(bottom, activeLower, 0, 0), 360, 384);
+
+        // The left edge strip of each half holds the plate's outline and no content.
+        var topEdge = CountNear(image, DefaultAccentColor, new SKRectI(0, 20, 12, 170));
+        var bottomEdge = CountNear(image, Accent, new SKRectI(0, 212, 12, 362));
+        Assert.Equal(activeLower, bottomEdge > 50);
+        Assert.Equal(!activeLower, topEdge > 50);
+    }
+
+    [Fact]
+    public void Split_DrawsBothEntries_AndTheWaitingHalfStaysReadable()
+    {
+        using var image = _renderer.RenderSegment(Media().WithSplit(Value(0.5), activeLower: true, 0, 0), 360, 384);
+
+        // Bright title or icon pixels in the waiting top half, the active bottom half's accent bar below.
+        var bright = CountNear(image, new SKColor(0xc7, 0xd0, 0xdc), new SKRectI(40, 10, 320, 180)) + CountNear(image, SKColors.White, new SKRectI(40, 10, 320, 180));
+        Assert.True(bright > 200, $"waiting half text/icon pixels {bright}");
+        Assert.True(CountNear(image, Accent, new SKRectI(130, 300, 350, 350)) > 100);
+    }
+
+    [Fact]
+    public void Split_KeyCarriesBothHalvesAndTheActiveOne()
+    {
+        var a = Media().WithSplit(Value(0.5), false, 0, 0).StateKey();
+        Assert.NotEqual(a, Media().WithSplit(Value(0.5), true, 0, 0).StateKey());
+        Assert.NotEqual(a, Media().WithSplit(Value(0.6), false, 0, 0).StateKey());
+        Assert.NotEqual(Media().StateKey(), a);
+    }
+
+    [Fact]
+    public void LightBackgroundColor_PutsContentOnADarkPlate()
+    {
+        using var image = _renderer.RenderSegment(Value(0.5).WithBackground("#f5f5f5"), 360, 384);
+
+        Assert.Equal(new SKColor(0xf5, 0xf5, 0xf5), image.GetPixel(2, 2));
+        var plate = image.GetPixel(30, 200);
+        Assert.True(plate.Red < 140, $"plate pixel {plate}");
+    }
+
+    [Fact]
+    public void DarkBackgroundColor_DrawsNoPlate()
+    {
+        using var image = _renderer.RenderSegment(Value(0.5).WithBackground("#581c87"), 360, 384);
+
+        Assert.Equal(new SKColor(0x58, 0x1c, 0x87), image.GetPixel(30, 200));
+    }
+
+    [Fact]
+    public void BackgroundImage_IsSlicedAcrossTheScreen_AndAMissingImageFallsBackToTheColor()
+    {
+        var store = new DeckImageStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nexus-deck-bg-" + Guid.NewGuid().ToString("N")));
+        var renderer = new DeckStripRenderer(new DeckKeyRenderer(store, new FakeShortcutsProvider(), new FakeProcessIconProvider()));
+        using var half = RenderKit.NewImage(720, 384, new SKColor(200, 30, 30));
+        using (var c = new SKCanvas(half))
+        {
+            RenderKit.FillRect(c, new SKColor(30, 30, 200), SKRect.Create(360, 0, 360, 384));
+        }
+        var id = store.Store(RenderKit.EncodePng(half))!;
+
+        using var left = renderer.RenderSegment(new DialSegmentInput().WithBackground(null, id), 360, 384, slice: new DialScreenSlice(0, 720));
+        using var right = renderer.RenderSegment(new DialSegmentInput().WithBackground(null, id), 360, 384, slice: new DialScreenSlice(360, 720));
+        using var missing = renderer.RenderSegment(new DialSegmentInput().WithBackground("#581c87", new string('0', 64)), 360, 384);
+
+        Assert.True(left.GetPixel(10, 10).Red > 150 && left.GetPixel(10, 10).Blue < 80);
+        Assert.True(right.GetPixel(10, 10).Blue > 150 && right.GetPixel(10, 10).Red < 80);
+        Assert.Equal(new SKColor(0x58, 0x1c, 0x87), missing.GetPixel(10, 10));
+    }
 }

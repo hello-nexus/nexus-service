@@ -6,8 +6,8 @@ using Nexus.Service.Peripherals.Ryujin;
 namespace Nexus.Service.Devices.Handlers;
 
 /// <summary>
-/// The ROG Ryujin III Extreme and White Edition: pump and fan control plus its built-in hardware-monitor screen.
-/// Its own handler id, apart from the 360's live-panel one, because the Extreme takes no live frames.
+/// The ROG Ryujin III Extreme, White Edition, and screenless Ryujin II: pump and fan control, plus the
+/// Extreme and White screen settings. Its own handler id, apart from the 360's live-panel one, because none take live frames.
 /// </summary>
 public sealed class RyujinExtremeHandler : IDeviceHandler
 {

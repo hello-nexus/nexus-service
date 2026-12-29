@@ -55,6 +55,8 @@ public sealed class IcsObservance
     public long StartTicks { get; set; }
     public int OffsetFromSeconds { get; set; }
     public int OffsetToSeconds { get; set; }
+    /// <summary>True when either TZOFFSETFROM or TZOFFSETTO was absent or unreadable when parsed.</summary>
+    public bool OffsetsMissing { get; set; }
     public string? Rrule { get; set; }
     public List<long> RdateTicks { get; set; } = new();
 }

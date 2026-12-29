@@ -73,6 +73,9 @@ public sealed class UpdateService : BackgroundService
     /// <summary>True while an install or background stage holds the install gate.</summary>
     public bool IsInstalling => Volatile.Read(ref _installing) != 0;
 
+    /// <summary>Raised when an update transitions into the installing state so active Assist sessions terminate immediately.</summary>
+    public event Action? UpdateInstalling;
+
     /// <summary>Takes the install gate for a service restart: false when an install or stage already holds it, and no install can start while it is held.</summary>
     public bool TryHoldInstallGate() => Interlocked.CompareExchange(ref _installing, 1, 0) == 0;
 
@@ -450,7 +453,7 @@ public sealed class UpdateService : BackgroundService
             // applying it would undo that move.
             if (VersionCompare.IsPrerelease(marker.Version) != VersionCompare.IsPrerelease(BuildInfo.Version))
             {
-                Console.Error.WriteLine($"[update] dropping staged {marker.Version}: it belongs to the other track than {BuildInfo.Version}");
+                ServiceLog.Info($"[update] dropping staged {marker.Version}: it belongs to the other track than {BuildInfo.Version}");
                 TryDeleteStagedFile(marker.InstallerPath);
                 StagedInstallMarkerStore.Delete();
                 return;
@@ -526,7 +529,7 @@ public sealed class UpdateService : BackgroundService
         {
             return false;
         }
-        Console.Error.WriteLine($"[update] deferring {what} to the next normal start: {reason}");
+        ServiceLog.Info($"[update] deferring {what} to the next normal start: {reason}");
         return true;
     }
 
@@ -678,7 +681,7 @@ public sealed class UpdateService : BackgroundService
             }
             else
             {
-                Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: automatic reinstall attempt {attempt} of {InstallIntegrityPolicy.MaxAttempts}");
+                ServiceLog.Warn($"{IntegrityLog} {marker.Version}: automatic reinstall attempt {attempt} of {InstallIntegrityPolicy.MaxAttempts}");
                 var outcome = ApplyPendingInstall(marker, s, ct);
                 if (outcome == OtaLaunchResult.Launched)
                 {
@@ -695,7 +698,7 @@ public sealed class UpdateService : BackgroundService
         }
         else if (downgrade)
         {
-            Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: staged installer is older than running {BuildInfo.Version}; not reinstalling");
+            ServiceLog.Warn($"{IntegrityLog} {marker.Version}: staged installer is older than running {BuildInfo.Version}; not reinstalling");
         }
         else
         {
@@ -778,7 +781,7 @@ public sealed class UpdateService : BackgroundService
     {
         if (!CanApplyUpdates)
         {
-            Console.Error.WriteLine($"[update] pending install of {marker.Version} skipped: this install cannot apply updates");
+            ServiceLog.Info($"[update] pending install of {marker.Version} skipped: this install cannot apply updates");
             StagedInstallMarkerStore.Delete();
             return OtaLaunchResult.Failed;
         }
@@ -786,18 +789,25 @@ public sealed class UpdateService : BackgroundService
         try
         {
             var channel = string.IsNullOrEmpty(s.Update.UpdateChannel) ? "production" : s.Update.UpdateChannel;
-            Console.Error.WriteLine($"[update] applying pending install of {marker.Version} on startup");
+            ServiceLog.Info($"[update] applying pending install of {marker.Version} on startup");
 
             if (!File.Exists(marker.InstallerPath))
             {
-                Console.Error.WriteLine($"[update] pending installer not found at {marker.InstallerPath}; skipping auto-apply");
+                ServiceLog.Warn($"[update] pending installer not found at {marker.InstallerPath}; skipping auto-apply");
                 StagedInstallMarkerStore.Delete();
                 return OtaLaunchResult.Failed;
             }
 
             // The marker.Sha256 was sourced from SHA256SUMS (required for the auto-stage
-            // path); re-verify before launching to detect staged-file tampering.
-            UpdateIntegrity.VerifyAsync(marker.InstallerPath, marker.Sha256, ct).GetAwaiter().GetResult();
+            // path); re-verify hash + publisher signature before launching.
+            UpdateIntegrity.VerifyAsync(
+                marker.InstallerPath,
+                marker.Sha256,
+                ct,
+                version: marker.Version,
+                assetName: marker.AssetName,
+                signature: marker.Signature,
+                allowOfflineRevocation: true).GetAwaiter().GetResult();
 
             var priorStatus = _status;
             var reopenDashboard = marker.ReopenDashboard || s.Update.UpdateMode == "always";
@@ -808,6 +818,8 @@ public sealed class UpdateService : BackgroundService
                 Version = marker.Version,
                 InstallerPath = marker.InstallerPath,
                 Sha256 = marker.Sha256,
+                AssetName = marker.AssetName,
+                Signature = marker.Signature,
                 State = StagedInstallMarkerStore.StateAttempted,
                 ReopenDashboard = reopenDashboard,
                 ExactVersion = marker.ExactVersion,
@@ -843,7 +855,7 @@ public sealed class UpdateService : BackgroundService
                 // A shutdown landed after the outer check: put the marker and status back as they were.
                 StagedInstallMarkerStore.Write(marker);
                 _status = priorStatus;
-                Console.Error.WriteLine($"[update] launch of {marker.Version} deferred to the next normal start: OS shutting down");
+                ServiceLog.Info($"[update] launch of {marker.Version} deferred to the next normal start: OS shutting down");
                 return OtaLaunchResult.Deferred;
             }
             if (launched != OtaLaunchResult.Launched)
@@ -952,6 +964,11 @@ public sealed class UpdateService : BackgroundService
             return (false, "Cannot install: no SHA-256 hash available for the update.");
         }
 
+        if (!HasRequiredSignature(_latestManifest))
+        {
+            return (false, "Cannot install: release signature is missing.");
+        }
+
         if (Interlocked.CompareExchange(ref _installing, 1, 0) != 0)
         {
             // A background auto-stage holds the lock and nothing is staged yet:
@@ -1029,6 +1046,19 @@ public sealed class UpdateService : BackgroundService
         return VersionCompare.IsNewer(targetVersion, runningVersion) ? "upgrade" : "downgrade";
     }
 
+    private static bool HasRequiredSignature(UpdateManifest? manifest)
+    {
+        if (manifest is null) return false;
+#if LINUX
+        return !string.IsNullOrWhiteSpace(manifest.Signature);
+#else
+        return true;
+#endif
+    }
+
+    private static bool CanStageManifest(UpdateManifest? manifest) =>
+        manifest?.Sha256IsFromSumsFile == true && HasRequiredSignature(manifest);
+
     /// <summary>First reason a channel switch to <paramref name="target"/> is refused, or null.</summary>
     internal static string? CheckSwitchTarget(
         string? channel, string? requestedVersion, UpdateManifest? target, string runningVersion, bool canApply)
@@ -1056,6 +1086,10 @@ public sealed class UpdateService : BackgroundService
         if (string.IsNullOrEmpty(target.Sha256))
         {
             return "Cannot install: no SHA-256 hash available for the release.";
+        }
+        if (!HasRequiredSignature(target))
+        {
+            return "Cannot install: release signature is missing.";
         }
         return null;
     }
@@ -1094,7 +1128,7 @@ public sealed class UpdateService : BackgroundService
 
             response.Version = manifest.Version;
             response.Direction = ComputeDirection(manifest.Version, BuildInfo.Version);
-            response.CanAutoInstall = CanApplyUpdates && !string.IsNullOrEmpty(manifest.Sha256);
+            response.CanAutoInstall = CanApplyUpdates && !string.IsNullOrEmpty(manifest.Sha256) && HasRequiredSignature(manifest);
             response.DownloadUrl = manifest.AssetUrl;
             response.ReleaseNotes = manifest.Notes;
         }
@@ -1278,7 +1312,7 @@ public sealed class UpdateService : BackgroundService
                 PublishedAtUnix = manifest?.PublishedAt?.ToUnixTimeSeconds() ?? 0,
                 DownloadUrl = manifest?.AssetUrl ?? "",
                 CanAutoInstall = CanApplyUpdates,
-                CanStage = manifest?.Sha256IsFromSumsFile == true,
+                CanStage = CanStageManifest(manifest),
             };
 
             // "download" stages a download+verify but does not install.
@@ -1293,7 +1327,7 @@ public sealed class UpdateService : BackgroundService
             var alreadyStaged = _updateReady
                 && string.Equals(_stagedVersion, manifest?.Version, StringComparison.OrdinalIgnoreCase);
             var autoStage = manifest is not null
-                && ShouldAutoStage(offerUpdate, mode, alreadyStaged, CanApplyUpdates, manifest.Sha256IsFromSumsFile);
+                && ShouldAutoStage(offerUpdate, mode, alreadyStaged, CanApplyUpdates, CanStageManifest(manifest));
             // A newer release supersedes the staged one even when it cannot be
             // staged itself: "Update now" would check the old file against its hash.
             var superseded = _updateReady && !alreadyStaged && offerUpdate;
@@ -1321,7 +1355,7 @@ public sealed class UpdateService : BackgroundService
                     _installCts = cts;
                     _installIsBackground = true;
                     _ = Task.Run(() => RunInstallAsync(manifest, launchAfterVerify: false, reopenAfter: false, cts.Token));
-                    Console.Error.WriteLine($"[update] auto-staging download for {manifest.Version} (mode={mode})");
+                    ServiceLog.Info($"[update] auto-staging download for {manifest.Version} (mode={mode})");
                 }
                 else
                 {
@@ -1357,7 +1391,7 @@ public sealed class UpdateService : BackgroundService
                 PublishedAtUnix = _latestManifest?.PublishedAt?.ToUnixTimeSeconds() ?? 0,
                 DownloadUrl = _latestManifest?.AssetUrl ?? "",
                 CanAutoInstall = CanApplyUpdates,
-                CanStage = _latestManifest?.Sha256IsFromSumsFile == true,
+                CanStage = CanStageManifest(_latestManifest),
             };
             if (ex is RateLimitedException limited)
             {
@@ -1389,7 +1423,7 @@ public sealed class UpdateService : BackgroundService
             PublishedAtUnix = _latestManifest?.PublishedAt?.ToUnixTimeSeconds() ?? 0,
             DownloadUrl = _latestManifest?.AssetUrl ?? "",
             CanAutoInstall = CanApplyUpdates,
-            CanStage = _latestManifest?.Sha256IsFromSumsFile == true,
+            CanStage = CanStageManifest(_latestManifest),
         };
     }
 
@@ -1429,7 +1463,13 @@ public sealed class UpdateService : BackgroundService
                 return;
             }
 
-            await UpdateIntegrity.VerifyAsync(installerPath, manifest.Sha256!, ct).ConfigureAwait(false);
+            await UpdateIntegrity.VerifyAsync(
+                installerPath,
+                manifest.Sha256!,
+                ct,
+                version: manifest.Version,
+                assetName: manifest.AssetName,
+                signature: manifest.Signature).ConfigureAwait(false);
 
 #if WINDOWS
             if (DeferForOsShutdown($"install of {manifest.Version}"))
@@ -1442,6 +1482,8 @@ public sealed class UpdateService : BackgroundService
                 Version = manifest.Version,
                 InstallerPath = installerPath,
                 Sha256 = manifest.Sha256 ?? "",
+                AssetName = manifest.AssetName,
+                Signature = manifest.Signature,
                 State = StagedInstallMarkerStore.StateAttempted,
                 ReopenDashboard = reopenAfter,
             });
@@ -1546,7 +1588,21 @@ public sealed class UpdateService : BackgroundService
 
             // Phase: verifying
             SetProgress("verifying", 99, "Verifying installer...", manifest.Version);
-            await UpdateIntegrity.VerifyAsync(installerPath, manifest.Sha256!, ct).ConfigureAwait(false);
+            try
+            {
+                await UpdateIntegrity.VerifyAsync(
+                    installerPath,
+                    manifest.Sha256!,
+                    ct,
+                    version: manifest.Version,
+                    assetName: manifest.AssetName,
+                    signature: manifest.Signature).ConfigureAwait(false);
+            }
+            catch
+            {
+                TryDeleteStagedFile(installerPath);
+                throw;
+            }
 
             var adopted = _launchAfterStage;
             if (!launchAfterVerify && !adopted)
@@ -1555,7 +1611,7 @@ public sealed class UpdateService : BackgroundService
                 {
                     // SHA256SUMS not published for this release. Auto-stage requires the
                     // author-published hash; the asset digest is corruption-only, not authenticity.
-                    Console.Error.WriteLine($"[update] skipping auto-stage of {manifest.Version}: SHA256SUMS not available");
+                    ServiceLog.Warn($"[update] skipping auto-stage of {manifest.Version}: SHA256SUMS not available");
                     TryDeleteStagedFile(installerPath);
                     // A stale active "verifying" would open the update modal on a
                     // progress bar that never moves.
@@ -1572,6 +1628,8 @@ public sealed class UpdateService : BackgroundService
                     Version = manifest.Version,
                     InstallerPath = installerPath,
                     Sha256 = manifest.Sha256 ?? "",
+                    AssetName = manifest.AssetName,
+                    Signature = manifest.Signature,
                     State = StagedInstallMarkerStore.StatePending,
                 });
                 UpdateStatusState("ready");
@@ -1591,7 +1649,7 @@ public sealed class UpdateService : BackgroundService
                 // Staging finished: push so a download/always dashboard surfaces
                 // the banner now, alongside the tray "update ready" notification.
                 NotifyStatusChanged();
-                Console.Error.WriteLine($"[update] download staged for {manifest.Version}; awaiting user trigger");
+                ServiceLog.Info($"[update] download staged for {manifest.Version}; awaiting user trigger");
                 return;
             }
 
@@ -1612,6 +1670,8 @@ public sealed class UpdateService : BackgroundService
                 Version = manifest.Version,
                 InstallerPath = installerPath,
                 Sha256 = manifest.Sha256 ?? "",
+                AssetName = manifest.AssetName,
+                Signature = manifest.Signature,
                 State = StagedInstallMarkerStore.StateAttempted,
                 ReopenDashboard = reopenAfter,
                 ExactVersion = exactVersion,
@@ -1699,6 +1759,8 @@ public sealed class UpdateService : BackgroundService
             Version = manifest.Version,
             InstallerPath = installerPath,
             Sha256 = manifest.Sha256 ?? "",
+            AssetName = manifest.AssetName,
+            Signature = manifest.Signature,
             State = StagedInstallMarkerStore.StateAttempted,
             ExactVersion = exactVersion,
         });
@@ -1770,6 +1832,11 @@ public sealed class UpdateService : BackgroundService
             CanAutoInstall = _status.CanAutoInstall,
             CanStage = _status.CanStage,
         };
+        if (string.Equals(state, "installing", StringComparison.Ordinal))
+        {
+            try { UpdateInstalling?.Invoke(); }
+            catch { /* best-effort */ }
+        }
     }
 
     /// <summary>

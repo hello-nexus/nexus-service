@@ -178,6 +178,17 @@ public class UmbraRouteLogicTests
     // ── Applying a patch ──
 
     [Fact]
+    public void A_lighting_change_keeps_the_fan_settings()
+    {
+        var current = new AsiahorseUmbraSettings { FanSyncMb = true, V1KeepMbOnConnect = true };
+
+        var next = AsiahorseUmbraRouteLogic.ApplyLighting(current, new UmbraLightingRequest { LightOn = false });
+
+        Assert.True(next.FanSyncMb);
+        Assert.True(next.V1KeepMbOnConnect);
+    }
+
+    [Fact]
     public void Selecting_an_effect_restores_its_stored_values()
     {
         var current = new AsiahorseUmbraSettings();
@@ -326,5 +337,46 @@ public class UmbraRouteLogicTests
         Assert.True(tile.Speed);
         Assert.True(tile.Direction);
         Assert.True(tile.Merge);
+    }
+
+    [Theory]
+    [InlineData(true, UmbraProtocol.ProductIdV2, "Asiahorse Umbra V2", true)]
+    [InlineData(true, UmbraProtocol.ProductIdV1, "Asiahorse Umbra V1", true)]
+    [InlineData(false, UmbraProtocol.ProductIdV1, "", false)]
+    [InlineData(true, 0, "", false)]
+    public void State_reports_the_connected_model_name_and_cooling_support(bool connected, int productId, string expectedModel, bool expectedCooling)
+    {
+        var snap = Snapshot().With(productId: productId);
+        var state = AsiahorseUmbraRouteLogic.BuildState(connected, snap, new NexusSettings(), 0);
+
+        Assert.Equal(expectedModel, state.Model);
+        Assert.Equal(expectedCooling, state.SupportsCooling);
+    }
+
+    [Theory]
+    [InlineData(UmbraProtocol.ProductIdV2)]
+    [InlineData(UmbraProtocol.ProductIdV1)]
+    public void Fan_request_is_validated_on_both_v1_and_v2(int productId)
+    {
+        using var hub = new UmbraHub();
+        hub.Attach(new UmbraDeviceFake(productId: productId));
+        Assert.True(hub.Connect());
+
+        var missingBody = AsiahorseUmbraRouteLogic.ValidateFanRequest(hub, new UmbraFanRequest());
+        Assert.NotNull(missingBody);
+        Assert.Equal(400, missingBody!.Value.Status);
+        Assert.Null(AsiahorseUmbraRouteLogic.ValidateFanRequest(hub, new UmbraFanRequest { SyncMb = true }));
+        Assert.Null(AsiahorseUmbraRouteLogic.ValidateFanRequest(hub, new UmbraFanRequest { SyncMb = false }));
+    }
+
+    [Fact]
+    public void Fan_request_is_refused_when_model_does_not_support_cooling()
+    {
+        using var hub = new UmbraHub();
+
+        var error = AsiahorseUmbraRouteLogic.ValidateFanRequest(hub, new UmbraFanRequest { SyncMb = true });
+        Assert.NotNull(error);
+        Assert.Equal(409, error!.Value.Status);
+        Assert.Contains("not supported", error.Value.Message);
     }
 }

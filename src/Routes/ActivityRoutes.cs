@@ -130,6 +130,27 @@ public static class ActivityRoutes
             var bytes = await hd.GetHdAlbumArtAsync(session.Song);
             return bytes.Length == 0 ? Results.NotFound() : Results.File(bytes, "image/jpeg");
         }).AllowPanel();
+        // 404 while the opt-in is off (nothing leaves the PC) and on any miss.
+        app.MapGet("/api/media/{source}/lyrics", async (string source, IMediaProvider m, ILyricsResolver lyrics, IConfigStore config) =>
+        {
+            if (config.Load().MediaLyrics?.Enabled != true || !m.GetSessions().TryGetValue(source, out var session))
+            {
+                return Results.NotFound();
+            }
+            var found = await lyrics.GetLyricsAsync(session.Song, session.Playback.DurationMs);
+            return found is null ? Results.NotFound() : Results.Ok(found);
+        }).AllowPanel();
+        app.MapGet("/api/media/lyrics-settings", (IConfigStore config) =>
+            new MediaLyricsStatus { Enabled = config.Load().MediaLyrics?.Enabled == true }).AllowPanel();
+        app.MapPost("/api/media/lyrics-settings", (MediaLyricsStatus body, IConfigStore config) =>
+        {
+            config.Update(s =>
+            {
+                s.MediaLyrics ??= new MediaLyricsSettings();
+                s.MediaLyrics.Enabled = body.Enabled;
+            });
+            return new MediaLyricsStatus { Enabled = body.Enabled };
+        }).AllowPanel();
 
         // Shortcuts
         app.MapGet("/shortcuts", (string? targetId, IShortcutsProvider s) =>

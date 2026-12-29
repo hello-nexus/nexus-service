@@ -803,6 +803,103 @@ public static partial class DevicesRoutes
             return Results.Json(ApiResponse.Ok(), Nexus.Service.Serialization.AppJsonContext.Default.ApiResponse);
         }).AllowPanel();
 
+        app.MapGet("/devices/lighting-devices/layout-presets/{id}/export", (
+            string id,
+            Nexus.Service.Persistence.IConfigStore store,
+            Nexus.Service.Media.MediaLibrary mediaLibrary) =>
+        {
+            var s = store.Load();
+            var preset = s.Lighting.LayoutPresets.Find(p => p.Id == id);
+            if (preset is null)
+            {
+                return Results.NotFound(ApiResponse.Fail("Layout preset not found"));
+            }
+            var snapshot = preset;
+            if (s.Lighting.ActiveLayoutPresetId == id)
+            {
+                snapshot = new Nexus.Service.Persistence.LayoutPreset
+                {
+                    Id = preset.Id,
+                    Name = preset.Name,
+                    Layouts = DeepCopyLayouts(s.Lighting.DeviceLayouts),
+                    Look = Nexus.Service.Lighting.LightingPresetLooks.Capture(s.Lighting),
+                    SceneView = CopySceneView(s.Lighting.SceneView),
+                };
+                CaptureDeviceSlices(s, snapshot);
+            }
+            var bytes = Nexus.Service.Profiles.PresetPackage.WriteLighting(snapshot, mediaLibrary);
+            var fileName = Nexus.Service.Profiles.PresetPackage.SafeExportFileName(snapshot.Name) + ".nexus-preset";
+            return Results.File(bytes, "application/zip", fileName);
+        }).LocalhostOnly();
+
+        app.MapPost("/devices/lighting-devices/layout-presets/import", async (
+            HttpContext ctx,
+            Nexus.Service.Persistence.IConfigStore store,
+            Nexus.Service.Media.MediaLibrary mediaLibrary,
+            Nexus.Service.Sockets.MultiplexHub hub,
+            ILightingDeviceProvider lightingProvider,
+            Nexus.Service.Lighting.ILightingProvider lighting,
+            Nexus.Service.Lighting.Rgb.RgbBridge? bridge,
+            Nexus.Service.Lighting.Smart.SmartLightProvider smart,
+            Nexus.Service.Lighting.Engine.LightingEngine engine,
+            FeatureGates gates) =>
+        {
+            if (store.Load().Lighting.LayoutPresets.Count >= 10)
+            {
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
+            }
+            using var body = await Nexus.Service.Profiles.PresetPackage.ReadRequestBodyAsync(ctx);
+            if (body is null)
+            {
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.InvalidFile));
+            }
+            var read = Nexus.Service.Profiles.PresetPackage.Read(body, Nexus.Service.Profiles.PresetPackageKind.Lighting);
+            if (!read.Ok)
+            {
+                return Results.BadRequest(ApiResponse.Fail(read.ErrorCode!));
+            }
+            if (Nexus.Service.Profiles.PresetPackage.RestoreLightingMediaAssets(mediaLibrary, read.LightingMediaAssets))
+            {
+                Nexus.Service.Sockets.PanelTopics.BroadcastMediaLibrary(hub);
+            }
+
+            var capped = false;
+            Nexus.Service.Persistence.LayoutPreset? created = null;
+            store.Update(s =>
+            {
+                if (s.Lighting.LayoutPresets.Count >= 10)
+                {
+                    capped = true;
+                    return;
+                }
+                if (s.Lighting.LayoutPresets.Find(p => p.Id == s.Lighting.ActiveLayoutPresetId) is { } outgoing)
+                {
+                    CaptureDeviceSlices(s, outgoing);
+                }
+                var uniqueName = Nexus.Service.Profiles.PresetPackage.DedupeName(
+                    read.Manifest!.Name,
+                    s.Lighting.LayoutPresets.Select(p => p.Name),
+                    maxLength: 20);
+                var incoming = read.Manifest.Lighting!;
+                incoming.Id = Guid.NewGuid().ToString("n");
+                incoming.Name = uniqueName;
+                incoming.Apps = null;
+                created = incoming;
+                s.Lighting.LayoutPresets.Add(created);
+            });
+            if (capped || created is null)
+            {
+                return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
+            }
+            if (gates.Lighting)
+            {
+                ActivateLayoutPreset(created.Id, store, hub, lightingProvider, lighting, bridge, smart, engine);
+            }
+            return Results.Json(
+                new CreateLayoutPresetResponse { Preset = ToDto(created), ActiveId = store.Load().Lighting.ActiveLayoutPresetId ?? created.Id },
+                Nexus.Service.Serialization.AppJsonContext.Default.CreateLayoutPresetResponse);
+        }).LocalhostOnly();
+
         app.MapPost("/devices/lighting-devices/power", (
             SetLightingDevicePowerBody body,
             ILightingDeviceProvider ld,
@@ -839,6 +936,11 @@ public static partial class DevicesRoutes
             {
                 return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Lighting });
             }
+            if (body.Controlled && !body.VolumeDialNoticeShown
+                && Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.IsHeldOffKeyboardCard(store.Load(), bridge?.Devices, body.Id))
+            {
+                return Results.BadRequest(ApiResponse.Fail("Lighting control stops this keyboard's volume dial; turn it on from its own card in an up-to-date dashboard."));
+            }
             // A chained port is controlled as a whole: the links share one
             // wire, so handing the port to a vendor app while Nexus still
             // drives one link means neither owns it.
@@ -858,6 +960,20 @@ public static partial class DevicesRoutes
                 {
                     smart.RestoreStatic(id);
                 }
+            }
+            if (bridge?.Devices is { } live)
+            {
+                store.Update(s =>
+                {
+                    if (body.Controlled)
+                    {
+                        Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.AllowLive(s, live, body.Id);
+                    }
+                    else
+                    {
+                        Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.HoldOffAgain(s, live, body.Id);
+                    }
+                });
             }
             CaptureDeviceStateIntoActive(store);
             bridge?.RequestTopologyRefresh();
@@ -1056,7 +1172,7 @@ public static partial class DevicesRoutes
                 var rates = new Dictionary<string, int>(s.Devices.LightingMaxRates);
                 if (body.MaxRateHz is int hz)
                 {
-                    rates[key] = hz;
+                    rates[key] = target.MaxRateCeilingHz is int ceiling ? Math.Min(hz, ceiling) : hz;
                 }
                 else
                 {

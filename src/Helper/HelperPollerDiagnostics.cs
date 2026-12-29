@@ -88,6 +88,7 @@ public static class HelperPollerDiagnostics
     private static HashSet<string> s_disabled = new(StringComparer.OrdinalIgnoreCase);
     private static long s_nextCheckTicks;
     private static string? s_filePath;
+    private static string? s_fallbackFilePath;
     private static bool s_fromEnv;
 
     /// <summary>
@@ -136,14 +137,15 @@ public static class HelperPollerDiagnostics
     /// A non-empty argv/env value pins the set for the process lifetime; otherwise
     /// the switch file owns it and is re-read as the pollers tick.
     /// </summary>
-    public static void Configure(string? value, string? filePath)
+    public static void Configure(string? value, string? filePath, string? fallbackFilePath = null)
     {
         lock (s_gate)
         {
             s_filePath = filePath;
+            s_fallbackFilePath = fallbackFilePath;
             var pinned = Parse(value);
             s_fromEnv = pinned.Count > 0;
-            s_disabled = s_fromEnv ? pinned : ReadFile(filePath);
+            s_disabled = s_fromEnv ? pinned : ReadFile(filePath, fallbackFilePath);
             s_nextCheckTicks = Environment.TickCount64 + (long)RecheckInterval.TotalMilliseconds;
             Interlocked.Increment(ref s_changeCount);
         }
@@ -175,7 +177,7 @@ public static class HelperPollerDiagnostics
             if (s_fromEnv || Environment.TickCount64 < s_nextCheckTicks) return;
             s_nextCheckTicks = Environment.TickCount64 + (long)RecheckInterval.TotalMilliseconds;
 
-            var next = ReadFile(s_filePath);
+            var next = ReadFile(s_filePath, s_fallbackFilePath);
             if (next.SetEquals(s_disabled)) return;
             s_disabled = next;
             Interlocked.Increment(ref s_changeCount);
@@ -184,18 +186,48 @@ public static class HelperPollerDiagnostics
     }
 
     /// <summary>Missing or unreadable file means every poller runs - the default.</summary>
-    private static HashSet<string> ReadFile(string? path)
+    private static HashSet<string> ReadFile(string? path, string? fallbackPath = null)
     {
-        if (string.IsNullOrEmpty(path)) return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var primaryStatus = TryReadSingleFile(path, out var primary);
+        if (primaryStatus == ReadOutcome.Loaded) return primary;
+        if (primaryStatus == ReadOutcome.TransientError) return s_disabled;
+
+        var fallbackStatus = TryReadSingleFile(fallbackPath, out var fallback);
+        if (fallbackStatus == ReadOutcome.Loaded) return fallback;
+        if (fallbackStatus == ReadOutcome.TransientError) return s_disabled;
+
+        return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private enum ReadOutcome { AbsentOrDenied, Loaded, TransientError }
+
+    private static ReadOutcome TryReadSingleFile(string? path, out HashSet<string> result)
+    {
+        result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrEmpty(path)) return ReadOutcome.AbsentOrDenied;
         try
         {
-            return File.Exists(path) ? Parse(File.ReadAllText(path)) : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!File.Exists(path)) return ReadOutcome.AbsentOrDenied;
+            result = Parse(File.ReadAllText(path));
+            return ReadOutcome.Loaded;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return ReadOutcome.AbsentOrDenied;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return ReadOutcome.AbsentOrDenied;
+        }
+        catch (FileNotFoundException)
+        {
+            return ReadOutcome.AbsentOrDenied;
         }
         catch
         {
             // Mid-save read, or the file locked by the editor: keep the current
             // set rather than flipping every poller back on for one tick.
-            return s_disabled;
+            return ReadOutcome.TransientError;
         }
     }
 

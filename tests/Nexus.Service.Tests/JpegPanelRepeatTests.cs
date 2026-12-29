@@ -19,9 +19,12 @@ public sealed class JpegPanelRepeatTests
     }
 
     [Fact]
-    public void Only_the_capellix_repeats_its_last_frame()
+    public void Only_the_capellix_and_xc7_repeat_their_last_frame()
     {
         Assert.Equal(1000, JpegPanelModel.CorsairCapellix.RepeatLastFrameMs);
-        Assert.All(JpegPanelModel.All.Where(m => m != JpegPanelModel.CorsairCapellix), m => Assert.Equal(0, m.RepeatLastFrameMs));
+        Assert.Equal(1000, JpegPanelModel.CorsairXc7.RepeatLastFrameMs);
+        Assert.All(
+            JpegPanelModel.All.Where(m => m != JpegPanelModel.CorsairCapellix && m != JpegPanelModel.CorsairXc7),
+            m => Assert.Equal(0, m.RepeatLastFrameMs));
     }
 }

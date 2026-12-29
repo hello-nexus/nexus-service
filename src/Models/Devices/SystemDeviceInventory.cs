@@ -38,6 +38,9 @@ public sealed class SystemDeviceDto
 
     /// <summary>Key of the cooler this fan belongs to, only where the protocol says so.</summary>
     public string? PartOf { get; set; }
+
+    /// <summary>The key this device carried when a composite interface node stood for it, so a client can move what it stored under that key.</summary>
+    public string? PreviousKey { get; set; }
 }
 
 public static class SystemDeviceCategories

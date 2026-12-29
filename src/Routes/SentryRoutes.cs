@@ -24,10 +24,21 @@ public static class SentryRoutes
             Results.Json(sentry.GetStatus(), AppJsonContext.Default.SentryStatusResponse))
             .AllowPanel();
 
-        // A paired phone may lock first, as it already can through /system/power/lock.
-        app.MapPost("/sentry/arm", async (SentryArmBody? body, SentryCoordinator sentry) =>
+        // A paired phone may lock first only when it holds per-device Power permission.
+        app.MapPost("/sentry/arm", async (HttpContext ctx, SentryArmBody? body, SentryCoordinator sentry, PanelPhonePairingService pairing) =>
         {
             var lockFirst = body?.Lock ?? false;
+            if (lockFirst
+                && ctx.Items.TryGetValue(PathAuthMiddleware.PhoneSessionIdItem, out var rawSession)
+                && rawSession is string sessionId
+                && !string.IsNullOrEmpty(sessionId)
+                && !pairing.HasSessionPermission(sessionId, PhoneSessionPermission.Power))
+            {
+                return Results.Json(
+                    ApiResponse.Fail("This device does not have permission for this action."),
+                    AppJsonContext.Default.ApiResponse,
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
             return await sentry.ArmAsync(lockFirst) switch
             {
                 SentryCoordinator.ArmOutcome.Armed =>

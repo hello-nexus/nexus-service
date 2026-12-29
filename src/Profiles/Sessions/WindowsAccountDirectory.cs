@@ -184,7 +184,7 @@ public sealed class WindowsAccountDirectory : IAccountDirectory, IDisposable
     private static string? AdministratorsGroupName()
     {
         var group = TryName(AdminGroupMembership.AdministratorsSid);
-        return group is null ? null : group[(group.LastIndexOf('\\') + 1)..];
+        return group?[(group.LastIndexOf('\\') + 1)..];
     }
 
     private static List<(string Name, bool Disabled)> LocalUsers()

@@ -200,12 +200,9 @@ public sealed class WidgetSettingsService
         void Collect(PanelLayoutDto? layout)
         {
             if (layout is null) return;
-            foreach (var page in layout.Pages)
+            foreach (var w in layout.AllWidgets())
             {
-                foreach (var w in page.Widgets)
-                {
-                    if (MarketplaceIdFromType(w.Type) is not null) ids.Add(w.Id);
-                }
+                if (MarketplaceIdFromType(w.Type) is not null) ids.Add(w.Id);
             }
         }
         Collect(s.Panel.DashboardLayout);
@@ -316,12 +313,9 @@ public sealed class WidgetSettingsService
 
     private static PanelWidgetDto? FindInLayout(PanelLayoutDto layout, string instanceId)
     {
-        foreach (var page in layout.Pages)
+        foreach (var w in layout.AllWidgets())
         {
-            foreach (var w in page.Widgets)
-            {
-                if (w.Id == instanceId) return w;
-            }
+            if (w.Id == instanceId) return w;
         }
         return null;
     }

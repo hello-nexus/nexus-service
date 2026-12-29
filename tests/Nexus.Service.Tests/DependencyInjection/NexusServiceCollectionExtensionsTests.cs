@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Nexus.Service.Activity;
 using Nexus.Service.Cooling;
@@ -23,7 +24,7 @@ namespace Nexus.Service.Tests.DependencyInjection;
 /// </summary>
 public class NexusServiceCollectionExtensionsTests
 {
-    private static IServiceProvider Build()
+    private static IServiceProvider Build(Nexus.Service.Devices.Detection.IUsbEnumerator? usb = null)
     {
         var services = new ServiceCollection();
         services
@@ -46,6 +47,10 @@ public class NexusServiceCollectionExtensionsTests
             .AddNexusHelper();
         services.AddLogging();
         services.AddHttpClient();
+        if (usb is not null)
+        {
+            services.AddSingleton(usb);
+        }
         return services.BuildServiceProvider();
     }
 
@@ -132,7 +137,7 @@ public class NexusServiceCollectionExtensionsTests
         // bus as a device), Astral (the ROG Astral GPU), plus one JpegPanelHandler per JpegPanelModel (Galahad II LCD,
         // Corsair XC7, Corsair Elite Capellix, ID-Cooling FX-LCD).
         // ... plus one BulkPanelHandler per bulk-pipe driver (Thermalright, Trofeo Vision, Ryujin, Screen 8.8,
-        // ZMatrices Glacier Matrix, ZMatrices MAX E87, Arc, HydroShift II, HydroShift II OLED Curved), plus the Glacial LCD and DeepCool Mystique handlers.
+        // ZMatrices Glacier Matrix, ZMatrices MAX E87, LMK100, Arc, HydroShift II, HydroShift II OLED Curved), plus the Glacial LCD and DeepCool Mystique handlers.
         // ApexOled registers only where its streamed panel does (Windows and Linux).
 #if WINDOWS || LINUX
         const int platformHandlers = 1;
@@ -140,7 +145,7 @@ public class NexusServiceCollectionExtensionsTests
         const int platformHandlers = 0;
 #endif
         Assert.Equal(
-            28 + Nexus.Service.Peripherals.LianLi.LianLiHubSet.Capacity + Nexus.Service.Peripherals.JpegPanels.JpegPanelModel.All.Length + 11 + platformHandlers,
+            28 + Nexus.Service.Peripherals.LianLi.LianLiHubSet.Capacity + Nexus.Service.Peripherals.JpegPanels.JpegPanelModel.All.Length + 12 + platformHandlers,
             handlers.Length);
     }
 
@@ -214,6 +219,21 @@ public class NexusServiceCollectionExtensionsTests
     }
 
     [Fact]
+    public void Every_lian_li_handler_is_known_to_the_v34_migration()
+    {
+        var sp = Build(new FixedUsbEnumerator());
+
+        var lianLi = sp.GetServices<IDeviceHandler>()
+            .Select(h => h.Id)
+            .Where(id => id.StartsWith("lianli", StringComparison.OrdinalIgnoreCase)
+                && Nexus.Service.Peripherals.LianLi.LianLiHubSet.SlotOf(id) <= 0)
+            .ToList();
+
+        Assert.NotEmpty(lianLi);
+        Assert.All(lianLi, id => Assert.Contains(id, LianLiStableMigration.Handlers));
+    }
+
+    [Fact]
     public void Device_inventory_resolves_and_builds_from_idle_hubs()
     {
         var sp = Build();
@@ -221,5 +241,26 @@ public class NexusServiceCollectionExtensionsTests
         var response = sp.GetRequiredService<DeviceInventoryService>().Build();
 
         Assert.Empty(response.Devices);
+    }
+
+    [Fact]
+    public void Device_inventory_sends_the_previous_key_hashed_as_the_key_it_replaces()
+    {
+        const string synthetic = "c&336b5ff6&0&0000";
+        const string serial = "EA3DCFA2B70CBA";
+        var entries = new List<UsbDeviceEntry>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Nexus.Service.Devices.Detection.UsbDeviceEntryBuilder.Append(entries, seen, @"USB\VID_1B1C&PID_2B18&MI_00\" + synthetic, "CORSAIR GALLEON 100 SD", "", "", "", "", "");
+        Nexus.Service.Devices.Detection.UsbDeviceEntryBuilder.Append(entries, seen, @"USB\VID_1B1C&PID_2B18\" + serial, "CORSAIR GALLEON 100 SD", "", "", "", "", "");
+        var sp = Build(new FixedUsbEnumerator(entries.ToArray()));
+
+        var row = Assert.Single(sp.GetRequiredService<DeviceInventoryService>().Build().Devices, d => d.PreviousKey is not null);
+
+        // The key a service that kept the interface node sent: source, then the first 16 hex of SHA-256 of the raw key.
+        static string Sent(string raw) => "usb:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(raw)))[..16].ToLowerInvariant();
+        Assert.Equal(Sent("usb:1b1c:2b18:" + synthetic), row.PreviousKey);
+        Assert.Equal(Sent("usb:1b1c:2b18:" + serial), row.Key);
+        Assert.DoesNotContain(synthetic, row.PreviousKey);
+        Assert.DoesNotContain("&", row.PreviousKey);
     }
 }

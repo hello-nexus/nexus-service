@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 using Nexus.Service.Peripherals.BulkPanels;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Platform;
@@ -53,6 +54,7 @@ public sealed class RyujinCoolingHub : IDisposable
 
     public const string KeepaliveReason = "keepalive";
 
+    internal Action<string> Debug { get; set; } = ServiceLog.Debug;
     internal Action<string> Info { get; set; } = ServiceLog.Info;
     internal Action<string> Warn { get; set; } = ServiceLog.Warn;
 
@@ -171,6 +173,151 @@ public sealed class RyujinCoolingHub : IDisposable
         return Interlocked.Exchange(ref _brightnessRequested, 0) == 1;
     }
 
+    private int _rotationRequested;
+
+    /// <summary>A user asked for a rotation on a stored-display cooler; the worker writes it once and the request is spent.</summary>
+    public void NoteRotationRequest() => Volatile.Write(ref _rotationRequested, 1);
+
+    internal bool TakeRotationRequest()
+    {
+        return Interlocked.Exchange(ref _rotationRequested, 0) == 1;
+    }
+
+    private int _screenOffDuringSleepRequested;
+
+    /// <summary>A user flipped "Screen off during sleep" on a STRIX LC III; turning it off restores a screen darkened for sleep.</summary>
+    public void NoteScreenOffDuringSleepRequest() => Volatile.Write(ref _screenOffDuringSleepRequested, 1);
+
+    internal bool TakeScreenOffDuringSleepRequest()
+    {
+        return Interlocked.Exchange(ref _screenOffDuringSleepRequested, 0) == 1;
+    }
+
+    private volatile bool _screenOffDuringSleep;
+
+    /// <summary>The stored "Screen off during sleep" switch, published by the worker so a suspend with it off waits for nothing.</summary>
+    internal bool ScreenOffDuringSleep
+    {
+        get => _screenOffDuringSleep;
+        set => _screenOffDuringSleep = value;
+    }
+
+    private int _darkSinceResume;
+    private int _hostSuspended;
+    private readonly object _sleepLock = new();
+    private TaskCompletionSource? _darkRequest;
+    private Task? _sleepDark;
+
+    /// <summary>
+    /// Upper bound on how long a suspend notification waits for the dark writes. On the SystemEvents pump the wait
+    /// follows the lighting blackout, so both stay inside the time Windows gives a suspend handler.
+    /// </summary>
+    internal int SleepDarkTimeoutMs { get; set; } = 500;
+
+    /// <summary>A suspend asked for the dark and no resume has followed; host state, so a session reopen keeps it.</summary>
+    internal bool HostSuspended
+    {
+        get => Volatile.Read(ref _hostSuspended) == 1;
+        set => Volatile.Write(ref _hostSuspended, value ? 1 : 0);
+    }
+
+    /// <summary>True while the screen the worker darkened since the last resume or attach has not been restored.</summary>
+    internal bool DarkSinceResume
+    {
+        get => Volatile.Read(ref _darkSinceResume) == 1;
+        set => Volatile.Write(ref _darkSinceResume, value ? 1 : 0);
+    }
+
+    /// <summary>
+    /// Host is suspending: with "Screen off during sleep" on, a STRIX LC III is darkened by the worker before this
+    /// returns, or after <see cref="SleepDarkTimeoutMs"/>. Called inline by the native suspend callback, so the
+    /// writes go out before USB is suspended. Idempotent: Windows may deliver one suspend twice.
+    /// </summary>
+    public void OnSystemSuspending() => WaitForSleepDark(RequestSleepDark());
+
+    /// <summary>
+    /// Asks the worker to darken a STRIX LC III for the suspend without waiting. Returns the task that completes once
+    /// the dark writes are done, the same one for every notification of one suspend, or null when nothing is asked.
+    /// </summary>
+    public Task? RequestSleepDark()
+    {
+        if (!_connected || !RyujinDisplayProfile.For(_productId).IsStrixLc3 || !_screenOffDuringSleep)
+        {
+            return null;
+        }
+        Task darkened;
+        lock (_sleepLock)
+        {
+            if (Interlocked.Exchange(ref _hostSuspended, 1) == 1)
+            {
+                // The second notification of this suspend waits on the same writes, so neither returns before they are done.
+                return _sleepDark;
+            }
+            _darkRequest ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            darkened = _sleepDark = _darkRequest.Task;
+        }
+        Wake.Release();
+        return darkened;
+    }
+
+    /// <summary>Waits for a <see cref="RequestSleepDark"/> task, at most <see cref="SleepDarkTimeoutMs"/>.</summary>
+    public void WaitForSleepDark(Task? darkened)
+    {
+        if (darkened is not null && !darkened.Wait(SleepDarkTimeoutMs))
+        {
+            ServiceLog.Warn($"[asus-ryujin-cooling] screen off during sleep: the cooler was not darkened within {SleepDarkTimeoutMs} ms; letting the suspend go on");
+        }
+    }
+
+    /// <summary>The worker's half of <see cref="OnSystemSuspending"/>: the request to complete once the dark writes are done, or null.</summary>
+    internal TaskCompletionSource? TakeDarkRequest()
+    {
+        lock (_sleepLock)
+        {
+            var request = _darkRequest;
+            _darkRequest = null;
+            return request;
+        }
+    }
+
+    /// <summary>A resume reported only by the Modern Standby notification: acted on when this hub was asked to darken the screen for the sleep.</summary>
+    public void OnStandbyResumed()
+    {
+        if (HostSuspended || DarkSinceResume)
+        {
+            OnSystemResumed();
+        }
+    }
+
+    private int _resumePending;
+
+    /// <summary>
+    /// Host resumed from sleep: for non-cooling profiles (which skip periodic HID polls), wake the worker so it
+    /// reopens a fresh HID handle and re-asserts stored media. No-op when disconnected or for cooling-capable Ryujin models.
+    /// </summary>
+    public void OnSystemResumed()
+    {
+        Volatile.Write(ref _darkSinceResume, 0);
+        TaskCompletionSource? unserved;
+        lock (_sleepLock)
+        {
+            Volatile.Write(ref _hostSuspended, 0);
+            _sleepDark = null;
+            // A dark request the worker did not reach before the suspend must not darken the screen after the wake.
+            unserved = _darkRequest;
+            _darkRequest = null;
+        }
+        unserved?.TrySetResult();
+        if (!_connected || RyujinDisplayProfile.For(_productId).HasCooling)
+        {
+            return;
+        }
+        Volatile.Write(ref _resumePending, 1);
+        Wake.Release();
+    }
+
+    internal bool TakeResumeRequest() => Interlocked.Exchange(ref _resumePending, 0) == 1;
+
     private int _readBackBrightness = -1;
 
     /// <summary>The brightness the screen last reported this session; null before it has reported one.</summary>
@@ -188,6 +335,27 @@ public sealed class RyujinCoolingHub : IDisposable
             lock (_stateLock)
             {
                 _readBackBrightness = value ?? -1;
+            }
+        }
+    }
+
+    private int _readBackRotation = -1;
+
+    /// <summary>The rotation the screen last reported this session; null before it has reported one.</summary>
+    public int? ReadBackRotation
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _readBackRotation < 0 ? null : _readBackRotation;
+            }
+        }
+        set
+        {
+            lock (_stateLock)
+            {
+                _readBackRotation = value ?? -1;
             }
         }
     }
@@ -215,9 +383,18 @@ public sealed class RyujinCoolingHub : IDisposable
                 _upload = RyujinUploadState.Idle;
             }
             _productId = productId;
-            Volatile.Write(ref _brightnessRequested, 0);
+            if (RyujinDisplayProfile.For(productId).HasCooling)
+            {
+                Volatile.Write(ref _brightnessRequested, 0);
+                Volatile.Write(ref _rotationRequested, 0);
+                Volatile.Write(ref _screenOffDuringSleepRequested, 0);
+            }
+            Volatile.Write(ref _resumePending, 0);
+            Volatile.Write(ref _darkSinceResume, 0);
+            // A pending dark request stays: the new session serves it, as a suspend during a reopen still wants the dark.
             _firmware = "";
             _readBackBrightness = -1;
+            _readBackRotation = -1;
             _statusHeld = false;
             EndAckCapture();
             _snapshot = RyujinSnapshot.Empty;
@@ -318,6 +495,7 @@ public sealed class RyujinCoolingHub : IDisposable
     private bool FlushCore()
     {
         IHidDevice? device;
+        int productId;
         int pump;
         int fan;
         int? oldPump;
@@ -347,11 +525,12 @@ public sealed class RyujinCoolingHub : IDisposable
             oldFan = snap.FanDuty >= 0 ? snap.FanDuty : null;
             reason = _wantReason ?? KeepaliveReason;
             device = _device;
+            productId = _productId;
             _wantPump = null;
             _wantFan = null;
             _wantReason = null;
         }
-        if (!WriteGated(device, RyujinCoolingProtocol.EncodeSetDuty(pump, fan)))
+        if (!WriteGated(device, RyujinCoolingProtocol.EncodeSetDuty(pump, fan, productId)))
         {
             LastFailure = $"duty write failed (write error {device.LastWriteError})";
             lock (_stateLock)
@@ -371,6 +550,10 @@ public sealed class RyujinCoolingHub : IDisposable
         if (oldPump != pump || oldFan != fan)
         {
             Info($"[asus-ryujin-cooling] duty pump {Show(oldPump)} -> {pump}, fan {Show(oldFan)} -> {fan} ({reason})");
+        }
+        else if (productId == RyujinCoolingProtocol.ProductIdRyujin2)
+        {
+            Debug($"[asus-ryujin-cooling] ryujin2 duty write pump={pump}% fan={fan}% ({reason})");
         }
         return true;
     }
@@ -513,7 +696,7 @@ public sealed class RyujinCoolingHub : IDisposable
                 }
                 continue;
             }
-            if (status && RyujinCoolingProtocol.TryParseStatus(report, out var temp, out var pump, out var fan))
+            if (status && RyujinCoolingProtocol.TryParseStatus(report, out var temp, out var pump, out var fan, _productId))
             {
                 bool first;
                 lock (_stateLock)

@@ -88,7 +88,7 @@ public sealed class MacMediaProvider : IMediaProvider
             $"tell application \"{escaped}\" to set player position to {seconds}\nreturn \"ok\"").Trim();
         if (result != "ok")
         {
-            Console.Error.WriteLine($"[media-mac] seek on {source} was not accepted");
+            Console.Error.WriteLine($"[media-mac] seek on {Nexus.Service.Platform.ServiceLog.Redactable("app", source)} was not accepted");
         }
     }
 

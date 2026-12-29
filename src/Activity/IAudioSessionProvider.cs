@@ -4,6 +4,13 @@ using Nexus.Service.Models.Activity;
 
 namespace Nexus.Service.Activity;
 
+/// <summary>Per-app audio sessions paired with the default render endpoint id
+/// they were enumerated against.</summary>
+public readonly record struct AudioSessionSnapshot(IReadOnlyList<AudioSessionDto> Sessions, string DefaultEndpointId)
+{
+    public static readonly AudioSessionSnapshot Empty = new(Array.Empty<AudioSessionDto>(), "");
+}
+
 /// <summary>
 /// Per-application audio levels: one strip per process, collapsing every
 /// session across every active render endpoint (see
@@ -18,6 +25,10 @@ public interface IAudioSessionProvider
     bool Supported { get; }
 
     IReadOnlyList<AudioSessionDto> GetSessions();
+
+    /// <summary>Latest sessions together with the default render endpoint id
+    /// they were enumerated against.</summary>
+    AudioSessionSnapshot GetSnapshot() => new(GetSessions(), "");
 
     /// <summary>Applies to every session the strip covers, or only those on the
     /// default output when <paramref name="defaultOnly"/> is set. <paramref name="volume"/> is 0-1.</summary>

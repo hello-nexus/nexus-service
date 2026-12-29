@@ -75,6 +75,8 @@ public sealed class LinuxDisplayTopologyProvider : IDisplayTopologyProvider
 
         var dpi = DisplayDensity.FromEdid(edid, width, height);
 
+        var native = DisplayNativeFacts.FromEdid(edid);
+
         return new RawDisplayInfo
         {
             Id = id,
@@ -93,7 +95,8 @@ public sealed class LinuxDisplayTopologyProvider : IDisplayTopologyProvider
             IsPrimary = false,
             IsInternal = connector.StartsWith("eDP", StringComparison.OrdinalIgnoreCase)
                       || connector.StartsWith("LVDS", StringComparison.OrdinalIgnoreCase),
-            IsTouch = HasDigitizer(id, width, height, usb),
+            IsTouch = HasDigitizer(id, width, height, native, usb),
+            Native = native,
             RawHardwareId = id,
         };
     }
@@ -108,9 +111,9 @@ public sealed class LinuxDisplayTopologyProvider : IDisplayTopologyProvider
     /// monitor mapping; there is no such link in DRM, so presence of the paired
     /// digitizer is the signal.
     /// </summary>
-    private static bool HasDigitizer(string hardwareId, int? width, int? height, IReadOnlyList<UsbNode> usb)
+    private static bool HasDigitizer(string hardwareId, int? width, int? height, DisplayNativeFacts native, IReadOnlyList<UsbNode> usb)
     {
-        var entry = TouchPanelCatalog.MatchDisplay(hardwareId, width, height);
+        var entry = TouchPanelCatalog.MatchDisplay(hardwareId, width, height, native);
         if (entry is null) return false;
         foreach (var node in usb)
         {

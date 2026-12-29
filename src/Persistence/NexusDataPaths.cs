@@ -71,8 +71,32 @@ internal static class NexusDataPaths
     ///
     /// No-op off the daemon path: those files sit inside a per-user home already.
     /// </summary>
-    internal static void CreateRestricted(string path)
+    internal static void CreateRestricted(string path, bool failClosed = false)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            if (failClosed && Platform.WindowsDirectorySecurity.IsReparsePoint(path))
+                throw new IOException($"Refusing to restrict reparse point file: {path}");
+            if (!CanApplyWindowsAclOrThrow(
+                path,
+                failClosed,
+                Platform.WindowsDirectorySecurity.IsLocalSystem()
+                    || Platform.ProcessElevation.GetCurrent().IsElevated))
+            {
+                return;
+            }
+            try
+            {
+                Platform.WindowsDirectorySecurity.ProtectPrivateFile(path);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[data-paths] could not restrict {path}: {ex.Message}");
+                if (failClosed)
+                    throw;
+            }
+            return;
+        }
         if (SystemDaemonRoot is null || !OperatingSystem.IsLinux())
             return;
         try
@@ -86,6 +110,8 @@ internal static class NexusDataPaths
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[data-paths] could not restrict {path}: {ex.Message}");
+            if (failClosed)
+                throw;
         }
     }
 
@@ -93,10 +119,35 @@ internal static class NexusDataPaths
     /// Owner-only a directory under the system-daemon root, for trees that hold
     /// personal history rather than something the user browses: db/ carries
     /// screen time, app usage and AI history, which sat inside a private home
-    /// before the daemon moved to a shared root. No-op off the daemon path.
+    /// before the daemon moved to a shared root. On Windows, applies a protected
+    /// SYSTEM + Administrators-only ACL. No-op on per-user macOS/Linux paths.
     /// </summary>
-    internal static void CreateRestrictedDirectory(string path)
+    internal static void CreateRestrictedDirectory(string path, bool failClosed = false)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            if (failClosed && Platform.WindowsDirectorySecurity.IsReparsePoint(path))
+                throw new IOException($"Refusing to restrict reparse point directory: {path}");
+            if (!CanApplyWindowsAclOrThrow(
+                path,
+                failClosed,
+                Platform.WindowsDirectorySecurity.IsLocalSystem()
+                    || Platform.ProcessElevation.GetCurrent().IsElevated))
+            {
+                return;
+            }
+            try
+            {
+                Platform.WindowsDirectorySecurity.ProtectPrivateDirectory(path, resetOwner: true);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[data-paths] could not restrict {path}: {ex.Message}");
+                if (failClosed)
+                    throw;
+            }
+            return;
+        }
         if (SystemDaemonRoot is null || !OperatingSystem.IsLinux())
             return;
         try
@@ -108,7 +159,23 @@ internal static class NexusDataPaths
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[data-paths] could not restrict {path}: {ex.Message}");
+            if (failClosed)
+                throw;
         }
+    }
+
+    internal static bool CanApplyWindowsAclOrThrow(string path, bool failClosed, bool isLocalSystemOrElevated)
+    {
+        if (isLocalSystemOrElevated)
+            return true;
+
+        if (failClosed)
+        {
+            throw new UnauthorizedAccessException(
+                $"Refusing to skip restricted Windows ACL on '{path}' without LocalSystem or elevated privileges.");
+        }
+
+        return false;
     }
 
     /// <summary>Shared database directory every history store's files live

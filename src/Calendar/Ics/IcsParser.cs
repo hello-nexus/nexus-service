@@ -25,6 +25,8 @@ public static class IcsParser
         var startSeen = false;
         IcsZoneDef? zone = null;
         IcsObservance? obs = null;
+        var obsHasFrom = false;
+        var obsHasTo = false;
         var skipDepth = 0;
 
         foreach (var raw in lines)
@@ -57,6 +59,8 @@ public static class IcsParser
                 else if ((kind == "STANDARD" || kind == "DAYLIGHT") && zone is not null && obs is null)
                 {
                     obs = new IcsObservance();
+                    obsHasFrom = false;
+                    obsHasTo = false;
                 }
                 else
                 {
@@ -81,6 +85,7 @@ public static class IcsParser
                 }
                 else if ((kind == "STANDARD" || kind == "DAYLIGHT") && zone is not null && obs is not null)
                 {
+                    obs.OffsetsMissing = !(obsHasFrom && obsHasTo);
                     zone.Observances.Add(obs);
                     obs = null;
                 }
@@ -100,7 +105,7 @@ public static class IcsParser
             }
             if (obs is not null)
             {
-                ReadObservanceProperty(obs, line);
+                ReadObservanceProperty(obs, line, ref obsHasFrom, ref obsHasTo);
             }
             else if (zone is not null)
             {
@@ -130,7 +135,7 @@ public static class IcsParser
         return feed;
     }
 
-    private static void ReadObservanceProperty(IcsObservance obs, IcsLine line)
+    private static void ReadObservanceProperty(IcsObservance obs, IcsLine line, ref bool hasFrom, ref bool hasTo)
     {
         switch (line.Name)
         {
@@ -144,12 +149,14 @@ public static class IcsParser
                 if (TryOffset(line.Value, out var from))
                 {
                     obs.OffsetFromSeconds = from;
+                    hasFrom = true;
                 }
                 break;
             case "TZOFFSETTO":
                 if (TryOffset(line.Value, out var to))
                 {
                     obs.OffsetToSeconds = to;
+                    hasTo = true;
                 }
                 break;
             case "RRULE":

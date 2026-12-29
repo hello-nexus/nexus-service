@@ -20,7 +20,17 @@ public static class AppDataStoreWiring
             {
                 return;
             }
-            var (revision, updatedAt, data) = store.Get(profileId, appId, key);
+            (int Revision, string UpdatedAt, System.Text.Json.JsonElement? Data) doc;
+            try
+            {
+                doc = store.Get(profileId, appId, key);
+            }
+            catch (AppDataUnreadableException)
+            {
+                // The write landed; a reader that missed this push reads the document itself.
+                return;
+            }
+            var (revision, updatedAt, data) = doc;
             AppDataTopics.Broadcast(hub, appId, key,
                 new AppDataDocumentDto { ProfileId = profileId, Revision = revision, UpdatedAt = updatedAt, Data = data });
         };

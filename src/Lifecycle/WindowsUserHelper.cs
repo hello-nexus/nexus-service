@@ -133,31 +133,6 @@ internal static class WindowsUserHelper
             try { UpdaterSplashWindow.CloseStale(); } catch { /* best-effort */ }
         });
 
-        // If a reopen flag was written before the installer launched (or by a
-        // factory reset that just wiped the overlay/helper), open the
-        // dashboard now that the helper owns the tray.
-        if (File.Exists(DashboardReopenFlag.Path))
-        {
-            _ = Task.Run(() =>
-            {
-                // Open the dashboard FIRST: it is the goal and must not be
-                // blocked by the flag delete, which throws when the helper
-                // (user session) cannot remove the LocalSystem-written flag.
-                // The route is read before the delete, and the URL is built from the local base by OpenLocalWindow.
-                var route = DashboardReopenFlag.ReadRoute();
-                try
-                {
-                    if (route is null) Platform.Windows.TrayIcon.OpenLocalWindow();
-                    else Platform.Windows.TrayIcon.OpenLocalWindow(path: route);
-                }
-                catch { /* best-effort */ }
-                try { File.Delete(DashboardReopenFlag.Path); } catch { /* service grants the user delete; ignore if it fails */ }
-                // Dashboard window appears after WebView2 init in the overlay
-                // process; nudge it foreground once visible so it opens on top.
-                try { NudgeDashboardToForeground(); } catch { /* best-effort */ }
-            });
-        }
-
         // Watchdog: only exits the helper when the service is uninstalled.
         // Transient stopped states are fine; the pipe client handles them.
         var watchdog = new Thread(WatchdogLoop) { IsBackground = true };
@@ -179,11 +154,15 @@ internal static class WindowsUserHelper
         var disableFile = Path.Combine(
             Nexus.Service.Platform.ServiceLog.LogsDirectory,
             Helper.HelperPollerDiagnostics.DisableFileName);
+        var disableFallbackFile = Path.Combine(
+            Nexus.Service.Platform.ServiceLog.UserFallbackLogsDirectory,
+            Helper.HelperPollerDiagnostics.DisableFileName);
         Helper.HelperPollerDiagnostics.Configure(
             disableArg is not null
                 ? disableArg.Substring(Helper.HelperPollerDiagnostics.HelperArgPrefix.Length)
                 : Environment.GetEnvironmentVariable(Helper.HelperPollerDiagnostics.EnvVarName),
-            disableFile);
+            disableFile,
+            disableFallbackFile);
         Helper.HelperPollerDiagnostics.Log = Nexus.Service.Platform.HelperLog.Write;
         Diag($"[helper-perf] switch file: {disableFile}");
         Diag(Helper.HelperPollerDiagnostics.FormatStartupLine(Helper.HelperPollerDiagnostics.Current));
@@ -238,6 +217,11 @@ internal static class WindowsUserHelper
         // Runs in the user session, so this set lands on the clipboard the
         // user actually pastes from (the service's Session-0 one is invisible).
         new ClipboardHandler(new Platform.Clipboard.WindowsClipboardProvider().SetText).Register(handlerRegistry);
+        // The history is read and held here for the same reason: only this session sees the user's clipboard.
+        using var clipboardHistory = new Platform.Clipboard.History.LocalClipboardHistory(new Platform.Clipboard.History.WindowsClipboardSurface(), awaitPausedValue: true);
+        clipboardHistory.Changed += () => Helper.TaskObserve.ObserveFaults(ClipboardHistoryHandler.PushAsync(outbound, clipboardHistory));
+        new ClipboardHistoryHandler(clipboardHistory).Register(handlerRegistry);
+        clipboardHistory.Start();
         new SoundpadHandler().Register(handlerRegistry);
         new LockLightingHandler(lockInput.SetArmed).Register(handlerRegistry);
         // Idle dim: the input poll arms with the threshold; the display power-state
@@ -300,6 +284,21 @@ internal static class WindowsUserHelper
                 media.PushNow();
                 windowSet.Resync();
                 PushSystemTheme();
+            },
+            // Service consumed reopen-dashboard.flag after an OTA update or factory reset.
+            onReopenDashboard: route =>
+            {
+                _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        var validated = ReopenRoute.Validate(route);
+                        if (validated is null) Platform.Windows.TrayIcon.OpenLocalWindow();
+                        else Platform.Windows.TrayIcon.OpenLocalWindow(path: validated);
+                    }
+                    catch { /* best-effort */ }
+                    try { NudgeDashboardToForeground(); } catch { /* best-effort */ }
+                });
             }).Register(handlerRegistry);
         new MediaHandler(media.Control, media.Seek, media.GetAlbumArt).Register(handlerRegistry);
         new BrightnessHandler(brightness).Register(handlerRegistry);

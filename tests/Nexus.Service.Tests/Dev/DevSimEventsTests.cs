@@ -499,6 +499,43 @@ public class DevSimEventsTests
     }
 
     [Fact]
+    public void Dispose_clears_Current_and_EffectiveLimit_so_disposed_host_never_leaks()
+    {
+        var previous = DevSimEvents.Current;
+        try
+        {
+            var sim = new DevSimEvents(registerAsCurrent: true)
+            {
+                EffectiveLimit = () => throw new ObjectDisposedException("IServiceProvider"),
+            };
+            Assert.Same(sim, DevSimEvents.Current);
+
+            sim.Dispose();
+
+            Assert.Null(DevSimEvents.Current);
+            Assert.Null(sim.EffectiveLimit);
+            Assert.Equal(DevSimEvents.FallbackLimitC, sim.CurrentLimitC);
+
+            // Disposing an older instance after a newer one replaces Current must NOT clear Current.
+            var older = new DevSimEvents(registerAsCurrent: true) { EffectiveLimit = () => 80 };
+            var newer = new DevSimEvents(registerAsCurrent: true) { EffectiveLimit = () => 95 };
+            Assert.Same(newer, DevSimEvents.Current);
+
+            older.Dispose();
+            Assert.Same(newer, DevSimEvents.Current);
+            Assert.Null(older.EffectiveLimit);
+            Assert.Equal(95, newer.CurrentLimitC);
+
+            newer.Dispose();
+            Assert.Null(DevSimEvents.Current);
+        }
+        finally
+        {
+            DevSimEvents.RestoreCurrentForTest(previous);
+        }
+    }
+
+    [Fact]
     public void TheRouteDescription_ListsTheCatalogAndTheActiveSims()
     {
         var sim = Sim(9);

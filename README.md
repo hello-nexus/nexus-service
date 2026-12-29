@@ -14,12 +14,13 @@ dashboard, the on-device panels, the phone companions, and
 | **Monitoring** | CPU, GPU, RAM, disk, network, fan, temperature, FPS and battery sensors (LibreHardwareMonitor on Windows, IOKit on macOS, sysfs on Linux), 1 Hz history, a timeline of system events, per-drive SMART health. |
 | **Cooling** | Fan curves, pump and AIO control across the first-party and vendor hubs the service drives, with calibration, safety limits and a CPU thermal guard (on by default) that raises fans near the part's own temperature limit and repairs curve configs that can stall them. |
 | **Lighting** | RGB for the whole OpenRGB catalog through a bundled headless child process, plus first-party protocols. Effects engine, screen and audio sync, key-press reactions on per-key keyboards, LAN smart lights (Hue, Nanoleaf, Govee). |
-| **Devices** | Native USB drivers: HYTE (Y70, Q-series, Keeb, CNVS, hubs), Lian Li (Uni Fan, Galahad II, HydroShift LCD, HydroShift II, Strimer, wireless, TL and SL-INF LCD Flex fans, P28 V2 fans), Corsair iCUE LINK, Xeneon Edge and Galleon 100 SD (screen, dials, keyboard and dial lighting), NZXT Kraken and RGB & Fan Controller (fans), iBUYPOWER (AW5, keyboards, mice), Tryx Panorama, Elgato Stream Deck (keys, dials, touch strip), Nollie, Asiahorse Umbra V2, Logitech G560 speaker (EQ, DTS:X, channel volumes; Windows). Firmware updates, and detection of competing vendor software. |
+| **Devices** | Native USB drivers: HYTE (Y70, Q-series, Keeb, CNVS, hubs), Lian Li (Uni Fan, Galahad II, HydroShift LCD, HydroShift II, Strimer, wireless, TL and SL-INF LCD Flex fans, P28 V2 fans, EDGE Hub ADV (Windows, read-only temperatures)), Corsair iCUE LINK, Xeneon Edge and Galleon 100 SD (screen, dials, keyboard and dial lighting), NZXT Kraken and RGB & Fan Controller (fans), iBUYPOWER (AW5, keyboards, mice), Tryx Panorama, Elgato Stream Deck (keys, dials, touch strip), Nollie, Asiahorse Umbra (V1, V2), Logitech G560 speaker (EQ, DTS:X, channel volumes; Windows). Firmware updates, and detection of competing vendor software. |
 | **Panels** | Pairs and serves the React panel UIs for the Y70 touch panel, Q-series screens and the phone companion, and streams off-screen rendered panels (H.264 or raw frames) to USB display devices on Windows and macOS. |
 | **Apps** | Host for `nexus.app/1` SDK apps (sandboxed Web Worker runtime, sensor bindings) and the cloud app store. |
 | **Activity** | Screen time, app detection, installed-game catalog with per-game FPS sessions, focus modes, per-app volume mixer, media sessions, and the Steam, Discord, OBS, Twitch and Home Assistant integrations. |
 | **Diagnostics** | SMART/NVMe health, Windows event-log incidents, GPU throttling, pump and fan stall detection, rolled up into per-component health verdicts with a support-bundle export. |
 | **Remote** | Pairing (local TLS, SPKI pinning, pair codes), a regional relay for the phone away from the LAN with a WebRTC direct upgrade, and phone-as-webcam. |
+| **Remote Assist** | End-to-end encrypted co-browsing support sessions for verified Marketplace apps, with in-app identity and extension approvals, and rep action denylist enforcement. |
 | **Cloud** | Optional Nexus account: profile backup and sync, device reporting, fleet telemetry, OTA self-update. Disabled in unofficial builds (see Build). |
 | **AI** | In-process MCP (Model Context Protocol) server, off by default, exposing telemetry, diagnostics, history and control behind per-capability consent and an audit log. Dev-tools builds add a local Ollama-backed assistant. |
 | **Lifecycle** | Windows service and tray, macOS launchd, Linux systemd daemon. Single instance, self-elevation, migration from Nexus 2 and FanControl. |
@@ -111,6 +112,7 @@ src/
   Steam/ Discord/ Obs/ Twitch/ Klipy/ Integrations/   # third-party integrations (Klipy/ = GIF catalog, Integrations/ = Home Assistant)
   Diagnostics/         # event-log monitor, SMART/NVMe, GPU/cooling/memory checks, health model, support bundle
   Relay/  Rtc/         # off-LAN relay client and sealed channels; WebRTC direct transport
+  Assist/              # Remote Assist: app eligibility, device key, CPace/AEAD session, co-browse pipe, in-app approvals
   Webcam/  Transfer/   # phone-as-webcam backends; phone-to-PC file transfer inbox
   Discovery/  Net/     # mDNS advertising; local network helpers
   Cloud/  Telemetry/   # account client, profile sync, device reporting; fleet telemetry
@@ -203,6 +205,47 @@ release build neither accepts `--emit-openapi` nor ships the OpenAPI packages.
 A `DEBUG` build also serves the document at `/openapi/v1.json`. The committed copy is
 the release flavour; dev-tools-only routes appear only when regenerated with
 `-p:DevTools=true`.
+
+### Remote Assist customer routes (host element contract)
+
+The host-owned `ui-support-assist` element in `nexus-web` drives Remote Assist
+through the local service's desktop REST API (`fetchService` / `postService`
+with the OS-bound desktop bearer token from `GET /pair`). These routes are
+compiled only into `OFFICIAL_BUILD` or `DEV_TOOLS` builds, are marked
+`LocalhostOnly`, require an OS-verified interactive desktop
+caller (`DesktopCallerAuthority`, refusing phone, panel, relay, MCP and opaque-origin
+SDK workers), and return `404` when the build carries no build credential.
+The brand, its PC makers, the session minutes and the nexus-api public key come
+from nexus-api (`GET /assist/apps/:appId`): for the status of an approved app
+(kept one hour in memory) and again at every offer start. Nothing of it is
+written to disk, and a session keeps the key it started with.
+
+| Method & path | Request | Response |
+| --- | --- | --- |
+| `GET /assist/apps/{appId}/status` | none | `{ "appId", "marketplaceVerified", "declaresSupportAssist", "approved", "availability", "pcEligible"?, "brandId"?, "brandName"? }` (`availability` is `unknown` until the user approved the app, then `available`, `not_offered`, or `unavailable` when nexus-api cannot answer; the optional fields come only with `available`; refused for non-desktop callers and non-owner OS callers while a session is active) |
+| `POST /assist/offers` | `{ "appId": "com.ibuypower.control" }` | `{ "ok": true, "localSessionId", "sessionId", "brandId", "brandName", "locator4", "displayCode", "offerTtlSeconds", "offerRemainingSeconds" }` (`400` on invalid input, `403` if ineligible, with `"error": "assist_not_offered"` when nexus-api has no brand for the app or `"assist_try_later"` when it still holds an older code or refuses more for now, `503` with `"error": "assist_unavailable"` when nexus-api cannot answer) |
+| `POST /assist/offers/cancel` | none | `{ "ok": true }` |
+| `GET /assist/status` | none | `{ "state", "localSessionId", "sessionId", "brandId", "brandName", "displayCode", "offerRemainingSeconds", "repDisplayName", "repId", "elapsedSeconds", "remainingSessionSeconds", "mode", "canExtend", "extended", "extensionPending", "pendingApproval"? }` (`displayCode` only while `offer_open`; `repDisplayName`/`repId` only after identity approval) |
+| `GET /assist/history` | none | `{ "sessions": [{ "startedAtUtcMs", "durationSeconds", "repDisplayName" }] }` (the calling OS user's last 20 allowed sessions, newest first; the running session is not listed) |
+| `POST /assist/approval/decide` | `{ "approvalId", "allowed": true\|false }` | `{ "ok": true }` (submits the user's identity or extension approval decision for the current `pendingApproval`, or `409` with `{ "ok": false, "error" }`) |
+| `POST /assist/session/end` | none | `{ "ok": true }` |
+| `POST /assist/session/extend` | none | `202` `{ "ok": true, "pending": true }` (triggers a single-use in-app approval prompt for a 30-minute extension, or `403`/`409` with `{ "ok": false, "error" }`) |
+| `GET /assist/cobrowse` (WebSocket) | one binary message per co-browse `cb` frame, at most 190000 bytes | the rep's frames as binary messages, forwarded unchanged; the socket closes with `4001` (replaced by a newer dashboard document), `4002` (session ended), `4003` (no active session) or `4004` (message over the cap) |
+| `POST /assist/apps/{appId}/approve` | none | `{ "ok": true }` (records the calling OS user's approval for a Marketplace app's `support.assist` capability; it counts for that user only) |
+| `DELETE /assist/apps/{appId}/approve` | none | `{ "ok": true }` (withdraws the calling OS user's approval and ends that user's active session for the app; other users keep theirs) |
+
+Co-browse: the service forwards `cb` frames between the customer's dashboard and the rep without
+reading them. Only the local dashboard (a full-scope desktop token on loopback) may open the co-browse socket. With or
+without a session, a request carrying `X-Nexus-Assist-Actor: rep` (added by the page while it replays rep
+input) gets `403` on a write in `RemoteAssistDenylist`, on the few reads it lists, and when any settings
+save would add or change a Web View widget's address, turn on its microphone and camera permission, or add
+or change a deck action that touches the OS (`DeckActionPolicy`, and `OsTouching` actions on
+`/apps-api/dispatch`). During a session each such request is audited by method, route template and status.
+
+In `DEV_TOOLS` builds only (`-p:DevTools=true`), `NEXUS_ASSIST_DEV_API_URL`,
+`NEXUS_ASSIST_DEV_SMBIOS_MANUFACTURER`, `NEXUS_ASSIST_DEV_SMBIOS_MODEL`,
+`NEXUS_ASSIST_DEV_WEB_COMMIT`, `NEXUS_ASSIST_DEV_RELAY_CRED` and
+`NEXUS_ASSIST_DEV_ELIGIBLE_APP_ID` configure a local integration test host.
 
 ## Installers
 

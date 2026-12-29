@@ -62,6 +62,11 @@ public static class PanelPresets
             to.PortraitWidgetSize = from.PortraitWidgetSize;
             to.PortraitGridSlots = from.PortraitGridSlots;
         }
+        if (toLive)
+        {
+            PanelLayoutSlots.KeepOnlyDeckDocked(to.Layout);
+            PanelLayoutSlots.KeepOnlyDeckDocked(to.PortraitLayout);
+        }
         to.ThemeMode = from.ThemeMode;
         to.AccentColor = from.AccentColor;
         to.BackgroundColor = from.BackgroundColor;

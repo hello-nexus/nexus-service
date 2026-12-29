@@ -21,17 +21,23 @@ namespace Nexus.Service.Widgets;
 public sealed class AppActionRegistry
 {
     private readonly Dictionary<string, ActionHandler> _handlers = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _osTouching = new(StringComparer.Ordinal);
 
     public delegate Task<JsonElement?> ActionHandler(
         IServiceProvider services,
         Dictionary<string, JsonElement>? args,
         CancellationToken ct);
 
-    public void Register(string action, ActionHandler handler)
+    /// <param name="osTouching">The action opens, launches or sends something outside Nexus; a rep-marked dispatch of it is refused.</param>
+    public void Register(string action, ActionHandler handler, bool osTouching = false)
     {
         if (string.IsNullOrWhiteSpace(action)) return;
         _handlers[action] = handler;
+        if (osTouching) _osTouching.Add(action);
+        else _osTouching.Remove(action);
     }
+
+    public bool IsOsTouching(string action) => _osTouching.Contains(action);
 
     public bool TryGet(string action, out ActionHandler handler)
     {

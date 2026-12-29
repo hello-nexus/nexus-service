@@ -124,6 +124,7 @@ internal static class UserSessionTaskXml
         var dir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "Nexus", "tasks");
+        Persistence.NexusDataPaths.CreateRestrictedDirectory(dir);
         Directory.CreateDirectory(dir);
         var path = Path.Combine(dir, $"nexus-task-{Guid.NewGuid():N}.xml");
         File.WriteAllText(path, xml, new UnicodeEncoding(bigEndian: false, byteOrderMark: true));

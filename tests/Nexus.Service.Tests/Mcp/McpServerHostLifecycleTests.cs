@@ -5,8 +5,10 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using System.Threading.Tasks;
 using Nexus.Service.Mcp;
+using Nexus.Service.Security;
 using Xunit;
 
 namespace Nexus.Service.Tests.Mcp;
@@ -21,19 +23,28 @@ public sealed class McpServerHostLifecycleTests : IDisposable
 {
     private readonly TempDir _tempDir = new();
     private McpServerHost? _host;
+    private X509Certificate2? _cert;
 
     public void Dispose()
     {
         try { _host?.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
+        _cert?.Dispose();
         _tempDir.Dispose();
     }
 
-    private (TestableConfigStore Store, McpServerHost Host) NewHost()
+    private (TestableConfigStore Store, McpServerHost Host) NewHost(bool withCert = false)
     {
         var store = new TestableConfigStore(Path.Combine(_tempDir.Root, "settings.json"));
         var tools = McpTestHarness.BuildRealTools(store, out _, out _);
         var registry = new McpToolRegistry(tools, store, new LoggingMcpAuditSink());
-        var host = new McpServerHost(store, registry);
+        LocalHttpsCertificateHolder? holder = null;
+        if (withCert)
+        {
+            _cert?.Dispose();
+            _cert = LocalHttpsCertificate.LoadOrCreate(Path.Combine(_tempDir.Root, "local-https.pfx"));
+            holder = new LocalHttpsCertificateHolder(_cert);
+        }
+        var host = new McpServerHost(store, registry, holder);
         _host = host;
         return (store, host);
     }
@@ -135,9 +146,10 @@ public sealed class McpServerHostLifecycleTests : IDisposable
     }
 
     [Fact]
-    public async Task Allow_remote_binds_all_interfaces_and_still_requires_the_token()
+    public async Task Allow_remote_keeps_plain_loopback_and_serves_tls_with_pinned_cert()
     {
-        var (store, host) = NewHost();
+        var (store, host) = NewHost(withCert: true);
+        var expectedSpki = LocalHttpsCertificate.ComputeSpkiBase64Url(_cert!);
         store.Update(s =>
         {
             s.AiIntegration.Enabled = true;
@@ -150,18 +162,99 @@ public sealed class McpServerHostLifecycleTests : IDisposable
 
         Assert.True(host.Running);
         Assert.True(host.BoundRemote);
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-        var loopbackUrl = $"http://127.0.0.1:{host.BoundPort}/mcp";
-        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await client.GetAsync(loopbackUrl)).StatusCode);
-        var unauth = await client.PostAsync(loopbackUrl, new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
-        Assert.Equal(HttpStatusCode.Unauthorized, unauth.StatusCode);
+        Assert.True(host.BoundHttps);
 
-        // The LAN address is only asserted when this machine can reach itself on it.
-        var lan = NonLoopbackLocalIPv4();
-        if (lan is not null && await TryGetAsync($"http://{lan}:{host.BoundPort}/mcp") is { } lanRes)
+        using var plainClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        var plainUrl = $"http://127.0.0.1:{host.BoundPort}/mcp";
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await plainClient.GetAsync(plainUrl)).StatusCode);
+        var plainUnauth = await plainClient.PostAsync(plainUrl, new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.Unauthorized, plainUnauth.StatusCode);
+
+        string? seenSpki = null;
+        using var handler = new HttpClientHandler
         {
-            Assert.Equal(HttpStatusCode.MethodNotAllowed, lanRes.StatusCode);
+            ServerCertificateCustomValidationCallback = (_, cert, _, _) =>
+            {
+                if (cert is null) return false;
+                seenSpki = LocalHttpsCertificate.ComputeSpkiBase64Url(cert);
+                return string.Equals(seenSpki, expectedSpki, StringComparison.Ordinal);
+            },
+        };
+        using var httpsClient = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
+        var tlsUrl = $"https://127.0.0.1:{host.BoundPort}/mcp";
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await httpsClient.GetAsync(tlsUrl)).StatusCode);
+        Assert.Equal(expectedSpki, seenSpki);
+        var tlsUnauth = await httpsClient.PostAsync(tlsUrl, new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.Unauthorized, tlsUnauth.StatusCode);
+
+        var lanAddress = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+            .Select(a => a.Address)
+            .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
+        if (lanAddress is not null)
+        {
+            await Assert.ThrowsAnyAsync<HttpRequestException>(() => plainClient.GetAsync($"http://{lanAddress}:{host.BoundPort}/mcp"));
+            Assert.Equal(HttpStatusCode.MethodNotAllowed, (await httpsClient.GetAsync($"https://{lanAddress}:{host.BoundPort}/mcp")).StatusCode);
         }
+    }
+
+    [Theory]
+    [InlineData("192.168.1.20", (byte)'G', true)]
+    [InlineData("192.168.1.20", (byte)0x16, true)]
+    [InlineData("::ffff:192.168.1.20", (byte)'P', true)]
+    [InlineData("127.0.0.1", (byte)'P', false)]
+    [InlineData("::ffff:127.0.0.1", (byte)'G', false)]
+    [InlineData("::1", (byte)'G', false)]
+    [InlineData("127.0.0.1", (byte)0x16, true)]
+    public async Task Remote_listener_sends_only_plain_loopback_peers_past_tls(string peer, byte firstByte, bool expectTls)
+    {
+        var transport = new System.IO.Pipelines.Pipe();
+        var application = new System.IO.Pipelines.Pipe();
+        var ctx = new Microsoft.AspNetCore.Connections.DefaultConnectionContext(
+            "c1",
+            new DuplexPipe(transport.Reader, application.Writer),
+            new DuplexPipe(application.Reader, transport.Writer))
+        {
+            RemoteEndPoint = new IPEndPoint(IPAddress.Parse(peer), 50000),
+        };
+        await transport.Writer.WriteAsync(new[] { firstByte });
+
+        string? route = null;
+        await McpServerHost.RouteByPeerAsync(ctx,
+            _ => { route = "tls"; return Task.CompletedTask; },
+            _ => { route = "plain"; return Task.CompletedTask; });
+
+        Assert.Equal(expectTls ? "tls" : "plain", route);
+        var unread = await ctx.Transport.Input.ReadAsync();
+        Assert.Equal(firstByte, unread.Buffer.FirstSpan[0]);
+    }
+
+    private sealed class DuplexPipe(System.IO.Pipelines.PipeReader input, System.IO.Pipelines.PipeWriter output) : System.IO.Pipelines.IDuplexPipe
+    {
+        public System.IO.Pipelines.PipeReader Input { get; } = input;
+        public System.IO.Pipelines.PipeWriter Output { get; } = output;
+    }
+
+    [Fact]
+    public async Task Allow_remote_refuses_to_bind_without_https_certificate()
+    {
+        var (store, host) = NewHost(withCert: false);
+        store.Update(s =>
+        {
+            s.AiIntegration.Enabled = true;
+            s.AiIntegration.Token = "some-token";
+            s.AiIntegration.Port = 0;
+            s.AiIntegration.AllowRemote = true;
+        });
+
+        await host.ApplyConfiguredStateAsync();
+
+        Assert.False(host.Running);
+        Assert.False(host.BoundRemote);
+        Assert.False(host.BoundHttps);
+        Assert.Null(host.BoundPort);
+        Assert.Contains("HTTPS certificate", host.LastError ?? "", StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -171,7 +264,7 @@ public sealed class McpServerHostLifecycleTests : IDisposable
         squatter.Start();
         var takenPort = ((IPEndPoint)squatter.LocalEndpoint).Port;
 
-        var (store, host) = NewHost();
+        var (store, host) = NewHost(withCert: true);
         store.Update(s =>
         {
             s.AiIntegration.Enabled = true;
@@ -184,6 +277,7 @@ public sealed class McpServerHostLifecycleTests : IDisposable
 
         Assert.False(host.Running);
         Assert.False(host.BoundRemote);
+        Assert.False(host.BoundHttps);
         Assert.Contains("already in use", host.LastError);
     }
 
@@ -203,7 +297,7 @@ public sealed class McpServerHostLifecycleTests : IDisposable
         using (squatter)
         {
             var takenPort = ((IPEndPoint)squatter.LocalEndpoint).Port;
-            var (store, host) = NewHost();
+            var (store, host) = NewHost(withCert: true);
             store.Update(s =>
             {
                 s.AiIntegration.Enabled = true;
@@ -215,6 +309,7 @@ public sealed class McpServerHostLifecycleTests : IDisposable
             await host.ApplyConfiguredStateAsync();
 
             Assert.False(host.Running);
+            Assert.False(host.BoundHttps);
             Assert.Contains("already in use", host.LastError);
         }
     }

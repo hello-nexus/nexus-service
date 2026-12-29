@@ -9,24 +9,42 @@ public static class AuthRoutes
 {
     public static void MapAuthEndpoints(this WebApplication app)
     {
-        app.MapGet("/pair", (HttpContext ctx, TokenService tokens) =>
+        app.MapGet("/pair", (HttpContext ctx, DesktopCallerAuthority authority) =>
         {
-            // Loopback only. LAN (RFC1918, link-local) is not a trust
-            // boundary - anyone on the user's Wi-Fi could otherwise fetch
-            // the service token permanently. The Host header must name this
-            // machine too: a web page whose domain is DNS-rebound to 127.0.0.1
-            // arrives from loopback, and this is the one request it must not
-            // be able to read.
-            var remote = ctx.Connection.RemoteIpAddress;
-            if (remote is null || !IPAddress.IsLoopback(remote) || !AuthRequestPolicy.IsLocalHostHeader(ctx))
+            // Defense in depth: reject module-import destinations (e.g.
+            // `import("/pair", { with: { type: "json" } })` sends Sec-Fetch-Dest: json).
+            if (!AuthRequestPolicy.IsAllowedPairFetchDest(ctx))
             {
                 return Results.Json(
-                    new ApiResponse { Error = true, Msg = "Pairing is only available from the loopback interface." },
+                    new ApiResponse { Error = true, Msg = "Pairing request rejected for this fetch destination." },
                     AppJsonContext.Default.ApiResponse,
                     statusCode: 403);
             }
 
-            return Results.Ok(new PairResponse(tokens.Token));
-        });
+            // Loopback + local Host + OS-verified interactive caller identity.
+            // Never hands out the static settings.json token to arbitrary loopback
+            // processes; mints a caller-bound token scoped to the verified user/session.
+            if (!authority.TryPair(ctx, out var token, out var error, out var unverifiedClient) || string.IsNullOrEmpty(token))
+            {
+                if (unverifiedClient)
+                {
+                    return Results.Json(
+                        new PairUnsupportedClientResponse { Error = true, Msg = error, SupportedBrowsers = SupportedBrowserNames() },
+                        AppJsonContext.Default.PairUnsupportedClientResponse,
+                        statusCode: 403);
+                }
+                return Results.Json(
+                    new ApiResponse { Error = true, Msg = error },
+                    AppJsonContext.Default.ApiResponse,
+                    statusCode: 403);
+            }
+
+            return Results.Ok(new PairResponse(token));
+        }).AllowPublic();
     }
+
+    private static string[] SupportedBrowserNames() =>
+        OperatingSystem.IsWindows() ? Nexus.Service.Platform.DesktopBrowserCatalog.WindowsSupportedBrowserNames
+        : OperatingSystem.IsMacOS() ? Nexus.Service.Platform.DesktopBrowserCatalog.MacSupportedBrowserNames
+        : Nexus.Service.Platform.DesktopBrowserCatalog.LinuxSupportedBrowserNames;
 }

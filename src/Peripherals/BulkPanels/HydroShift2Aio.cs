@@ -87,6 +87,7 @@ public sealed class HydroShift2Aio : BackgroundService
     private long _ringResendAt;
     private long _attachedAt;
     private long _attachMark;
+    private int _attachGeneration;
 
     /// <summary>Whether the glass showed the AIO's own screen at the last check; null until a reading after connect names the unit.</summary>
     private bool? _ownScreen;
@@ -136,6 +137,12 @@ public sealed class HydroShift2Aio : BackgroundService
 
     /// <summary>The connected head is the round LCD-C.</summary>
     public bool Round => _driver.Round;
+
+    /// <summary>Streamed-panel store key for this unit's glass.</summary>
+    public string StreamSerial => _hub.StreamSerial;
+
+    /// <summary>The screen or another part of this unit is being written over USB right now.</summary>
+    public bool IsWriting => _hub.IsWriting;
 
     /// <summary>Raised from the loop when <see cref="IsAvailable"/> flips.</summary>
     public event Action? AvailabilityChanged;
@@ -230,30 +237,21 @@ public sealed class HydroShift2Aio : BackgroundService
     {
         if (!_hub.IsConnected)
         {
-            // Cleared even while the dongle owns the unit, so a reconnect starts without a hold.
-            _ringHoldUntil = 0;
-            _ringRetryMs = 0;
-            _wirelessHeld = false;
-            _overlayClear = false;
-            _rewipeArmed = true;
-            _rewipeAt = 0;
-            _rewipeRetriesLeft = 0;
-            _resumed = false;
-            _ringResendAt = 0;
-            _ownScreen = null;
-            _attachedAt = 0;
-            // A reconnect reads the unit again, even while the dongle owns it and OnDisconnected is skipped.
-            lock (_lock)
-            {
-                _params = null;
-            }
-            _lastParamsAt = 0;
-            if (_wasAvailable)
-            {
-                OnDisconnected();
-                RaiseAvailabilityChanged();
-            }
+            _attachGeneration = 0;
+            ResetConnectionState(notifyAvailability: true);
             return;
+        }
+
+        var generation = _hub.AttachGeneration;
+        if (generation != _attachGeneration)
+        {
+            // A fast detach+reattach can complete between ticks; reset state as if disconnected
+            // so the new device instance gets fresh params, overlay wipe, pump/fan, and ring writes.
+            if (_attachGeneration != 0)
+            {
+                ResetConnectionState(notifyAvailability: false);
+            }
+            _attachGeneration = generation;
         }
 
         if (_attachedAt == 0)
@@ -469,6 +467,36 @@ public sealed class HydroShift2Aio : BackgroundService
         catch (Exception ex)
         {
             ServiceLog.Warn($"[{HydroShift2LcdDriver.Id}] screen owner subscriber failed: {ex.Message}");
+        }
+    }
+
+    private void ResetConnectionState(bool notifyAvailability)
+    {
+        // Cleared even while the dongle owns the unit, so a reconnect starts without a hold.
+        _ringHoldUntil = 0;
+        _ringRetryMs = 0;
+        _wirelessHeld = false;
+        _overlayClear = false;
+        _rewipeArmed = true;
+        _rewipeAt = 0;
+        _rewipeRetriesLeft = 0;
+        _resumed = false;
+        _ringResendAt = 0;
+        _ownScreen = null;
+        _attachedAt = 0;
+        // A reconnect reads the unit again, even while the dongle owns it and OnDisconnected is skipped.
+        lock (_lock)
+        {
+            _params = null;
+        }
+        _lastParamsAt = 0;
+        if (_wasAvailable)
+        {
+            OnDisconnected();
+            if (notifyAvailability)
+            {
+                RaiseAvailabilityChanged();
+            }
         }
     }
 

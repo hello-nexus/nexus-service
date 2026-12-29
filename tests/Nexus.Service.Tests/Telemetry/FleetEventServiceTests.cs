@@ -103,7 +103,7 @@ public class FleetEventServiceTests
 
     private static FleetEventService MakeService(
         IConfigStore store,
-        FakeFleetEventTransport transport,
+        IFleetEventTransport transport,
         ITelemetry? telemetry = null,
         IEnumerable<ITelemetrySink>? sinks = null,
         StubSensors? sensors = null,
@@ -111,12 +111,15 @@ public class FleetEventServiceTests
         IUsbEnumerator? usb = null,
         bool ibuypowerSystem = false,
         TimeSpan? usbSettle = null,
-        HardwareInventory? inventory = null) =>
+        HardwareInventory? inventory = null,
+        Func<List<FleetEventOpenRgbController>?>? openRgbSource = null,
+        Func<string>? versionProvider = null) =>
         new(store, transport, telemetry ?? new TelemetryClient(store),
             sinks ?? Array.Empty<ITelemetrySink>(), new SystemSpecsCollector(sensors ?? new StubSensors()),
             usb ?? new StubUsbEnumerator(), () => ibuypowerSystem,
             clock ?? TimeProvider.System, usbSettle ?? TimeSpan.Zero,
-            inventory is null ? null : () => inventory);
+            inventory is null ? null : () => inventory,
+            openRgbSource, versionProvider);
 
     private sealed class StubUsbEnumerator : IUsbEnumerator
     {
@@ -1018,5 +1021,143 @@ public class FleetEventServiceTests
         Assert.Equal(TelemetryEvents.OptOut, transport.Sent[0].Type);
         Assert.Equal("", store.Load().Telemetry.FleetPendingConsentEvent);
         Assert.False(store.Load().Telemetry.FleetInstallDelivered);
+    }
+
+    [Fact]
+    public async Task OpenRgb_controllers_respect_opt_out_and_never_query_source()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Telemetry.CollectAnonymousData = false);
+        var transport = new FakeFleetEventTransport();
+        var queried = false;
+        var sensors = new StubSensors { Cpu = "AMD Ryzen 9 7950X", MemoryFormatted = "32 GB (2x16 GB)" };
+        var svc = MakeService(store, transport, sensors: sensors, openRgbSource: () =>
+        {
+            queried = true;
+            return new List<FleetEventOpenRgbController> { new() { Detector = "ASUS Aura Motherboard", Type = 0, Zones = 1, Leds = 10 } };
+        });
+
+        await svc.RunPendingRetriesAsync(CancellationToken.None);
+
+        Assert.False(queried);
+        Assert.Empty(transport.Sent);
+    }
+
+    [Fact]
+    public async Task OpenRgb_controllers_send_on_change_at_most_once_per_day_and_on_release_change()
+    {
+        var store = OptedInStore();
+        var clock = new ManualClock();
+        var transport = new FakeFleetEventTransport();
+        var sensors = new StubSensors { Cpu = "AMD Ryzen 9 7950X", MemoryFormatted = "32 GB (2x16 GB)" };
+
+        var currentVersion = "1.10.0";
+        List<FleetEventOpenRgbController>? currentControllers = new()
+        {
+            new() { Detector = "ASUS Aura Motherboard", Type = 0, Zones = 2, Leds = 12 },
+            new() { Detector = "Razer", Type = 6, VidPid = "1532:0099", Zones = 2, Leds = 11 },
+        };
+
+        var svc = MakeService(store, transport, sensors: sensors, clock: clock,
+            openRgbSource: () => currentControllers,
+            versionProvider: () => currentVersion);
+
+        // First pass: delivers specs + OpenRGB controllers.
+        await svc.RunPendingRetriesAsync(CancellationToken.None);
+        Assert.Single(transport.Sent);
+        Assert.Equal("1.10.0", transport.Sent[0].Version);
+        Assert.Equal(2, transport.Sent[0].Specs!.OpenRgbControllers!.Count);
+
+        // Second pass (unchanged, even after 2 days): zero traffic.
+        clock.Advance(TimeSpan.FromDays(2));
+        await svc.RunPendingRetriesAsync(CancellationToken.None);
+        Assert.Single(transport.Sent);
+
+        // Controller list changes (one controller dropped) -> 2 days have elapsed so sends immediately.
+        currentControllers = new()
+        {
+            new() { Detector = "ASUS Aura Motherboard", Type = 0, Zones = 2, Leds = 12 },
+        };
+        await svc.RunPendingRetriesAsync(CancellationToken.None);
+        Assert.Equal(2, transport.Sent.Count);
+        Assert.Single(transport.Sent[1].Specs!.OpenRgbControllers!);
+
+        // Another change 6 hours later -> rate-limited (at most once per 24h per install).
+        clock.Advance(TimeSpan.FromHours(6));
+        currentControllers = new();
+        await svc.RunPendingRetriesAsync(CancellationToken.None);
+        Assert.Equal(2, transport.Sent.Count);
+
+        // 18 more hours pass (total 24h since last send) -> now allowed and delivers the empty list [].
+        clock.Advance(TimeSpan.FromHours(18));
+        await svc.RunPendingRetriesAsync(CancellationToken.None);
+        Assert.Equal(3, transport.Sent.Count);
+        Assert.NotNull(transport.Sent[2].Specs!.OpenRgbControllers);
+        Assert.Empty(transport.Sent[2].Specs!.OpenRgbControllers!);
+
+        // Upgrade to new release 1.11.0 after 24h -> re-sends once for the new release even with same controllers.
+        clock.Advance(TimeSpan.FromHours(24));
+        currentVersion = "1.11.0";
+        await svc.RunPendingRetriesAsync(CancellationToken.None);
+        Assert.Equal(4, transport.Sent.Count);
+        Assert.Equal("1.11.0", transport.Sent[3].Version);
+        Assert.NotNull(transport.Sent[3].Specs!.OpenRgbControllers);
+    }
+
+    [Fact]
+    public async Task OpenRgb_not_ready_omits_field_without_consuming_daily_rate_limit()
+    {
+        var store = OptedInStore();
+        var clock = new ManualClock();
+        var transport = new FakeFleetEventTransport();
+        var sensors = new StubSensors { Cpu = "AMD Ryzen 9 7950X", MemoryFormatted = "32 GB (2x16 GB)" };
+
+        List<FleetEventOpenRgbController>? currentControllers = null; // disconnected / still detecting
+        var svc = MakeService(store, transport, sensors: sensors, clock: clock,
+            openRgbSource: () => currentControllers);
+
+        // Pass 1: specs sends without openRgbControllers.
+        await svc.RunPendingRetriesAsync(CancellationToken.None);
+        Assert.Single(transport.Sent);
+        Assert.Null(transport.Sent[0].Specs!.OpenRgbControllers);
+        Assert.Equal("", store.Load().Telemetry.FleetOpenRgbSentAt);
+
+        // Pass 2 (5 min later): OpenRGB finishes detecting -> sends immediately because rate limit wasn't consumed.
+        clock.Advance(TimeSpan.FromMinutes(5));
+        currentControllers = new() { new() { Detector = "Corsair Vengeance RGB", Type = 1, Zones = 1, Leds = 10 } };
+        await svc.RunPendingRetriesAsync(CancellationToken.None);
+        Assert.Equal(2, transport.Sent.Count);
+        Assert.Single(transport.Sent[1].Specs!.OpenRgbControllers!);
+    }
+
+    [Fact]
+    public async Task Older_api_rejecting_openrgb_controllers_falls_back_to_plain_specs()
+    {
+        var store = OptedInStore();
+        var sensors = new StubSensors { Cpu = "AMD Ryzen 9 7950X", MemoryFormatted = "32 GB (2x16 GB)" };
+        var attempts = new List<bool>();
+        var transport = new RejectOpenRgbTransport(attempts);
+        var svc = MakeService(store, transport, sensors: sensors,
+            openRgbSource: () => new() { new() { Detector = "ASUS Aura Motherboard", Type = 0, Zones = 1, Leds = 10 } });
+
+        await svc.RunPendingRetriesAsync(CancellationToken.None);
+
+        Assert.Equal(new[] { true, false }, attempts);
+        Assert.NotEqual("", store.Load().Telemetry.FleetSpecsHash);
+        Assert.Equal("", store.Load().Telemetry.FleetOpenRgbHash);
+    }
+
+    private sealed class RejectOpenRgbTransport : IFleetEventTransport
+    {
+        private readonly List<bool> _hadOpenRgb;
+        public RejectOpenRgbTransport(List<bool> hadOpenRgb) => _hadOpenRgb = hadOpenRgb;
+        public Task<bool> SendAsync(FleetEventPayload payload, CancellationToken ct) =>
+            Task.FromResult(PostAsync(payload, ct).Result == FleetSendResult.Delivered);
+        public Task<FleetSendResult> PostAsync(FleetEventPayload payload, CancellationToken ct)
+        {
+            var has = payload.Specs?.OpenRgbControllers is not null;
+            _hadOpenRgb.Add(has);
+            return Task.FromResult(has ? FleetSendResult.Rejected : FleetSendResult.Delivered);
+        }
     }
 }

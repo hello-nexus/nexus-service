@@ -6,6 +6,7 @@ using Nexus.Service.Models.Panel;
 using Nexus.Service.Persistence;
 using Nexus.Service.Peripherals.Nzxt;
 using Nexus.Service.Platform;
+using Nexus.Service.Platform.Displays;
 
 namespace Nexus.Service.Panel;
 
@@ -243,6 +244,55 @@ public sealed class PanelDeviceRegistry
     // In memory only: record id -> (target display id, first time this exact plan was seen).
     private Dictionary<string, (string Target, long FirstSeenMs)> _pendingWeak = new(StringComparer.Ordinal);
 
+    private HashSet<string> _unappliedMoves = new(StringComparer.Ordinal);
+
+    /// <summary>The last scan planned a relink of the record that has not applied yet (a weak move awaiting confirmation, or half of a swap).</summary>
+    internal bool RelinkPending(string recordId)
+    {
+        lock (_pendingLock) return _unappliedMoves.Contains(recordId);
+    }
+
+    /// <summary>
+    /// Records which of the two kinds a record on a display with the Meridian's EDID id is, from that display's known
+    /// kind. With hosting off, a record that already has a kind keeps it. Returns true when a record of no kind sits on
+    /// a Meridian, so it is due that family.
+    /// </summary>
+    internal bool SettleSharedDisplayKind(string displayId, bool meridianDisplay)
+    {
+        static (PanelDeviceRecord? Record, bool Unkinded) Find(NexusSettings s, string id)
+        {
+            var record = s.PanelDevices.Values.FirstOrDefault(r => string.Equals(r.DisplayId, id, StringComparison.Ordinal));
+            // A record made for another monitor whose display id was reused is not one of the two.
+            var unkinded = record is not null && record.Capabilities?.Family is null && record.Lmk100Monitor != true
+                && (record.DisplayFingerprint is not { } f || KnownPanelDisplays.HasMeridianEdidId(f.Manufacturer, f.Product));
+            return (record, unkinded);
+        }
+        static bool? Next(PanelDeviceRecord r, bool unkinded, bool meridian)
+        {
+            if (meridian) return PanelHosting.IsOn(r) ? null : r.Lmk100Monitor;
+            return PanelHosting.IsOn(r) || unkinded ? true : r.Lmk100Monitor;
+        }
+
+        var due = false;
+        var stale = false;
+        _store.Read(s =>
+        {
+            var (record, unkinded) = Find(s, displayId);
+            if (record is null) return;
+            due = meridianDisplay && unkinded;
+            stale = Next(record, unkinded, meridianDisplay) != record.Lmk100Monitor;
+        });
+        if (stale)
+        {
+            _store.Update(s =>
+            {
+                var (record, unkinded) = Find(s, displayId);
+                record?.Lmk100Monitor = Next(record, unkinded, meridianDisplay);
+            });
+        }
+        return due;
+    }
+
     /// <summary>
     /// Keeps display-bound records attached to their physical monitor: stamps a
     /// hardware fingerprint on records that lack one, and rewrites the
@@ -259,7 +309,8 @@ public sealed class PanelDeviceRegistry
         static List<RelinkRecord> Snapshot(IEnumerable<PanelDeviceRecord> records)
             => records
                 .Where(r => !string.IsNullOrEmpty(r.DisplayId))
-                .Select(r => new RelinkRecord(r.Id, r.DisplayId!, r.DisplayFingerprint, r.SiblingDisplayIds?.ToList()))
+                .Select(r => new RelinkRecord(r.Id, r.DisplayId!, r.DisplayFingerprint, r.SiblingDisplayIds?.ToList(),
+                    r.Capabilities?.Family ?? (r.Lmk100Monitor == true ? KnownPanelDisplays.Lmk100MonitorKind : null)))
                 .ToList();
 
         RelinkPlan precheck = null!;
@@ -270,6 +321,7 @@ public sealed class PanelDeviceRegistry
         {
             var now = ClockMs();
             var next = new Dictionary<string, (string Target, long FirstSeenMs)>(StringComparer.Ordinal);
+            var unconfirmed = 0;
             foreach (var move in precheck.Moves)
             {
                 if (!move.Weak)
@@ -280,16 +332,20 @@ public sealed class PanelDeviceRegistry
                 if (_pendingWeak.TryGetValue(move.RecordId, out var seen)
                     && string.Equals(seen.Target, move.NewDisplayId, StringComparison.Ordinal))
                 {
+                    // A confirmed move stays tracked: if the apply drops it (half a swap), its clock keeps running.
                     if (now - seen.FirstSeenMs >= WeakRelinkConfirmMs) allowed.Add((move.RecordId, move.NewDisplayId));
-                    else next[move.RecordId] = seen;
+                    else unconfirmed++;
+                    next[move.RecordId] = seen;
                 }
                 else
                 {
                     next[move.RecordId] = (move.NewDisplayId, now);
+                    unconfirmed++;
                 }
             }
             _pendingWeak = next;
-            pending = next.Count > 0;
+            _unappliedMoves = precheck.Moves.Select(m => m.RecordId).ToHashSet(StringComparer.Ordinal);
+            pending = unconfirmed > 0;
         }
         if (precheck.Backfills.Count == 0 && precheck.SiblingUpdates.Count == 0 && allowed.Count == 0)
             return (Array.Empty<(string, string, string)>(), pending);
@@ -298,7 +354,10 @@ public sealed class PanelDeviceRegistry
         var fingerprinted = new List<string>();
         _store.Update(s =>
         {
-            var plan = PanelDisplayRelink.Plan(Snapshot(s.PanelDevices.Values), attached);
+            var records = Snapshot(s.PanelDevices.Values);
+            var plan = PanelDisplayRelink.Plan(records, attached);
+            plan.Moves.RemoveAll(m => !allowed.Contains((m.RecordId, m.NewDisplayId)));
+            PanelDisplayRelink.DropMovesOntoHeld(plan.Moves, records);
             foreach (var (recordId, fingerprint) in plan.Backfills)
             {
                 if (s.PanelDevices.TryGetValue(recordId, out var record))
@@ -313,7 +372,6 @@ public sealed class PanelDeviceRegistry
             }
             foreach (var move in plan.Moves)
             {
-                if (!allowed.Contains((move.RecordId, move.NewDisplayId))) continue;
                 if (!s.PanelDevices.TryGetValue(move.RecordId, out var record)) continue;
                 record.DisplayId = move.NewDisplayId;
                 record.DisplayFingerprint = move.Fingerprint;
@@ -325,6 +383,13 @@ public sealed class PanelDeviceRegistry
                     + $"(fingerprint {move.Fingerprint.Manufacturer}:{move.Fingerprint.Product} serial {move.Fingerprint.Serial})");
             }
         });
+        if (applied.Count > 0)
+        {
+            lock (_pendingLock)
+            {
+                _unappliedMoves = _unappliedMoves.Where(id => !applied.Any(a => a.RecordId == id)).ToHashSet(StringComparer.Ordinal);
+            }
+        }
         if (applied.Count > 0) _store.FlushNow();
         if (fingerprinted.Count > 0) FingerprintsChanged?.Invoke(fingerprinted);
         return (applied, pending);
@@ -582,14 +647,10 @@ public sealed class PanelDeviceRegistry
 
             var layout = newest.Layout
                 ?? PanelLayoutDefaults.WithStableIds(PanelLayoutDefaults.ForSurface(PanelSurfaces.Y70), newest.Id);
-            foreach (var page in layout.Pages)
+            if (layout.AllWidgets().Any(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal)))
             {
-                foreach (var widget in page.Widgets)
-                {
-                    if (!string.Equals(widget.Type, widgetType, StringComparison.Ordinal)) continue;
-                    result = Y70WidgetPlacement.AlreadyPresent;
-                    return;
-                }
+                result = Y70WidgetPlacement.AlreadyPresent;
+                return;
             }
 
             if (layout.Pages.Count == 0)
@@ -605,7 +666,7 @@ public sealed class PanelDeviceRegistry
                 Type = widgetType,
                 Size = size,
             };
-            if (!Y70LayoutPlacement.Append(layout.Pages, placing, size))
+            if (!Y70LayoutPlacement.Append(layout.Pages, placing, size, layout.Docked))
             {
                 result = Y70WidgetPlacement.NoRoom;
                 return;
@@ -642,11 +703,16 @@ public sealed class PanelDeviceRegistry
                     var removedHere = 0;
                     foreach (var page in layout.Pages)
                         removedHere += page.Widgets.RemoveAll(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal));
+                    if (string.Equals(layout.Docked?.Type, widgetType, StringComparison.Ordinal))
+                    {
+                        layout.Docked = null;
+                        removedHere++;
+                    }
                     if (removedHere == 0) continue;
                     removed += removedHere;
                     var mark = layout.ImmersiveOnLoadWidgetId;
                     if (!string.IsNullOrEmpty(mark)
-                        && !layout.Pages.Any(p => p.Widgets.Any(w => string.Equals(w.Id, mark, StringComparison.Ordinal))))
+                        && !layout.AllWidgets().Any(w => string.Equals(w.Id, mark, StringComparison.Ordinal)))
                     {
                         layout.ImmersiveOnLoadWidgetId = null;
                     }
@@ -660,7 +726,55 @@ public sealed class PanelDeviceRegistry
 
     private static bool HasWidgetType(PanelDeviceRecord record, string widgetType)
         => PanelLayoutSlots.All(record).Any(layout =>
-            layout.Pages.Any(p => p.Widgets.Any(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal))));
+            layout.AllWidgets().Any(w => string.Equals(w.Type, widgetType, StringComparison.Ordinal)));
+
+    /// <summary>The web client's active page id for its trailing blank page, which is never stored.</summary>
+    private const string BlankPageId = "blank-page";
+
+    /// <summary>
+    /// Switches the active page of <paramref name="id"/> by stable page id (<c>goto</c>) or step (<c>next</c> / <c>prev</c>).
+    /// A <c>goto</c> naming a deleted or unknown page id is a no-op. Returns true when <see cref="PanelLayoutDto.ActivePageId"/> changed.
+    /// </summary>
+    public bool SetActivePage(string id, string? op, string? pageId)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        var changed = false;
+        _store.Update(s =>
+        {
+            if (!s.PanelDevices.TryGetValue(id, out var record)) return;
+            var layout = PanelLayoutSlots.Active(record);
+            if (layout is null || layout.Pages.Count == 0) return;
+
+            string? targetId = null;
+            switch (op)
+            {
+                case "goto":
+                    if (!string.IsNullOrEmpty(pageId)
+                        && layout.Pages.Exists(p => string.Equals(p.Id, pageId, StringComparison.Ordinal)))
+                    {
+                        targetId = pageId;
+                    }
+                    break;
+                case "next":
+                case "prev":
+                {
+                    // The blank page sits after the last stored one.
+                    var currentIndex = string.Equals(layout.ActivePageId, BlankPageId, StringComparison.Ordinal)
+                        ? layout.Pages.Count
+                        : Math.Max(0, layout.Pages.FindIndex(p => string.Equals(p.Id, layout.ActivePageId, StringComparison.Ordinal)));
+                    var delta = op == "next" ? 1 : -1;
+                    var nextIndex = Math.Clamp(currentIndex + delta, 0, layout.Pages.Count - 1);
+                    targetId = layout.Pages[nextIndex].Id;
+                    break;
+                }
+            }
+
+            if (targetId is null || string.Equals(layout.ActivePageId, targetId, StringComparison.Ordinal)) return;
+            layout.ActivePageId = targetId;
+            changed = true;
+        });
+        return changed;
+    }
 
     internal static PanelDeviceRecord? FindNewestY70(NexusSettings settings)
     {
@@ -1173,6 +1287,63 @@ public sealed class PanelDeviceRegistry
             record.ActivePresetId = target.Id;
             result = PanelPresets.ToResponse(record);
         });
+        return result;
+    }
+
+    /// <summary>Returns a deep copy of <paramref name="presetId"/> for export (capturing live edits when it is active), plus the panel's surface.</summary>
+    public PanelPreset? GetPresetForExport(string id, string presetId, out string? surface)
+    {
+        var record = _store.Load().PanelDevices.GetValueOrDefault(id);
+        surface = record?.Capabilities?.Surface;
+        var preset = record?.Presets?.Find(p => p.Id == presetId);
+        if (record is null || preset is null)
+        {
+            return null;
+        }
+        var snapshot = new PanelPreset { Id = preset.Id, Name = preset.Name };
+        if (record.ActivePresetId == presetId)
+        {
+            PanelPresets.Copy(record, snapshot);
+            PanelPresets.Stamp(record, snapshot);
+        }
+        else
+        {
+            PanelPresets.Copy(preset, snapshot);
+        }
+        return snapshot;
+    }
+
+    /// <summary>Adds an imported preset (deduping its name on clash), activates it, and returns the updated list.</summary>
+    public PanelPresetsResponse? ImportPreset(string id, PanelPreset imported, string name, out bool capped)
+    {
+        PanelPresetsResponse? result = null;
+        var hitCap = false;
+        _store.Update(s =>
+        {
+            if (!s.PanelDevices.TryGetValue(id, out var record))
+            {
+                return;
+            }
+            record.Presets ??= new List<PanelPreset>();
+            if (record.Presets.Count >= PanelPresets.Cap)
+            {
+                hitCap = true;
+                return;
+            }
+            PanelPresets.CaptureActive(record);
+            var uniqueName = Nexus.Service.Profiles.PresetPackage.DedupeName(
+                name,
+                record.Presets.Select(p => p.Name),
+                maxLength: 20);
+            var created = new PanelPreset { Id = Guid.NewGuid().ToString("n"), Name = uniqueName };
+            PanelPresets.Copy(imported, created);
+            created.Apps = null;
+            record.Presets.Add(created);
+            PanelPresets.Copy(created, record, toLive: true);
+            record.ActivePresetId = created.Id;
+            result = PanelPresets.ToResponse(record);
+        });
+        capped = hitCap;
         return result;
     }
 

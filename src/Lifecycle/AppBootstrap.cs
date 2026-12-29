@@ -188,6 +188,7 @@ internal static class AppBootstrap
         BootTimer.Mark("InitializeProfiles: ProfileManager resolved");
         try
         {
+            using var cause = CoolingChangeCause.Begin(CoolingChangeCause.StartupRestore);
             profileManager.Initialize();
         }
         catch (Exception ex)

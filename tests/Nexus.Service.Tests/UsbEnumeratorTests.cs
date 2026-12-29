@@ -77,6 +77,33 @@ public class UsbEnumeratorTests
     }
 
     [Fact]
+    public void Windows_Composite_Device_Node_Replaces_An_Interface_Node_Seen_First()
+    {
+        // Enumeration order is per install; only the device node carries the real serial.
+        var (result, seen) = NewSink();
+        Append(result, seen, @"USB\VID_1B1C&PID_2B18&MI_00\c&336b5ff6&0&0000", busReported: "CORSAIR GALLEON 100 SD", className: "HIDClass");
+        Append(result, seen, @"USB\VID_1B1C&PID_2B18\EA3DCFA2B70CBA", busReported: "CORSAIR GALLEON 100 SD", className: "USB");
+        Append(result, seen, @"USB\VID_1B1C&PID_2B18&MI_01\c&336b5ff6&0&0001", busReported: "CORSAIR GALLEON 100 SD", className: "HIDClass");
+
+        var entry = Assert.Single(result);
+        Assert.Equal("EA3DCFA2B70CBA", entry.Serial);
+        Assert.Equal(@"USB\VID_1B1C&PID_2B18", entry.HardwareId);
+        Assert.Equal("USB", entry.Class);
+    }
+
+    [Fact]
+    public void Windows_Composite_Device_Node_Seen_First_Is_Kept()
+    {
+        var (result, seen) = NewSink();
+        Append(result, seen, @"USB\VID_1B1C&PID_2B18\EA3DCFA2B70CBA", busReported: "CORSAIR GALLEON 100 SD", className: "USB");
+        Append(result, seen, @"USB\VID_1B1C&PID_2B18&MI_00\c&336b5ff6&0&0000", busReported: "CORSAIR GALLEON 100 SD", className: "HIDClass");
+
+        var entry = Assert.Single(result);
+        Assert.Equal("EA3DCFA2B70CBA", entry.Serial);
+        Assert.Equal("USB", entry.Class);
+    }
+
+    [Fact]
     public void Windows_Skips_NonUsb_And_RootHub_Entries()
     {
         var (result, seen) = NewSink();

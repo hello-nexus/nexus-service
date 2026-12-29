@@ -645,7 +645,9 @@ public class DesktopWidgetsMigrationTests
         {
             s.Overlay.MigratedToPanels = true;
             s.Overlay.MigratedRecordId = "r1";
-            s.PanelDevices["r1"] = new PanelDeviceRecord { Id = "r1", DisplayId = Primary, Layout = LayoutWith("a", "b") };
+            var layout = LayoutWith("a");
+            layout.Docked = new PanelWidgetDto { Id = "b", Type = "deck" };
+            s.PanelDevices["r1"] = new PanelDeviceRecord { Id = "r1", DisplayId = Primary, Layout = layout };
         });
 
         m.Run(One());

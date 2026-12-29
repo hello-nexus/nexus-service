@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Peripherals.CorsairLink;
 using Nexus.Service.Peripherals.Hid;
+using Nexus.Service.Platform;
 using Xunit;
 
 namespace Nexus.Service.Tests.CorsairLink;
@@ -29,6 +30,8 @@ public class CorsairLinkHubTakeoverTests
         public bool FirmwareEchoOnce;
         /// <summary>Per-command reply latency; a read shorter than it fails, but the time it waited counts toward the next read.</summary>
         public Func<byte[], int>? ReplyDelayMs;
+        public Func<byte[], int>? ReadReport;
+        public readonly List<int> ReadBudgets = new();
         private bool _hardwareSeen;
         private readonly Dictionary<byte, byte> _resource = new();
         private readonly List<(byte[] Report, int NeedMs)> _responses = new();
@@ -120,6 +123,7 @@ public class CorsairLinkHubTakeoverTests
 
         public int Read(Span<byte> buffer, int timeoutMs)
         {
+            ReadBudgets.Add(timeoutMs);
             byte[] resp;
             lock (_responses)
             {
@@ -133,8 +137,9 @@ public class CorsairLinkHubTakeoverTests
                 resp = head.Report;
                 _responses.RemoveAt(0);
             }
+            var length = ReadReport?.Invoke(resp) ?? resp.Length;
             resp.CopyTo(buffer);
-            return resp.Length;
+            return length;
         }
 
         public bool SetFeature(ReadOnlySpan<byte> report) => true;
@@ -381,6 +386,87 @@ public class CorsairLinkHubTakeoverTests
         Assert.Equal("mode? close0 probe1 probe2 HARD mode?", Join(Sequence(device, before)));
         Assert.Equal(CorsairLinkProtocol.ModeHardware, device.Mode);
         Assert.Empty(device.OpenHandles);
+    }
+
+    private static bool HandBackWarned(CorsairLinkHub hub)
+    {
+        var warned = false;
+        var thread = Environment.CurrentManagedThreadId;
+        void Observe(string line)
+        {
+            if (Environment.CurrentManagedThreadId == thread && line.StartsWith("[corsair] hand-back:", StringComparison.Ordinal))
+                warned = true;
+        }
+        ServiceLog.LineWritten += Observe;
+        try { hub.Detach(handBack: true); }
+        finally { ServiceLog.LineWritten -= Observe; }
+        return warned;
+    }
+
+    [Theory]
+    [InlineData("HARD", 250)]
+    [InlineData("HARD", 251)]
+    [InlineData("HARD", 300)]
+    [InlineData("probe2", 300)]
+    [InlineData("close2", 300)]
+    public void Hand_back_recognizes_the_mode_reply_in_the_first_drain(string delayed, int delay)
+    {
+        var device = new TakeoverHub();
+        using var hub = NewHub(device);
+        Assert.True(hub.Initialize());
+        if (delayed == "close2") device.OpenHandles.Add(2);
+        var before = device.Commands.Count;
+        device.ReadBudgets.Clear();
+        device.ReplyDelayMs = cmd => Name(cmd) == delayed ? delay : 0;
+
+        Assert.False(HandBackWarned(hub));
+
+        Assert.False(hub.ForeignHostSeen);
+        Assert.Equal(delayed == "close2" ? "mode? close0 probe1 probe2 close2 HARD mode?" : "mode? close0 probe1 probe2 HARD mode?",
+            Join(Sequence(device, before)));
+        Assert.Equal(delay == 250 ? 1 : 2, device.ReadBudgets.Count(ms => ms == 50));
+    }
+
+    [Theory]
+    [InlineData("busy")]
+    [InlineData("status")]
+    [InlineData("short")]
+    [InlineData("missing")]
+    [InlineData("software")]
+    [InlineData("foreign")]
+    [InlineData("refused-set")]
+    [InlineData("busy-set")]
+    public void Hand_back_does_not_confirm_an_invalid_displaced_reply(string fault)
+    {
+        var device = new TakeoverHub();
+        using var hub = NewHub(device);
+        Assert.True(hub.Initialize());
+        device.ReplyDelayMs = cmd => Name(cmd) == "HARD" ? 300 : 0;
+        device.ReadReport = report =>
+        {
+            if (device.Mode != CorsairLinkProtocol.ModeHardware) return report.Length;
+            const int status = 1 + CorsairLinkProtocol.ResponseStatusOffset;
+            const int busy = 1 + CorsairLinkProtocol.ResponseBusyOffset;
+            const int echo = 1 + CorsairLinkProtocol.ResponseCommandOffset;
+            if (report[echo] == CorsairLinkProtocol.CmdHardwareMode[0])
+            {
+                if (fault == "refused-set") report[status] = 7;
+                if (fault == "busy-set") report[busy] = 1;
+            }
+            else if (report[echo] == CorsairLinkProtocol.CmdGetMode[0])
+            {
+                if (fault == "busy") report[busy] = 1;
+                if (fault == "status") report[status] = 3;
+                if (fault == "short") return status + 1;
+                if (fault == "missing") return 0;
+                if (fault == "software") report[status + 1] = CorsairLinkProtocol.ModeSoftware;
+                if (fault == "foreign") report[echo] = 0x77;
+            }
+            return report.Length;
+        };
+
+        Assert.True(HandBackWarned(hub));
+        if (fault == "foreign") Assert.True(hub.ForeignHostSeen);
     }
 
     [Fact]

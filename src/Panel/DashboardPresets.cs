@@ -101,6 +101,44 @@ public static class DashboardPresets
         return true;
     }
 
+    public static DashboardPreset? GetForExport(PanelSettings panel, string presetId)
+    {
+        var preset = panel.DashboardPresets?.Find(p => p.Id == presetId);
+        if (preset is null)
+            return null;
+        var layout = panel.DashboardActivePresetId == presetId ? panel.DashboardLayout : preset.Layout;
+        return new DashboardPreset
+        {
+            Id = preset.Id,
+            Name = preset.Name,
+            Layout = PanelPresets.CloneLayout(layout),
+            ExtensionData = UnknownFields.Clone(preset.ExtensionData),
+        };
+    }
+
+    public static bool Import(PanelSettings panel, DashboardPreset imported, string name)
+    {
+        panel.DashboardPresets ??= new List<DashboardPreset>();
+        if (panel.DashboardPresets.Count >= Cap)
+            return false;
+        CaptureActive(panel);
+        var uniqueName = Nexus.Service.Profiles.PresetPackage.DedupeName(
+            name,
+            panel.DashboardPresets.ConvertAll(p => p.Name),
+            maxLength: 20);
+        var created = new DashboardPreset
+        {
+            Id = NewId(),
+            Name = uniqueName,
+            Layout = PanelPresets.CloneLayout(imported.Layout),
+            ExtensionData = UnknownFields.Clone(imported.ExtensionData),
+        };
+        panel.DashboardPresets.Add(created);
+        panel.DashboardLayout = PanelPresets.CloneLayout(created.Layout);
+        panel.DashboardActivePresetId = created.Id;
+        return true;
+    }
+
     private static void CaptureActive(PanelSettings panel)
     {
         var active = panel.DashboardPresets?.Find(p => p.Id == panel.DashboardActivePresetId);

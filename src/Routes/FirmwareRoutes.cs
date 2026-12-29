@@ -8,6 +8,7 @@ using Nexus.Service.Devices.Firmware;
 using Nexus.Service.Models.Devices;
 using Nexus.Service.Peripherals.Hyte.QSeriesCooler;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

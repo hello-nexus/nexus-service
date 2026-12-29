@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -560,5 +561,296 @@ public sealed class AppDataStoreTests : IDisposable
     {
         _store.ArchiveProfilesExcept(new[] { P });
         _store.DeleteProfile("nothing-here");
+    }
+
+    // ---- a save that cannot be read is never written over ----
+
+    private string SavePath(string key = "save") => Path.Combine(_root, "profiles", P, "com.test.app", key + ".json");
+
+    private string WriteRaw(string text, string key = "save")
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(SavePath(key))!);
+        File.WriteAllText(SavePath(key), text);
+        return text;
+    }
+
+    private string KeptDir => Path.Combine(_root, ".kept", P, "com.test.app");
+
+    private string[] KeptCopies(string key = "save") =>
+        Directory.Exists(KeptDir) ? Directory.GetFiles(KeptDir, key + ".json.corrupt-*") : [];
+
+    [Fact]
+    public void A_save_that_cannot_be_opened_fails_every_read_and_write_and_stays_as_it_is()
+    {
+        var original = WriteRaw("""{"revision":7,"updatedAt":"t","data":{"fish":9}}""");
+
+        using (new FileStream(SavePath(), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.Throws<AppDataUnreadableException>(() => _store.Get(P, "com.test.app", "save"));
+            Assert.Throws<AppDataUnreadableException>(() => _store.Put(P, "com.test.app", "save", 0, Json("""{"fish":1}""")));
+            Assert.Throws<AppDataUnreadableException>(() => _store.Import(P, "com.test.app", "save", Json("""{"fish":1}""")));
+            Assert.Throws<AppDataUnreadableException>(() => _store.ReplaceApps(P, Bundle(("com.test.app", "save", "1"))));
+            Assert.Throws<AppDataUnreadableException>(() => _store.ReadProfile(P));
+        }
+
+        Assert.Equal(original, File.ReadAllText(SavePath()));
+        Assert.Empty(KeptCopies());
+        Assert.Equal(7, _store.Get(P, "com.test.app", "save").Revision);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("{\"revision\":7,\"updatedAt\":\"t\",\"data\":{\"fi")]
+    [InlineData("\u0000\u0000\u0000")]
+    [InlineData("{}")]
+    public void A_save_that_is_not_a_document_is_kept_aside_before_a_first_write_replaces_it(string content)
+    {
+        var original = WriteRaw(content);
+
+        Assert.Equal(0, _store.Get(P, "com.test.app", "save").Revision);
+        var put = _store.Put(P, "com.test.app", "save", 0, Json("""{"fish":1}"""));
+
+        Assert.Equal(AppDataStore.PutOutcome.Ok, put.Outcome);
+        Assert.Equal(original, File.ReadAllText(Assert.Single(KeptCopies())));
+        Assert.Contains(Nexus.Service.Persistence.LoadProblems.Snapshot(), p => p.Path == SavePath());
+    }
+
+    [Fact]
+    public void A_kept_copy_is_no_key_and_is_never_exported()
+    {
+        WriteRaw("{ broken");
+        _store.Put(P, "com.test.app", "save", 0, Json("""{"fish":1}"""));
+        Assert.Single(KeptCopies());
+
+        Assert.Equal(new[] { "save" }, _store.ReadProfile(P)["com.test.app"].Keys);
+        for (var i = 1; i < AppDataStore.MaxKeysPerApp; i++)
+        {
+            Assert.Equal(AppDataStore.PutOutcome.Ok, _store.Put(P, "com.test.app", $"k{i}", 0, Json("1")).Outcome);
+        }
+    }
+
+    [Fact]
+    public void A_save_that_is_not_a_document_and_cannot_be_kept_aside_is_never_written_over()
+    {
+        var original = WriteRaw("{ broken");
+        // A directory under every name the copy could take in the next few seconds: the copy fails, a write would not.
+        var now = DateTime.UtcNow;
+        for (var s = -2; s <= 30; s++)
+        {
+            Directory.CreateDirectory(Path.Combine(KeptDir, "save.json.corrupt-" + now.AddSeconds(s).ToString("yyyyMMdd-HHmmss")));
+        }
+
+        Assert.Throws<AppDataUnreadableException>(() => _store.Put(P, "com.test.app", "save", 0, Json("""{"fish":1}""")));
+        Assert.Throws<AppDataUnreadableException>(() => _store.Import(P, "com.test.app", "save", Json("""{"fish":1}""")));
+
+        Assert.Equal(original, File.ReadAllText(SavePath()));
+    }
+
+    [Fact]
+    public void A_kept_copy_outlives_a_replace_and_a_delete_of_its_profile()
+    {
+        var original = WriteRaw("{ broken");
+        _store.Get(P, "com.test.app", "save");
+
+        _store.ReplaceProfile(P, Bundle(("com.other.app", "k", "1")));
+        _store.DeleteProfile(P);
+
+        Assert.False(File.Exists(SavePath()));
+        Assert.Equal(original, File.ReadAllText(Assert.Single(KeptCopies())));
+    }
+
+    [Fact]
+    public void A_save_that_is_not_a_document_moves_aside_and_a_backup_goes_on_without_it()
+    {
+        var original = WriteRaw("{ broken");
+        _store.Put(P, "com.test.app", "other", 0, Json("2"));
+
+        var backup = _store.ReadProfile(P);
+
+        Assert.Equal(new[] { "other" }, backup["com.test.app"].Keys);
+        Assert.False(File.Exists(SavePath()));
+        Assert.Equal(original, File.ReadAllText(Assert.Single(KeptCopies())));
+        Assert.Contains(Nexus.Service.Persistence.LoadProblems.Snapshot(), p => p.Path == SavePath());
+    }
+
+    [Fact]
+    public void A_save_that_cannot_be_opened_is_logged_once_however_often_it_is_asked_for()
+    {
+        WriteRaw("""{"revision":1,"updatedAt":"t","data":1}""");
+        var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        void Collect(string line)
+        {
+            if (line.Contains(SavePath()))
+            {
+                lines.Enqueue(line);
+            }
+        }
+
+        Nexus.Service.Platform.ServiceLog.LineWritten += Collect;
+        try
+        {
+            using (new FileStream(SavePath(), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                for (var i = 0; i < 3; i++)
+                {
+                    Assert.Throws<AppDataUnreadableException>(() => _store.Get(P, "com.test.app", "save"));
+                }
+            }
+        }
+        finally
+        {
+            Nexus.Service.Platform.ServiceLog.LineWritten -= Collect;
+        }
+
+        Assert.Single(lines);
+    }
+
+    [Fact]
+    public void A_save_that_breaks_again_after_reading_fine_is_logged_again()
+    {
+        WriteRaw("""{"revision":1,"updatedAt":"t","data":1}""");
+        void FailOnce()
+        {
+            using var _ = new FileStream(SavePath(), FileMode.Open, FileAccess.Read, FileShare.None);
+            Assert.Throws<AppDataUnreadableException>(() => _store.Get(P, "com.test.app", "save"));
+        }
+
+        FailOnce();
+        Assert.True(AppDataStore.HasLoggedUnreadable(SavePath()));
+        Assert.Equal(1, _store.Get(P, "com.test.app", "save").Revision);
+        // The shared log ring is too small to count lines in while other tests log, so the once-per-failure mark is checked.
+        Assert.False(AppDataStore.HasLoggedUnreadable(SavePath()));
+        FailOnce();
+
+        Assert.True(AppDataStore.HasLoggedUnreadable(SavePath()));
+    }
+
+    [Fact]
+    public async Task The_unreadable_check_skips_an_app_folder_removed_while_it_waited_for_it()
+    {
+        _store.Put(P, "com.test.app", "save", 0, Json("1"));
+        using var held = new System.Threading.ManualResetEventSlim();
+        using var release = new System.Threading.ManualResetEventSlim();
+        var block = true;
+        // Raised inside Put's per-app lock, so the check below waits on that lock after it listed the app.
+        _store.DocumentChanged += (_, _, _) =>
+        {
+            if (!block) return;
+            block = false;
+            held.Set();
+            release.Wait();
+            Directory.Delete(Path.GetDirectoryName(SavePath())!, recursive: true);
+        };
+        var writer = Task.Run(() => _store.Put(P, "com.test.app", "save", 1, Json("2")));
+        held.Wait();
+        Exception? error = null;
+        var checker = new System.Threading.Thread(() =>
+        {
+            try { _store.ThrowIfUnreadable(P); } catch (Exception ex) { error = ex; }
+        });
+        checker.Start();
+        while (checker.IsAlive && (checker.ThreadState & System.Threading.ThreadState.WaitSleepJoin) == 0)
+        {
+            System.Threading.Thread.Yield();
+        }
+
+        release.Set();
+        await writer;
+        checker.Join();
+
+        Assert.Null(error);
+    }
+
+    [Fact]
+    public void A_save_moved_aside_is_kept_byte_for_byte()
+    {
+        var original = new byte[] { 0xEF, 0xBB, 0xBF, (byte)'{', 0xFF, 0xFE, 0xC3, (byte)'"', 0x00, 0x80 };
+        Directory.CreateDirectory(Path.GetDirectoryName(SavePath())!);
+        File.WriteAllBytes(SavePath(), original);
+
+        Assert.Equal(0, _store.Get(P, "com.test.app", "save").Revision);
+
+        Assert.False(File.Exists(SavePath()));
+        Assert.Equal(original, File.ReadAllBytes(Assert.Single(KeptCopies())));
+    }
+
+    [Fact]
+    public void The_notice_names_the_copy_once_a_later_read_could_make_it()
+    {
+        WriteRaw("{ broken");
+        // A directory under every name the copy could take in the next few seconds: the first copy fails.
+        var now = DateTime.UtcNow;
+        var blockers = Enumerable.Range(-2, 33)
+            .Select(s => Path.Combine(KeptDir, "save.json.corrupt-" + now.AddSeconds(s).ToString("yyyyMMdd-HHmmss")))
+            .ToList();
+        blockers.ForEach(b => Directory.CreateDirectory(b));
+        Assert.Throws<AppDataUnreadableException>(() => _store.Get(P, "com.test.app", "save"));
+        Assert.Null(Nexus.Service.Persistence.LoadProblems.Snapshot().Single(p => p.Path == SavePath()).KeptPath);
+
+        blockers.ForEach(b => Directory.Delete(b));
+        _store.Get(P, "com.test.app", "save");
+
+        Assert.False(File.Exists(SavePath()));
+        Assert.Equal(Assert.Single(KeptCopies()), Nexus.Service.Persistence.LoadProblems.Snapshot().Single(p => p.Path == SavePath()).KeptPath);
+    }
+
+    [Fact]
+    public void A_save_moved_aside_is_listed_until_the_app_writes_or_deletes_it_or_a_restore_replaces_the_app()
+    {
+        WriteRaw("{ broken");
+        WriteRaw("{ broken", "other");
+        _store.Get(P, "com.test.app", "save");
+        _store.Get(P, "com.test.app", "other");
+        Assert.Equal(new[] { "other", "save" }, _store.MovedAsideKeys(P)["com.test.app"]);
+        Assert.Empty(_store.MovedAsideKeys(Q));
+
+        _store.Put(P, "com.test.app", "save", 0, Json("1"));
+        Assert.Equal(new[] { "other" }, _store.MovedAsideKeys(P)["com.test.app"]);
+
+        _store.Delete(P, "com.test.app", "other");
+        Assert.Empty(_store.MovedAsideKeys(P));
+
+        WriteRaw("{ broken again");
+        _store.Get(P, "com.test.app", "save");
+        Assert.Single(_store.MovedAsideKeys(P));
+        _store.ReplaceApps(P, new Dictionary<string, Dictionary<string, JsonElement>> { ["com.test.app"] = new() { ["other"] = Json("2") } });
+        Assert.Empty(_store.MovedAsideKeys(P));
+    }
+
+    [Fact]
+    public void A_save_that_cannot_be_marked_as_moved_aside_stays_in_place()
+    {
+        WriteRaw("{ broken");
+        Directory.CreateDirectory(Path.Combine(KeptDir, "save.json.moved"));
+
+        Assert.Throws<AppDataUnreadableException>(() => _store.Get(P, "com.test.app", "save"));
+
+        Assert.True(File.Exists(SavePath()));
+        // The notice must say the save stayed, not that the app started over.
+        Assert.Null(Nexus.Service.Persistence.LoadProblems.Snapshot().Single(p => p.Path == SavePath()).KeptPath);
+
+        Directory.Delete(Path.Combine(KeptDir, "save.json.moved"));
+        _store.Get(P, "com.test.app", "save");
+        Assert.False(File.Exists(SavePath()));
+        Assert.Equal(Assert.Single(KeptCopies()), Nexus.Service.Persistence.LoadProblems.Snapshot().Single(p => p.Path == SavePath()).KeptPath);
+    }
+
+    [Fact]
+    public void The_notice_for_a_save_moved_aside_names_the_app_by_its_manifest_name_or_its_id()
+    {
+        WriteRaw("{ broken");
+        _store.Get(P, "com.test.app", "save");
+        var listed = Nexus.Service.Persistence.LoadProblems.Snapshot().Single(p => p.Path == SavePath());
+        Assert.Equal("com.test.app", listed.AppId);
+
+        var other = new Nexus.Service.Persistence.LoadProblem { Id = "x", File = "settings.json" };
+        var named = Nexus.Service.Routes.LoadProblemRoutes.Named([listed, other], id => id == "com.test.app" ? "Aquarium" : null);
+        var unnamed = Nexus.Service.Routes.LoadProblemRoutes.Named([listed], _ => null);
+
+        Assert.Equal("Aquarium", named[0].AppName);
+        Assert.Equal(listed.KeptPath, named[0].KeptPath);
+        Assert.Null(listed.AppName);
+        Assert.Same(other, named[1]);
+        Assert.Null(unnamed[0].AppName);
     }
 }

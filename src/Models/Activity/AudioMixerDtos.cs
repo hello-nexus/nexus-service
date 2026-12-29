@@ -28,6 +28,10 @@ public sealed class AudioSessionDto
     /// such field) still shows every strip rather than hiding it from the
     /// default-output-filtered mixer.</summary>
     public bool OnDefault { get; set; } = true;
+    /// <summary>0-1 volume on the default render endpoint only, or null when
+    /// the strip has no default-endpoint session or came from an older helper
+    /// build.</summary>
+    public double? DefaultVolume { get; set; }
 }
 
 /// <summary>Well-known strip ids that are not process names.</summary>

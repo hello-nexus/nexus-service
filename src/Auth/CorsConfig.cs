@@ -7,9 +7,10 @@ namespace Nexus.Service.Auth;
 
 /// <summary>
 /// CORS origin allowlist for the local service. The only trusted browser
-/// origins are the bundled SPA on loopback and the hosted web app at
-/// hellonexus.com, which fetches the per-installation token from /pair (itself
-/// loopback-only) and then drives the service from the browser.
+/// origins are the bundled SPA on loopback/LAN and the hosted web app at
+/// my.hellonexus.com. The public marketing site origins (hellonexus.com and
+/// www.hellonexus.com) are deliberately excluded; hosted /r/pair stays purely
+/// navigational (or uses the cloud relay) so no site origin can read /pair.
 ///
 /// Matching is EXACT full-origin string equality (via <c>WithOrigins</c>) -
 /// never substring / prefix / suffix - so a look-alike host such as
@@ -28,8 +29,6 @@ public static class CorsConfig
         {
             $"http://localhost:{httpPort}",
             $"http://127.0.0.1:{httpPort}",
-            "https://hellonexus.com",
-            "https://www.hellonexus.com",
             "https://my.hellonexus.com",
         };
 

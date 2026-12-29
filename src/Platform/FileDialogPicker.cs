@@ -37,6 +37,9 @@ public sealed class FileDialogPickResult
 public interface IFileDialogPicker
 {
     Task<FileDialogPickResult> PickAsync(FileDialogPickMode mode, CancellationToken ct);
+
+    Task<FileDialogPickResult> PickAsync(FileDialogPickMode mode, CancellationToken ct, Nexus.Service.Auth.LoopbackPeerInfo? caller)
+        => PickAsync(mode, ct);
 }
 
 /// <summary>
@@ -68,7 +71,10 @@ public sealed class FileDialogPicker : IFileDialogPicker
         _services = services;
     }
 
-    public async Task<FileDialogPickResult> PickAsync(FileDialogPickMode mode, CancellationToken ct)
+    public Task<FileDialogPickResult> PickAsync(FileDialogPickMode mode, CancellationToken ct)
+        => PickAsync(mode, ct, caller: null);
+
+    public async Task<FileDialogPickResult> PickAsync(FileDialogPickMode mode, CancellationToken ct, Nexus.Service.Auth.LoopbackPeerInfo? caller)
     {
         if (!await _gate.WaitAsync(0, ct))
         {
@@ -79,7 +85,7 @@ public sealed class FileDialogPicker : IFileDialogPicker
         {
             if (OperatingSystem.IsWindows())
             {
-                return await PickWindowsAsync(mode, ct);
+                return await PickWindowsAsync(mode, ct, caller);
             }
 
             if (OperatingSystem.IsMacOS())
@@ -100,7 +106,7 @@ public sealed class FileDialogPicker : IFileDialogPicker
         }
     }
 
-    private async Task<FileDialogPickResult> PickWindowsAsync(FileDialogPickMode mode, CancellationToken ct)
+    private async Task<FileDialogPickResult> PickWindowsAsync(FileDialogPickMode mode, CancellationToken ct, Nexus.Service.Auth.LoopbackPeerInfo? caller)
     {
 #if WINDOWS
         var registry = _services.GetService<Helper.HelperRegistry>();
@@ -109,7 +115,7 @@ public sealed class FileDialogPicker : IFileDialogPicker
             return Fail("user-session helper unavailable");
         }
 
-        var result = await Helper.Domains.FileDialogCommands.PickAsync(registry, mode, ct).ConfigureAwait(false);
+        var result = await Helper.Domains.FileDialogCommands.PickAsync(registry, mode, ct, caller).ConfigureAwait(false);
         if (result.Error is not null)
         {
             return Fail(result.Error);

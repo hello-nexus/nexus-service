@@ -11,12 +11,12 @@ namespace Nexus.Service.Tests;
 public class AuthRequestPolicyTests
 {
     [Fact]
-    public void ExtractBearerOrQueryToken_AcceptsBearerCaseInsensitive()
+    public void ExtractBearerToken_AcceptsBearerCaseInsensitive()
     {
         var ctx = NewContext("GET", "/system/cpu/model");
         ctx.Request.Headers.Authorization = "bearer abc123";
 
-        Assert.Equal("abc123", AuthRequestPolicy.ExtractBearerOrQueryToken(ctx));
+        Assert.Equal("abc123", AuthRequestPolicy.ExtractBearerToken(ctx));
     }
 
     [Fact]

@@ -28,6 +28,18 @@ public sealed class Slv3AioScreenRouteTests : IDisposable
     }
 
     [Fact]
+    public void The_hub_is_wired_to_the_usb_aio_lock_state_and_sleep_blackout_setting()
+    {
+        _ = _factory.Services.GetRequiredService<Nexus.Service.Cooling.Slv3CoolingProvider>();
+        var hub = _factory.Services.GetRequiredService<Slv3Hub>();
+
+        Assert.NotNull(hub.UsbAioLockDark);
+        Assert.False(hub.UsbAioLockDark!());
+        Assert.NotNull(hub.SleepBlackoutEnabled);
+        Assert.True(hub.SleepBlackoutEnabled!());
+    }
+
+    [Fact]
     public async Task A_malformed_mac_is_a_bad_request()
     {
         Assert.Equal(HttpStatusCode.BadRequest, (await _client.GetAsync("/devices/lianli-wireless/aio-screen/nope")).StatusCode);

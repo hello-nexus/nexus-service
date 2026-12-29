@@ -83,7 +83,7 @@ public static class OpenRgbManualDeviceConfig
             var pid = NormalizeHex(e.UsbPid);
             if (!IsValidHexId(vid) || !IsValidHexId(pid))
             {
-                ServiceLog.Warn($"[openrgb-proc] skipping QMK registration '{e.Name}': usb_vid/usb_pid must be 16-bit hex, got '{e.UsbVid}'/'{e.UsbPid}'");
+                ServiceLog.Warn($"[openrgb-proc] skipping QMK registration '{ServiceLog.Redactable("name", e.Name)}': usb_vid/usb_pid must be 16-bit hex, got '{e.UsbVid}'/'{e.UsbPid}'");
                 continue;
             }
             arr.Add((JsonNode)new JsonObject

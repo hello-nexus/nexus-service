@@ -155,6 +155,9 @@ if [ -n "${NEXUS_MAC_SIGN_IDENTITY:-}" ]; then
     fi
     mv "$SIGN_TMP" "$APP/Contents/MacOS/Nexus"
     chmod +x "$APP/Contents/MacOS/Nexus"
+    if [ -f "$APP/Contents/MacOS/nexus-overlay-helper" ]; then
+        codesign --force -s "$NEXUS_MAC_SIGN_IDENTITY" "$APP/Contents/MacOS/nexus-overlay-helper"
+    fi
     echo "Signed: $APP/Contents/MacOS/Nexus ($NEXUS_MAC_SIGN_IDENTITY)"
 fi
 

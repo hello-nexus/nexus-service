@@ -290,6 +290,8 @@ public class PartialLoadTests : IDisposable
         var other = profiles.CreateProfile("Other");
         profiles.CreateProfile("Active");
         File.WriteAllText(ProfileFile(other.Id), "{ garbage");
+        // No good copy left to restore from.
+        File.Delete(ProfileFile(other.Id) + ".bak");
 
         store.Update(s => s.AiIntegration.Port += 1);
         profiles.SaveActiveProfile();
@@ -308,6 +310,8 @@ public class PartialLoadTests : IDisposable
         profiles.CreateProfile("Active");
         var activeBefore = profiles.ActiveProfileId;
         File.WriteAllText(ProfileFile(other.Id), "{ garbage");
+        // No good copy left to restore from.
+        File.Delete(ProfileFile(other.Id) + ".bak");
 
         Assert.Throws<ProfileUnreadableException>(() => profiles.SwitchProfile(other.Id));
 

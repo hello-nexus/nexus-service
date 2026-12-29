@@ -7,6 +7,7 @@ using Nexus.Service.Peripherals.FanLcd;
 using Nexus.Service.Peripherals.JpegPanels;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 

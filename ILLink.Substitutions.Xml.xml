@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  System.Private.Xml embeds XHTML 1.0 and RSS 0.91 DTD/entity files
+  for XmlPreloadedResolver. Nexus never uses XmlPreloadedResolver
+  or DTD expansion; ILC drops these resources at native compile via
+  AddIlcSubstitutions in Nexus.Service.csproj.
+-->
+<linker>
+  <assembly fullname="System.Private.Xml">
+    <resource name="rss-0.91.dtd" action="remove" />
+    <resource name="xhtml-lat1.ent" action="remove" />
+    <resource name="xhtml-special.ent" action="remove" />
+    <resource name="xhtml-symbol.ent" action="remove" />
+    <resource name="xhtml1-frameset.dtd" action="remove" />
+    <resource name="xhtml1-strict.dtd" action="remove" />
+    <resource name="xhtml1-transitional.dtd" action="remove" />
+  </assembly>
+</linker>

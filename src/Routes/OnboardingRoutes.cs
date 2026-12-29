@@ -196,6 +196,7 @@ internal static partial class OnboardingRoutes
             FeaturesReplay = s.FeaturesReplayPending,
             LightingCompleted = s.LightingOnboardingCompleted,
             DismissedHints = new List<string>(s.DismissedOnboardingHints),
+            LianLiAvailableNotice = s.Devices.LianLiAvailableNotice,
         };
     }
 
@@ -234,6 +235,8 @@ public sealed class OnboardingStatusDto
     public bool FeaturesReplay { get; set; }
     public bool LightingCompleted { get; set; }
     public List<string> DismissedHints { get; set; } = new();
+    /// <summary>True when the v34 migration kept this install's Lian Li devices off (<see cref="DevicesSettings.LianLiAvailableNotice"/>).</summary>
+    public bool LianLiAvailableNotice { get; set; }
 }
 
 public sealed class OnboardingHintDismissBody

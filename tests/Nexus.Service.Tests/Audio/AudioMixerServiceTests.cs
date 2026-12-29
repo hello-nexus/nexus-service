@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Nexus.Service.Activity;
 using Nexus.Service.Audio;
 using Nexus.Service.Models.Activity;
@@ -748,6 +751,545 @@ public sealed class AudioMixerServiceTests
         Assert.Equal(new[] { "out-a" }, mixer.ListDevices().OutputOrder);
     }
 
+    [Fact]
+    public void FollowSavesRememberedAppAfterDebounceAndRestoresNewLevelOnReconnect()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("spotify", 0.40, name: "Spotify"));
+        store.Update(s => s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.40, Muted = true });
+
+        // Drag in Windows Volume Mixer: intermediate value coalesces into final settled value.
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.55, name: "Spotify"));
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        Assert.Equal(0.40, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Empty(logs);
+
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.75, name: "Spotify"));
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        Assert.Equal(0.40, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Empty(logs);
+
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        var saved = store.Load().AudioMixer.Levels["spotify"];
+        Assert.Equal(0.75, saved.Volume);
+        Assert.True(saved.Muted);
+        Assert.Equal("Spotify", saved.Name);
+        Assert.Equal(new[] { "[audio-mixer] level saved spotify volume 0.75 source=windows" }, logs);
+
+        // Later disconnect/reconnect restores the updated 0.75 level.
+        sessions.VolumeWrites.Clear();
+        sessions.ReplaceWithEndpoint("");
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 1.00, name: "Spotify"));
+
+        Assert.Equal(new List<(string, double)> { ("spotify", 0.75) }, sessions.VolumeWrites);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void FollowNeverAddsUnrememberedApps()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("chrome", 0.50, name: "Chrome"));
+
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("chrome", 0.80, name: "Chrome"));
+        clock.Advance(TimeSpan.FromSeconds(2));
+
+        Assert.Empty(store.Load().AudioMixer.Levels);
+        Assert.Empty(logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void FollowNeverTracksSystemSounds()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault(AudioMixerIds.SystemSounds, 0.50, name: "System Sounds"));
+        store.Update(s => s.AudioMixer.Levels[AudioMixerIds.SystemSounds] = new AudioMixerLevelDto { Name = "System Sounds", Volume = 0.50 });
+
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault(AudioMixerIds.SystemSounds, 0.80, name: "System Sounds"));
+        clock.Advance(TimeSpan.FromSeconds(2));
+
+        Assert.Equal(0.50, store.Load().AudioMixer.Levels[AudioMixerIds.SystemSounds].Volume);
+        Assert.Empty(logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void FollowIsDisabledWhenStickyLevelsIsFalse()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("spotify", 0.40, name: "Spotify"));
+        store.Update(s =>
+        {
+            s.AudioMixer.StickyLevels = false;
+            s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.40 };
+        });
+
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.75, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(2));
+
+        Assert.Equal(0.40, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Empty(logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void AbsentToPresentRestoresSavedLevelAndKeepsSavedValue()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a");
+        store.Update(s => s.AudioMixer.Levels["game"] = new AudioMixerLevelDto { Name = "Game", Volume = 0.40 });
+
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("game", 1.00, name: "Game"));
+        clock.Advance(TimeSpan.FromSeconds(2));
+
+        Assert.Equal(new List<(string, double)> { ("game", 0.40) }, sessions.VolumeWrites);
+        Assert.Equal(0.40, store.Load().AudioMixer.Levels["game"].Volume);
+        Assert.Empty(logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void EchoSuppressionIgnoresStaleSnapshotAndMidDragWrites()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("spotify", 0.80, name: "Spotify"));
+        store.Update(s => s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.80 });
+
+        // Nexus writes 0.30, then an in-flight stale snapshot carrying 0.80 arrives.
+        mixer.SetVolume("spotify", 0.30, commit: true, "mixer");
+        logs.Clear();
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.80, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(0.30, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Empty(logs);
+
+        // Confirming snapshot arrives at 0.30 and clears suppression without following.
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.30, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(0.30, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Empty(logs);
+
+        // Mid-drag commit:false is never followed even when the snapshot reflects the dragged level.
+        mixer.SetVolume("spotify", 0.60, commit: false, "mixer");
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.60, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.Equal(0.30, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Empty(logs);
+
+        // After echo window expires, a real Windows mixer change is followed.
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.90, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(0.90, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Equal(new[] { "[audio-mixer] level saved spotify volume 0.90 source=windows" }, logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void EchoSuppressionAlsoCoversPresetApplyAndWindowExpiry()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("game", 0.90, name: "Game"));
+        var preset = mixer.SavePreset(new SaveAudioMixerPresetBody
+        {
+            Name = "Quiet",
+            IncludeDevices = false,
+            IncludeMaster = false,
+            Apps = new List<AudioMixerPresetEntryDto> { new() { Id = "game", Name = "Game", Volume = 0.25 } },
+        }).Preset!;
+
+        mixer.ApplyPreset(preset.Id);
+        logs.Clear();
+
+        // Stale snapshot from before ApplyPreset must not overwrite the preset level.
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("game", 0.90, name: "Game"));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(0.25, store.Load().AudioMixer.Levels["game"].Volume);
+        Assert.Empty(logs);
+
+        // Once the echo window expires, a Windows change is followed.
+        clock.Advance(TimeSpan.FromMilliseconds(600));
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("game", 0.50, name: "Game"));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(0.50, store.Load().AudioMixer.Levels["game"].Volume);
+        Assert.Equal(new[] { "[audio-mixer] level saved game volume 0.50 source=windows" }, logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void GraceWindowIgnoresChangesSoonAfterRestoreAndFollowsAfterWindow()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a");
+        store.Update(s => s.AudioMixer.Levels["game"] = new AudioMixerLevelDto { Name = "Game", Volume = 0.40 });
+
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("game", 1.00, name: "Game"));
+        Assert.Equal(new List<(string, double)> { ("game", 0.40) }, sessions.VolumeWrites);
+
+        // Restore confirms, then the game resets itself inside the grace window.
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("game", 0.40, name: "Game"));
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("game", 1.00, name: "Game"));
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(0.40, store.Load().AudioMixer.Levels["game"].Volume);
+        Assert.Empty(logs);
+
+        // Once the grace window has elapsed, a Windows change is followed.
+        clock.Advance(TimeSpan.FromSeconds(1));
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("game", 0.65, name: "Game"));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(0.65, store.Load().AudioMixer.Levels["game"].Volume);
+        Assert.Equal(new[] { "[audio-mixer] level saved game volume 0.65 source=windows" }, logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void OutputSwitchRebaselinesWithoutFollowingAndEnforcesGraceWindow()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("spotify", 0.40, name: "Spotify"));
+        store.Update(s => s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.40 });
+
+        sessions.ReplaceWithEndpoint("out-b", StripWithDefault("spotify", 1.00, name: "Spotify"));
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        sessions.ReplaceWithEndpoint("out-b", StripWithDefault("spotify", 0.85, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(0.40, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Empty(logs);
+
+        // Once the endpoint grace window has elapsed, a Windows change is followed.
+        clock.Advance(TimeSpan.FromSeconds(1));
+        sessions.ReplaceWithEndpoint("out-b", StripWithDefault("spotify", 0.55, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(0.55, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Equal(new[] { "[audio-mixer] level saved spotify volume 0.55 source=windows" }, logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void PendingFollowIsSavedWhenAppExitsDuringDebounce()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("spotify", 0.40, name: "Spotify"));
+        store.Update(s => s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.40 });
+
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.72, name: "Spotify"));
+        clock.Advance(TimeSpan.FromMilliseconds(300));
+        Assert.Equal(0.40, store.Load().AudioMixer.Levels["spotify"].Volume);
+
+        // App closes before the debounce expires: the observed value must be persisted.
+        sessions.ReplaceWithEndpoint("out-a");
+
+        Assert.Equal(0.72, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Equal(new[] { "[audio-mixer] level saved spotify volume 0.72 source=windows" }, logs);
+
+        sessions.VolumeWrites.Clear();
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 1.00, name: "Spotify"));
+        Assert.Equal(new List<(string, double)> { ("spotify", 0.72) }, sessions.VolumeWrites);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void PendingFollowIsSavedOnHelperDisconnectWithoutTreatingEmptyAsLevel()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock(
+            "out-a",
+            StripWithDefault("spotify", 0.40, name: "Spotify"),
+            StripWithDefault("discord", 0.60, name: "Discord"));
+        store.Update(s =>
+        {
+            s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.40 };
+            s.AudioMixer.Levels["discord"] = new AudioMixerLevelDto { Name = "Discord", Volume = 0.60 };
+        });
+
+        sessions.ReplaceWithEndpoint(
+            "out-a",
+            StripWithDefault("spotify", 0.80, name: "Spotify"),
+            StripWithDefault("discord", 0.60, name: "Discord"));
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+
+        // Helper disconnects and pushes an empty snapshot: only spotify's pending follow saves.
+        sessions.ReplaceWithEndpoint("");
+
+        Assert.Equal(0.80, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Equal(0.60, store.Load().AudioMixer.Levels["discord"].Volume);
+        Assert.Equal(new[] { "[audio-mixer] level saved spotify volume 0.80 source=windows" }, logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void PendingFollowIsSavedOnDispose()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("spotify", 0.40, name: "Spotify"));
+        store.Update(s => s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.40 });
+
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.70, name: "Spotify"));
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+        Assert.Equal(0.40, store.Load().AudioMixer.Levels["spotify"].Volume);
+
+        mixer.Dispose();
+
+        Assert.Equal(0.70, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Equal(new[] { "[audio-mixer] level saved spotify volume 0.70 source=windows" }, logs);
+    }
+
+    [Fact]
+    public void WindowsChangeInsideEchoWindowIsFollowedAfterWindowExpires()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("spotify", 0.40, name: "Spotify"));
+        store.Update(s => s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.40 });
+
+        mixer.SetVolume("spotify", 0.30, commit: true, "mixer");
+        logs.Clear();
+
+        // User moves Windows mixer during the echo window and no further snapshots arrive.
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.70, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(0.30, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Empty(logs);
+
+        // Once the echo window expires and the follow debounce settles, the level is saved.
+        clock.Advance(TimeSpan.FromMilliseconds(400));
+        Assert.Equal(0.30, store.Load().AudioMixer.Levels["spotify"].Volume);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(0.70, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Equal(new[] { "[audio-mixer] level saved spotify volume 0.70 source=windows" }, logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void StalePreWriteSnapshotInsideEchoWindowIsNotFollowedOnExpiryOrAppExit()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("spotify", 0.80, name: "Spotify"));
+        store.Update(s => s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.80 });
+
+        mixer.SetVolume("spotify", 0.30, commit: true, "mixer");
+        logs.Clear();
+
+        // Stale pre-write sample arrives inside the echo window; confirming snapshot arrives only after expiry.
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.80, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(2));
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.30, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(2));
+
+        Assert.Equal(0.30, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Empty(logs);
+        mixer.Dispose();
+
+        // Same stale pre-write sample, followed by app exit after expiry before any late confirmation.
+        var (mixer2, sessions2, store2, clock2, logs2) = BuildWithClock("out-a", StripWithDefault("spotify", 0.80, name: "Spotify"));
+        store2.Update(s => s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.80 });
+
+        mixer2.SetVolume("spotify", 0.30, commit: true, "mixer");
+        logs2.Clear();
+
+        clock2.Advance(TimeSpan.FromMilliseconds(200));
+        sessions2.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.80, name: "Spotify"));
+        clock2.Advance(TimeSpan.FromSeconds(2));
+        sessions2.ReplaceWithEndpoint("out-a");
+
+        Assert.Equal(0.30, store2.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Empty(logs2);
+        mixer2.Dispose();
+    }
+
+    [Fact]
+    public void FollowDetectsSinglePercentFloat32Step()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("spotify", 0.50f, name: "Spotify"));
+        store.Update(s => s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.50 });
+
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.51f, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.Equal((double)0.51f, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Equal(new[] { "[audio-mixer] level saved spotify volume 0.51 source=windows" }, logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void PerDeviceReadingUsesDefaultVolumeOnlyAndIgnoresSecondaryEndpoint()
+    {
+        // App has a headset session at 1.00 (cross-endpoint Volume = 1.00) and a default-endpoint session at 0.30.
+        var initial = StripWithDefault("discord", volume: 1.00, defaultVolume: 0.30, name: "Discord");
+        initial.DeviceIds.AddRange(new[] { "out-a", "headset" });
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", initial);
+        store.Update(s => s.AudioMixer.Levels["discord"] = new AudioMixerLevelDto { Name = "Discord", Volume = 0.30 });
+
+        // Closing the headset session drops Volume from 1.00 to 0.30 while DefaultVolume stays 0.30: no follow.
+        var defaultOnly = StripWithDefault("discord", volume: 0.30, defaultVolume: 0.30, name: "Discord");
+        defaultOnly.DeviceIds.Add("out-a");
+        sessions.ReplaceWithEndpoint("out-a", defaultOnly);
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.Equal(0.30, store.Load().AudioMixer.Levels["discord"].Volume);
+        Assert.Empty(logs);
+
+        // With headset back at 1.00 masking Volume, changing DefaultVolume from 0.30 to 0.60 still follows.
+        var changedDefault = StripWithDefault("discord", volume: 1.00, defaultVolume: 0.60, name: "Discord");
+        changedDefault.DeviceIds.AddRange(new[] { "out-a", "headset" });
+        sessions.ReplaceWithEndpoint("out-a", changedDefault);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(0.60, store.Load().AudioMixer.Levels["discord"].Volume);
+        Assert.Equal(new[] { "[audio-mixer] level saved discord volume 0.60 source=windows" }, logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void OldHelperSnapshotWithoutPerDeviceFieldsNeverFollows()
+    {
+        // Old helper omits DefaultVolume (null) and DefaultEndpointId ("").
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("", Strip("spotify", 0.40, name: "Spotify"));
+        store.Update(s => s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.40 });
+
+        sessions.ReplaceWithEndpoint("", Strip("spotify", 0.85, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(2));
+
+        Assert.Equal(0.40, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Empty(logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void RestoreBehaviorIsUnchangedWithPerDeviceSnapshots()
+    {
+        var (mixer, sessions, store, clock, _) = BuildWithClock("out-a", StripWithDefault("discord", 0.40, name: "Discord"));
+
+        // SetMuted on a new entry still saves volume 1.0 and muted true.
+        mixer.SetMuted("discord", true, "mixer");
+        var level = store.Load().AudioMixer.Levels["discord"];
+        Assert.Equal(1.0, level.Volume);
+        Assert.True(level.Muted);
+
+        // Relaunch restores volume 1.0 only (no mute write) on default output only, once.
+        sessions.VolumeWrites.Clear();
+        sessions.MuteWrites.Clear();
+        sessions.DefaultOnlyFlags.Clear();
+        sessions.ReplaceWithEndpoint("out-a");
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("discord", 0.50, name: "Discord"));
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("discord", 0.50, name: "Discord"));
+
+        Assert.Equal(new List<(string, double)> { ("discord", 1.0) }, sessions.VolumeWrites);
+        Assert.Empty(sessions.MuteWrites);
+        Assert.True(Assert.Single(sessions.DefaultOnlyFlags));
+        clock.Advance(TimeSpan.FromSeconds(3));
+        Assert.Equal(1.0, store.Load().AudioMixer.Levels["discord"].Volume);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void WindowsResetWhileAppIsClosedRestoresSavedLevelWithoutFollowing()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("spotify", 1.00, name: "Spotify"));
+        mixer.SetVolume("spotify", 0.40, commit: true, "mixer");
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.40, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(3));
+        sessions.VolumeWrites.Clear();
+        sessions.DefaultOnlyFlags.Clear();
+        logs.Clear();
+
+        sessions.ReplaceWithEndpoint("out-a");
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 1.00, name: "Spotify"));
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 0.40, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(3));
+
+        Assert.Equal(new List<(string, double)> { ("spotify", 0.40) }, sessions.VolumeWrites);
+        Assert.True(Assert.Single(sessions.DefaultOnlyFlags));
+        Assert.Equal(0.40, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Empty(logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void OutputSwitchWhileAppStaysPresentDoesNotRestoreOrFollow()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("spotify", 0.40, name: "Spotify"));
+        store.Update(s => s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.40 });
+
+        sessions.ReplaceWithEndpoint("out-b", StripWithDefault("spotify", 1.00, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(3));
+
+        Assert.Empty(sessions.VolumeWrites);
+        Assert.Equal(0.40, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Empty(logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void OutputSwitchWhenAppReappearsOnNewEndpointRestoresSavedLevel()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("spotify", 0.40, name: "Spotify"));
+        store.Update(s => s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.40 });
+
+        sessions.ReplaceWithEndpoint("out-b");
+        sessions.ReplaceWithEndpoint("out-b", StripWithDefault("spotify", 1.00, name: "Spotify"));
+        clock.Advance(TimeSpan.FromSeconds(3));
+
+        Assert.Equal(new List<(string, double)> { ("spotify", 0.40) }, sessions.VolumeWrites);
+        Assert.True(Assert.Single(sessions.DefaultOnlyFlags));
+        Assert.Equal(0.40, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Empty(logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void AppUpdateIntoNewFolderRestoresSavedLevelWithoutFollowing()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("discord", 0.40, name: "Discord"));
+        store.Update(s => s.AudioMixer.Levels["discord"] = new AudioMixerLevelDto { Name = "Discord", Volume = 0.40 });
+
+        // Strip IDs are keyed by process name, so a relaunch from a new folder
+        // arrives as an absent-to-present edge under the same ID at Windows' default 100%.
+        sessions.ReplaceWithEndpoint("out-a");
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("discord", 1.00, name: "Discord"));
+        clock.Advance(TimeSpan.FromSeconds(3));
+
+        Assert.Equal(new List<(string, double)> { ("discord", 0.40) }, sessions.VolumeWrites);
+        Assert.True(Assert.Single(sessions.DefaultOnlyFlags));
+        Assert.Equal(0.40, store.Load().AudioMixer.Levels["discord"].Volume);
+        Assert.Empty(logs);
+        mixer.Dispose();
+    }
+
+    [Fact]
+    public void WindowsResetWhileAppIsPlayingIsFollowedAfterDebounce()
+    {
+        var (mixer, sessions, store, clock, logs) = BuildWithClock("out-a", StripWithDefault("spotify", 0.40, name: "Spotify"));
+        store.Update(s => s.AudioMixer.Levels["spotify"] = new AudioMixerLevelDto { Name = "Spotify", Volume = 0.40 });
+
+        sessions.ReplaceWithEndpoint("out-a", StripWithDefault("spotify", 1.00, name: "Spotify"));
+        Assert.Empty(sessions.VolumeWrites);
+        Assert.Equal(0.40, store.Load().AudioMixer.Levels["spotify"].Volume);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.Empty(sessions.VolumeWrites);
+        Assert.Equal(1.00, store.Load().AudioMixer.Levels["spotify"].Volume);
+        Assert.Equal(new[] { "[audio-mixer] level saved spotify volume 1.00 source=windows" }, logs);
+        mixer.Dispose();
+    }
+
+    private static AudioSessionDto StripWithDefault(string id, double volume, double? defaultVolume = null, string? name = null) => new()
+    {
+        Id = id,
+        Name = name ?? id,
+        Volume = volume,
+        DefaultVolume = defaultVolume ?? volume,
+        OnDefault = true,
+        Active = true,
+    };
+
+    private static (AudioMixerService Mixer, FakeSessions Sessions, InMemoryConfigStore Store, TestClock Clock, List<string> Logs) BuildWithClock(
+        string defaultEndpointId,
+        params AudioSessionDto[] sessions)
+    {
+        var fake = new FakeSessions();
+        var store = new InMemoryConfigStore();
+        var clock = new TestClock(new DateTimeOffset(2026, 12, 12, 12, 0, 0, TimeSpan.Zero));
+        var logs = new List<string>();
+        var mixer = new AudioMixerService(fake, new FakeVolume(), new FakeDevices(), store, new MultiplexHub(), logs.Add, clock);
+        fake.ReplaceWithEndpoint(defaultEndpointId, sessions);
+        fake.VolumeWrites.Clear();
+        fake.MuteWrites.Clear();
+        fake.DefaultOnlyFlags.Clear();
+        logs.Clear();
+        return (mixer, fake, store, clock, logs);
+    }
+
     private static (AudioMixerService Mixer, FakeSessions Sessions, InMemoryConfigStore Store) Build(
         params AudioSessionDto[] sessions)
     {
@@ -766,6 +1308,7 @@ public sealed class AudioMixerServiceTests
     private sealed class FakeSessions : IAudioSessionProvider
     {
         private List<AudioSessionDto> _sessions = new();
+        private string _defaultEndpointId = "";
 
         public bool Supported { get; set; } = true;
         public List<(string Id, double Volume)> VolumeWrites { get; } = new();
@@ -777,10 +1320,19 @@ public sealed class AudioMixerServiceTests
         public void Replace(params AudioSessionDto[] sessions)
         {
             _sessions = new List<AudioSessionDto>(sessions);
+            _defaultEndpointId = "";
+            SessionsChanged?.Invoke();
+        }
+
+        public void ReplaceWithEndpoint(string defaultEndpointId, params AudioSessionDto[] sessions)
+        {
+            _sessions = new List<AudioSessionDto>(sessions);
+            _defaultEndpointId = defaultEndpointId;
             SessionsChanged?.Invoke();
         }
 
         public IReadOnlyList<AudioSessionDto> GetSessions() => _sessions;
+        public AudioSessionSnapshot GetSnapshot() => new(_sessions, _defaultEndpointId);
         public List<bool> DefaultOnlyFlags { get; } = new();
         public void SetVolume(string id, double volume, bool defaultOnly = false)
         {
@@ -790,6 +1342,57 @@ public sealed class AudioMixerServiceTests
         public void SetMuted(string id, bool muted) => MuteWrites.Add((id, muted));
         public void StartStreaming() { }
         public void StopStreaming() { }
+    }
+
+    private sealed class TestClock : TimeProvider
+    {
+        private readonly object _gate = new();
+        private DateTimeOffset _now;
+        private readonly List<TimerEntry> _timers = new();
+
+        public TestClock(DateTimeOffset start) => _now = start;
+
+        public override DateTimeOffset GetUtcNow() { lock (_gate) { return _now; } }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var entry = new TimerEntry(this, callback, state);
+            entry.Change(dueTime, period);
+            lock (_gate) { _timers.Add(entry); }
+            return entry;
+        }
+
+        public void Advance(TimeSpan delta)
+        {
+            List<TimerEntry> due;
+            lock (_gate)
+            {
+                _now += delta;
+                due = _timers.Where(t => !t.Disposed && t.DueAt is { } at && at <= _now).ToList();
+                foreach (var t in due) t.DueAt = null;
+            }
+            foreach (var t in due) t.Fire();
+        }
+
+        private sealed class TimerEntry(TestClock owner, TimerCallback callback, object? state) : ITimer
+        {
+            public DateTimeOffset? DueAt;
+            public bool Disposed;
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                lock (owner._gate)
+                {
+                    if (Disposed) return false;
+                    DueAt = dueTime == Timeout.InfiniteTimeSpan ? null : owner._now + dueTime;
+                    return true;
+                }
+            }
+
+            public void Fire() => callback(state);
+            public void Dispose() { lock (owner._gate) { Disposed = true; DueAt = null; } }
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+        }
     }
 
     private sealed class FakeDevices : IAudioDeviceProvider

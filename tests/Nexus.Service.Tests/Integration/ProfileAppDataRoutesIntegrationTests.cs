@@ -203,6 +203,24 @@ public sealed class ProfileAppDataRoutesIntegrationTests : IDisposable
     }
 
     [Fact]
+    public async Task Rep_marked_export_leaves_out_the_apps_data_and_keeps_the_rest()
+    {
+        var client = AuthedClient();
+        var id = _profiles.ActiveProfileId;
+        _appData.Put(id, App, "save", 0, J("""{"apiKey":"app-secret-7731"}"""));
+        client.DefaultRequestHeaders.Add("X-Nexus-Assist-Actor", "rep");
+
+        var json = await ExportAsync(client, id);
+
+        Assert.DoesNotContain("app-secret-7731", json);
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal("Default", doc.RootElement.GetProperty("name").GetString());
+        Assert.True(doc.RootElement.TryGetProperty("settings", out _));
+        Assert.False(doc.RootElement.TryGetProperty("appData", out var appData) && appData.TryGetProperty(App, out _));
+        Assert.Contains("app-secret-7731", await ExportAsync(AuthedClient(), id));
+    }
+
+    [Fact]
     public async Task Export_ignores_the_legacy_format_query_and_never_returns_a_zip()
     {
         var client = AuthedClient();

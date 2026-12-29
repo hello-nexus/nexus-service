@@ -183,7 +183,7 @@ internal static class TrayBootstrap
         var pairing = app.Services.GetRequiredService<PanelPhonePairingService>();
         pairing.PairRequestNeedsAttention += notice =>
         {
-            try { Nexus.Service.Notifications.NotificationGate.SendOrHold(() => TrayIcon.ShowPairBalloon(notice.DeviceLabel)); }
+            try { Nexus.Service.Notifications.NotificationGate.SendOrHold(() => TrayIcon.ShowPairBalloon(notice.FormatDisplayLabel())); }
             catch { /* best-effort */ }
         };
         pairing.PairRequestResolved += () =>
@@ -254,7 +254,7 @@ internal static class TrayBootstrap
         var pairing = app.Services.GetRequiredService<PanelPhonePairingService>();
         pairing.PairRequestNeedsAttention += notice =>
         {
-            try { TrayCommands.PairNoticeAsync(helperRegistry, true, notice.DeviceLabel).ObserveFaults(); }
+            try { TrayCommands.PairNoticeAsync(helperRegistry, true, notice.FormatDisplayLabel()).ObserveFaults(); }
             catch (Exception ex) { Console.Error.WriteLine($"[pair-notify] show failed: {ex.Message}"); }
         };
         pairing.PairRequestResolved += () =>
@@ -612,6 +612,22 @@ internal static class TrayBootstrap
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] session refresh on connect failed: {ex.Message}"); }
             try { PushProfiles(); }
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on connect failed: {ex.Message}"); }
+            // Provision this interactive user's scoped Edge fallback profile dir inside
+            // %ProgramData%\Nexus\DashboardEdge\<userSid> on demand (non-inherited ACL).
+            if (sessionUsers.ForSession(conn.SessionId) is { UserId: { Length: > 0 } userSid })
+            {
+                Nexus.Service.Platform.WindowsDirectorySecurity.EnsureUserDashboardEdgeDir(
+                    Nexus.Service.Persistence.NexusDataPaths.NexusRoot(),
+                    userSid,
+                    msg => ServiceLog.Warn(msg));
+            }
+            var updateState = app.Services.GetService<Nexus.Service.Update.UpdateService>()?.Status.State;
+            if (!string.Equals(updateState, "installing", StringComparison.Ordinal)
+                && Nexus.Service.Lifecycle.DashboardReopenFlag.TryConsume(out var reopenRoute))
+            {
+                try { LifecycleCommands.ReopenDashboardAsync(conn, reopenRoute).ObserveFaults(); }
+                catch (Exception ex) { Console.Error.WriteLine($"[helper-sync] dashboard reopen push failed: {ex.Message}"); }
+            }
         };
 
         pm.OnProfileSwitched += () =>
@@ -637,7 +653,17 @@ internal static class TrayBootstrap
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on assignment change failed: {ex.Message}"); }
         }
         app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileAssignmentService>().Changed += PushProfilesQuietly;
-        app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Changed += _ => PushProfilesQuietly();
+        app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Changed += user =>
+        {
+            if (user is { UserId: { Length: > 0 } userSid })
+            {
+                Nexus.Service.Platform.WindowsDirectorySecurity.EnsureUserDashboardEdgeDir(
+                    Nexus.Service.Persistence.NexusDataPaths.NexusRoot(),
+                    userSid,
+                    msg => ServiceLog.Warn(msg));
+            }
+            PushProfilesQuietly();
+        };
 
         trayStore.OnChanged += () =>
         {
@@ -651,9 +677,16 @@ internal static class TrayBootstrap
             catch (Exception ex) { Console.Error.WriteLine($"[helper-sync] {ex.Message}"); }
         };
 
-        helperRegistry.InboundEnvelope += (_, env) =>
+        helperRegistry.InboundEnvelope += (conn, env) =>
         {
             if (env.Type != "service.requestStop") return;
+            var activeConsole = Nexus.Service.Helper.HelperRegistry.ActiveConsoleSessionId();
+            var isConsoleSession = activeConsole > 0 && conn.SessionId == activeConsole;
+            if (!conn.IsVerifiedOwnBinary || (!isConsoleSession && !conn.IsAdmin))
+            {
+                Console.Error.WriteLine($"[helper-sync] requestStop refused for session={conn.SessionId} console={activeConsole} sid={conn.UserSid} own={conn.IsVerifiedOwnBinary} admin={conn.IsAdmin}");
+                return;
+            }
             try { app.Lifetime.StopApplication(); }
             catch (Exception ex) { Console.Error.WriteLine($"[helper-sync] requestStop failed: {ex.Message}"); }
         };

@@ -93,11 +93,16 @@ internal sealed unsafe class UsbDeviceChangeNotifier : IHostedService
                    or CfgMgr32.CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL)
         {
             s_instance?._cache.Invalidate();
+            Nexus.Service.Platform.Displays.TouchPresenceSignal.Raise();
             var link = ReadSymbolicLink(eventData, eventDataSize);
             var device = link.Length > 0 ? $" {link}" : "";
             ServiceLog.Info(action == CfgMgr32.CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL
                 ? $"[usb-notify] usb device arrival{device}; enumeration cache invalidated"
                 : $"[usb-notify] usb device removal{device}; enumeration cache invalidated");
+            if (action == CfgMgr32.CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL)
+            {
+                Nexus.Service.Peripherals.BulkPanels.BulkPipeLiveness.ObserveUsbRemoval(link);
+            }
             Nexus.Service.QSeries.QSeriesUsbSwitchTracker.Shared.Observe(
                 action == CfgMgr32.CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL, link, Nexus.Service.Common.HostClock.MonotonicNow(Nexus.Service.Common.HostClock.Instance));
         }
@@ -111,6 +116,7 @@ internal sealed unsafe class UsbDeviceChangeNotifier : IHostedService
                    or CfgMgr32.CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL)
         {
             Nexus.Service.Conflicts.WindowsDynamicLighting.InvalidateDeviceCountFromBus();
+            Nexus.Service.Platform.Displays.TouchPresenceSignal.Raise();
         }
         return 0;
     }

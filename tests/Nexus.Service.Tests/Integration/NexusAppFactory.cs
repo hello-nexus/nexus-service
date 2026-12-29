@@ -27,6 +27,7 @@ namespace Nexus.Service.Tests.Integration;
 public class NexusAppFactory : WebApplicationFactory<Program>
 {
     private readonly string _configDir;
+    private System.Security.Cryptography.X509Certificates.X509Certificate2? _httpsCert;
     public string ConfigDir => _configDir;
 
     /// <summary>Per-factory settings.json path (temp). Survives for the host's lifetime.</summary>
@@ -89,10 +90,23 @@ public class NexusAppFactory : WebApplicationFactory<Program>
             // below leaves those untouched.
             services.AddSingleton<IStartupFilter, LoopbackRemoteDefaultStartupFilter>();
 
+            // TestServer has no real TCP socket (RemotePort/LocalPort are 0), so
+            // supply a deterministic loopback peer resolver for in-memory tests.
+            // Tests that exercise specific caller identities override ILoopbackPeerResolver.
+            services.RemoveAll<Nexus.Service.Auth.ILoopbackPeerResolver>();
+            services.AddSingleton<Nexus.Service.Auth.ILoopbackPeerResolver, TestServerLoopbackPeerResolver>();
+
             // The request pipeline under test does not depend on any hosted
             // service being started, and they touch hardware/network and add
             // timing nondeterminism - so strip them all.
             services.RemoveAll<IHostedService>();
+
+            // A test build carries no build credential, which hides every /assist route.
+            if (services.Any(d => d.ServiceType == typeof(Nexus.Service.Assist.Session.AssistBuildCredential)))
+            {
+                services.RemoveAll<Nexus.Service.Assist.Session.AssistBuildCredential>();
+                services.AddSingleton(new Nexus.Service.Assist.Session.AssistBuildCredential("test-build-credential"));
+            }
 
             // The IP location lookup would otherwise reach the network from a route.
             services.RemoveAll<Nexus.Service.Platform.Weather.IWeatherProvider>();
@@ -130,6 +144,13 @@ public class NexusAppFactory : WebApplicationFactory<Program>
             services.AddSingleton<Nexus.Service.Mcp.History.IAiEventLog>(
                 new Nexus.Service.Mcp.History.Binary.BinaryAiEventLog(Path.Combine(_configDir, "ai-history")));
 
+            // Provide an isolated per-factory HTTPS cert so remote MCP tests
+            // exercise real TLS binding without touching the user's data dir.
+            services.RemoveAll<Nexus.Service.Security.LocalHttpsCertificateHolder>();
+            _httpsCert?.Dispose();
+            _httpsCert = Nexus.Service.Security.LocalHttpsCertificate.LoadOrCreate(Path.Combine(_configDir, "local-https.pfx"));
+            services.AddSingleton(new Nexus.Service.Security.LocalHttpsCertificateHolder(_httpsCert));
+
             // GetGameSessionsTool pulls the fps session store through the same
             // chain; its default location is the real machine database dir,
             // whose games.dict a running service holds open.
@@ -143,6 +164,8 @@ public class NexusAppFactory : WebApplicationFactory<Program>
         base.Dispose(disposing);
         if (disposing)
         {
+            _httpsCert?.Dispose();
+            _httpsCert = null;
             try { Directory.Delete(_configDir, recursive: true); }
             catch { /* best-effort temp cleanup */ }
         }
@@ -170,5 +193,28 @@ public class NexusAppFactory : WebApplicationFactory<Program>
                 });
                 next(app);
             };
+    }
+
+    private sealed class TestServerLoopbackPeerResolver : Nexus.Service.Auth.ILoopbackPeerResolver
+    {
+        private static readonly Nexus.Service.Auth.LoopbackPeerInfo DefaultPeer = new(
+            Pid: Environment.ProcessId,
+            UserId: OperatingSystem.IsWindows() ? "S-1-5-18" : "0",
+            SessionId: OperatingSystem.IsWindows() ? 0 : -1,
+            IsAdmin: true,
+            IsServiceUser: true,
+            ExecutablePath: Environment.ProcessPath);
+
+        public bool TryResolve(Microsoft.AspNetCore.Http.HttpContext ctx, out Nexus.Service.Auth.LoopbackPeerInfo? peer)
+        {
+            var remote = ctx.Connection.RemoteIpAddress;
+            if (remote is not null && IPAddress.IsLoopback(remote))
+            {
+                peer = DefaultPeer;
+                return true;
+            }
+            peer = null;
+            return false;
+        }
     }
 }

@@ -7,6 +7,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Monitoring.History;
 using Nexus.Service.Platform;
 using Nexus.Service.Serialization;
+using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;
 
@@ -62,7 +63,7 @@ public static class ProcessDetailRoutes
             }
 
             var (killed, failed) = await actions.KillAsync(name);
-            ServiceLog.Info($"[process-actions] kill requested name={name} killed={killed} failed={failed}");
+            ServiceLog.Info($"[process-actions] kill requested name={ServiceLog.Redactable("process", name)} killed={killed} failed={failed}");
             return Results.Ok(new ProcessKillResponse { Error = false, Msg = "Ok", Killed = killed, Failed = failed });
         });
 
@@ -133,7 +134,7 @@ public static class ProcessDetailRoutes
         }
         catch (Exception ex)
         {
-            ServiceLog.Warn($"[process-info] resolve failed for {name}: {ex.Message}");
+            ServiceLog.Warn($"[process-info] resolve failed for {ServiceLog.Redactable("process", name)}: {ServiceLog.RedactableException(ex)}");
             return new ProcessInfoResponse { Supported = false, Name = name };
         }
     }

@@ -58,8 +58,9 @@ public sealed class ConflictLaunchNotifier : BackgroundService
         }
 
         // The unfiltered ids are read first: an app that starts between the two reads then shows up in the list as new, not as running all along.
+        // Background-service-only matches are excluded: TrayBootstrap only announces window apps (IsAppRunning), and a service running at boot must not suppress the notice when the user opens the window app.
         var runningIds = new HashSet<string>(_detector.RunningIds, StringComparer.OrdinalIgnoreCase);
-        var running = _detector.GetConflicts();
+        var running = _detector.GetConflicts().Where(a => !a.ServiceProcessOnly).ToList();
         // Loaded after the scan, which can take a while: a whitelist change landing during it must silence the notice.
         var ui = _store.Load().Ui;
         _tracker.Seed(running.Where(a => _previousRunning.Contains(a.Id)).Select(a => a.Id));

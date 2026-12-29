@@ -100,6 +100,11 @@ public sealed class DeckActionConverter : JsonConverter<DeckAction>
             consumed.Add("target");
             action.Target = targetNum;
         }
+        if (root.TryGetProperty("pageId", out var pageIdEl) && pageIdEl.ValueKind == JsonValueKind.String)
+        {
+            consumed.Add("pageId");
+            action.PageId = pageIdEl.GetString();
+        }
         if (root.TryGetProperty("value", out var valueEl) && valueEl.ValueKind == JsonValueKind.Number &&
             valueEl.TryGetInt32(out var valueNum))
         {
@@ -312,6 +317,11 @@ public sealed class DeckActionConverter : JsonConverter<DeckAction>
         {
             written.Add("target");
             writer.WriteNumber("target", value.Target.Value);
+        }
+        if (value.PageId is not null)
+        {
+            written.Add("pageId");
+            writer.WriteString("pageId", value.PageId);
         }
         if (value.Value is not null)
         {

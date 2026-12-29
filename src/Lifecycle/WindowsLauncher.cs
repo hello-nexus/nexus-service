@@ -92,16 +92,16 @@ internal static class WindowsLauncher
 
             case ServiceState.Stopped:
                 Console.WriteLine("[launcher] service is stopped; starting unprivileged (DACL grant)");
-                // Check the marker before starting the service: ApplyPendingOnStartup
-                // deletes it once applied, so this read must happen while stopped.
-                // For a Pending always-mode marker, the service launches the NSIS
-                // installer on startup, which issues net stop then restarts. Opening
-                // the dashboard before that cycle completes would open against the
-                // old version and then lose the connection mid-session.
-                var pendingVersion = ReadPendingAlwaysModeVersion();
                 if (TryStartService())
                 {
                     EnsureHelperRunning();
+                    // sc.exe start returns when SCM accepts the request, and our
+                    // ServiceMain sets RUNNING as soon as we hand the web app off
+                    // to a worker thread - the port isn't actually bound yet. Wait
+                    // for /ping so we can query /service/pending-update or open the
+                    // dashboard against a ready service.
+                    WaitForPing(TimeSpan.FromSeconds(15));
+                    var pendingVersion = QueryPendingUpdateVersion();
                     if (pendingVersion is not null)
                     {
                         Console.WriteLine("[launcher] pending always-mode install detected; waiting for install cycle");
@@ -111,14 +111,6 @@ internal static class WindowsLauncher
                         WaitForPing(TimeSpan.FromSeconds(20));
                         WindowsUserHelper.CloseUpdaterWindow();
                         Console.WriteLine("[launcher] install cycle complete; opening dashboard");
-                    }
-                    else
-                    {
-                        // sc.exe start returns when SCM accepts the request, and our
-                        // ServiceMain sets RUNNING as soon as we hand the web app off
-                        // to a worker thread - the port isn't actually bound yet. Wait
-                        // for /ping so the browser opens against a ready service.
-                        WaitForPing(TimeSpan.FromSeconds(15));
                     }
                     OpenDashboard();
                     return 0;
@@ -134,38 +126,23 @@ internal static class WindowsLauncher
         }
     }
 
-    // Returns the pending version string when a Pending always-mode update is
-    // ready to install on the next service start, null otherwise. Reads the
-    // marker and settings from disk directly because DI is not available in
-    // the pre-daemon launcher.
-    private static string? ReadPendingAlwaysModeVersion()
+    // Queries the running service over loopback for whether ApplyPendingOnStartup
+    // is currently launching a staged always-mode install. Keeps the user-session
+    // launcher from reading protected %ProgramData%\Nexus files directly.
+    private static string? QueryPendingUpdateVersion()
     {
         try
         {
-            var marker = StagedInstallMarkerStore.Read();
-            if (marker is null || marker.State != StagedInstallMarkerStore.StatePending)
+            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+            var json = http.GetStringAsync($"http://127.0.0.1:{DefaultPort}/service/pending-update").GetAwaiter().GetResult();
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("active", out var activeEl)
+                && activeEl.ValueKind == JsonValueKind.True
+                && doc.RootElement.TryGetProperty("version", out var versionEl))
             {
-                return null;
+                var version = versionEl.GetString();
+                return string.IsNullOrWhiteSpace(version) ? null : version;
             }
-
-            var settingsPath = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                "Nexus",
-                "settings.json");
-
-            if (!File.Exists(settingsPath))
-            {
-                return null;
-            }
-
-            using var doc = JsonDocument.Parse(File.ReadAllText(settingsPath));
-            if (doc.RootElement.TryGetProperty("update", out var updateEl)
-                && updateEl.TryGetProperty("updateMode", out var modeEl)
-                && modeEl.GetString() == "always")
-            {
-                return marker.Version;
-            }
-
             return null;
         }
         catch

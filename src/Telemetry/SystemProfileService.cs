@@ -228,16 +228,13 @@ internal sealed class SystemProfileService : BackgroundService
                 var layout = Nexus.Service.Panel.PanelLayoutSlots.Active(panel);
                 if (layout is null) continue;
                 if (IsSafeToken(layout.Surface)) surfaces.Add(layout.Surface);
-                foreach (var page in layout.Pages)
+                pageCount += layout.Pages.Count;
+                foreach (var w in layout.AllWidgets())
                 {
-                    pageCount++;
-                    foreach (var w in page.Widgets)
-                    {
-                        if (string.IsNullOrWhiteSpace(w.Type)) continue;
-                        widgetCount++;
-                        if (widgetTypes.Count < MaxWidgetTypes && IsReportableWidgetType(w.Type))
-                            widgetTypes.Add(w.Type);
-                    }
+                    if (string.IsNullOrWhiteSpace(w.Type)) continue;
+                    widgetCount++;
+                    if (widgetTypes.Count < MaxWidgetTypes && IsReportableWidgetType(w.Type))
+                        widgetTypes.Add(w.Type);
                 }
             }
         }
@@ -354,13 +351,13 @@ internal sealed class SystemProfileService : BackgroundService
             store.Update(s => s.Telemetry.FleetY70Seen = true);
     }
 
-    // "32 GB DDR5-6000 (...)" -> 32. The first GB figure is the total.
+    // "32 GB DDR5-6000 (...)" -> 32, "1 TB (16 × 64 GB ...)" -> 1024 (GiB). The first figure is the total.
     internal static int? ParseRamGb(string memory)
     {
-        var m = Regex.Match(memory, @"(\d+(?:\.\d+)?)\s*GB", RegexOptions.IgnoreCase);
-        return m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var v)
-            ? (int)Math.Round(v)
-            : null;
+        var m = Regex.Match(memory, @"(\d+(?:\.\d+)?)\s*(TB|GB)", RegexOptions.IgnoreCase);
+        if (!m.Success || !double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var v))
+            return null;
+        return (int)Math.Round(m.Groups[2].Value.Equals("TB", StringComparison.OrdinalIgnoreCase) ? v * 1024 : v);
     }
 
     // Sum the capacity of each drive in "1.82 TB Model + 931 GB Model" (reported

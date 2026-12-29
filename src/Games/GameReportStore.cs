@@ -94,7 +94,7 @@ public sealed class GameReportStore
                 }
                 catch (Exception ex)
                 {
-                    ServiceLog.Warn($"[game-reports] skipped unreadable {Path.GetFileName(path)}: {ex.Message}");
+                    ServiceLog.Warn($"[game-reports] skipped unreadable {ServiceLog.Redactable("path", Path.GetFileName(path))}: {ServiceLog.RedactableException(ex)}");
                 }
             }
         }
@@ -118,6 +118,6 @@ public sealed class GameReportStore
     private static void TryDelete(string path)
     {
         try { File.Delete(path); }
-        catch (Exception ex) { ServiceLog.Warn($"[game-reports] delete failed: {ex.Message}"); }
+        catch (Exception ex) { ServiceLog.Warn($"[game-reports] delete failed: {ServiceLog.RedactableException(ex)}"); }
     }
 }

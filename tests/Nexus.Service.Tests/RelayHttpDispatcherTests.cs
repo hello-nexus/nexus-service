@@ -86,7 +86,7 @@ public sealed class RelayHttpDispatcherTests
         // A route under an allowed prefix WITHOUT .AllowPanel - desktop only.
         app.MapGet(DesktopOnlyRoute, () => Results.Text("desktop-only"));
         // A public route (no auth) to prove a tunneled GET to a real route works.
-        app.MapGet("/ping", () => Results.Text("pong"));
+        app.MapGet("/ping", () => Results.Text("pong")).AllowPublic();
 
         // Start the host first: WebApplication only appends the endpoint-execution
         // terminal to the built pipeline once started, so the capture must prime

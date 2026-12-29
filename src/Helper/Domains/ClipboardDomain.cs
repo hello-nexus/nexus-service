@@ -55,9 +55,9 @@ public static class ClipboardCommands
     /// keystroke stuck on SendInput's Session-0 desktop, so the helper does
     /// both steps itself, in its own session, in one round trip.
     /// </summary>
-    public static async Task<bool> SetTextAndPasteAsync(HelperRegistry registry, string text, CancellationToken ct = default)
+    public static async Task<bool> SetTextAndPasteAsync(HelperRegistry registry, string text, CancellationToken ct = default, Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
     {
-        var conn = registry.GetForConsoleOrAny();
+        var conn = SystemCommands.ResolveTarget(registry, caller, preferConsole: true);
         if (conn is null)
         {
             return false;

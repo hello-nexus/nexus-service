@@ -637,88 +637,232 @@ public class Slv3LightingFrameWriterTests
         Assert.True(tx.SentFrames.Count > countAfterFirst);
     }
 
-    [Theory]
-    [InlineData(1, 132, 1, 700, 30)]
-    [InlineData(1, 142, 1, 747, 30)]
-    [InlineData(1, 143, 2, 1424, 60)]
-    [InlineData(1, 174, 2, 1716, 60)]
-    [InlineData(2, 264, 3, 2642, 60)]
-    [InlineData(4, 528, 4, 5283, 60)]
-    [InlineData(5, 702, 5, 6999, 60)]
-    [InlineData(6, 600, 5, 6120, 60)]
-    [InlineData(7, 720, 5, 7328, 60)]
-    [InlineData(8, 798, 6, 8141, 60)]
-    public void WindowPlan_sizes_the_round_to_half_the_air_budget(int chains, int leds, int stretch, int cycleMs, int frames)
+    private static double[] Estimated(params int[] leds) => leds.Select(l => l * Slv3LightingFrameWriter.EstimatedBytesPerLedFrame).ToArray();
+
+    // Compressed bytes per frame from a window's data packets at its frame count.
+    private static double Measured(int dataPackets, int frames) => dataPackets * Slv3RgbFrame.DataPacketChunk / (double)frames;
+
+    private static double PlanAirPerSecond(IReadOnlyList<double> bytesPerFrame, (int Stretch, double CycleMs, int Frames, bool LatePasses) plan) =>
+        bytesPerFrame.Sum(b => Slv3Hub.WindowAirCost(Slv3LightingFrameWriter.ClampedCompressedBytes(b, plan.Frames), plan.LatePasses)) / (plan.CycleMs / 1000);
+
+    public static TheoryData<double[]> Setups() => new()
     {
-        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
-        Assert.Equal(stretch, plan.Stretch);
-        Assert.Equal(cycleMs, plan.CycleMs, 0);
-        Assert.Equal(frames, plan.Frames);
+        Estimated(26),
+        Estimated(132),
+        Estimated(174),
+        Estimated(132, 132),
+        Estimated(116, 132, 78, 78, 78, 26, 88),
+        Estimated(100, 100, 100, 100, 100, 100, 100, 98),
+        Estimated(174, 174, 174, 174, 174, 174, 174),
+        // The Y70 Strimer chain on a Media GIF: 21 to 42 packet windows at 30 frames.
+        new[] { Measured(21, 30) },
+        new[] { Measured(32, 30) },
+        new[] { Measured(42, 30) },
+        // weebba_'s seven chains on one GIF, typical data packets of 60-frame windows.
+        new[] { Measured(11, 60), Measured(7, 60), Measured(7, 60), Measured(8, 60), Measured(7, 60), Measured(14, 60), Measured(3, 60) },
+    };
+
+    [Theory]
+    [MemberData(nameof(Setups))]
+    public void WindowPlan_keeps_every_pass_of_a_round_within_its_share_of_the_tx_budget(double[] bytesPerFrame)
+    {
+        var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
+        var air = PlanAirPerSecond(bytesPerFrame, plan);
+        Assert.True(air <= Slv3TxBudget.PayloadsPerSecond * Slv3LightingFrameWriter.WindowAirShare + 0.01, $"average air {air:F1}/s");
+        if (plan.Frames == Slv3LightingFrameWriter.LongWindowFrames && plan.LatePasses)
+        {
+            Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) >= 1000);
+            // A window holds more than the round it must outlast.
+            Assert.True(plan.Frames * Slv3LightingFrameWriter.WindowIntervalTicks / 1.6 * plan.Stretch > plan.CycleMs);
+        }
     }
 
     [Theory]
-    [InlineData(1, 132)]
-    [InlineData(1, 60)]
-    public void WindowPlan_keeps_short_windows_when_the_frame_interval_is_not_stretched(int chains, int leds)
+    [MemberData(nameof(Setups))]
+    public void WindowPlan_picks_the_smallest_stretch_that_fits_the_round_and_keeps_a_margin(double[] bytesPerFrame)
     {
-        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
+        var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
+        if (plan.Stretch <= 1) return;
+        var lower = plan.Stretch - 1;
+        var fits = plan.CycleMs <= 750 * 2 * lower && Slv3LightingFrameWriter.WindowMarginMs(lower, plan.Frames, plan.CycleMs, 200) >= 1000;
+        Assert.False(fits);
+    }
+
+    [Fact]
+    public void WindowPlan_slows_a_lone_media_chain_whose_full_uploads_outrun_the_budget_at_full_rate()
+    {
+        var bytesPerFrame = new[] { Measured(36, 30) };
+        var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
+        Assert.Equal((2, 60, true), (plan.Stretch, plan.Frames, plan.LatePasses));
+        // At full rate the chain needed more than the whole budget once late passes count.
+        var fullRate = Slv3Hub.WindowAirCost(bytesPerFrame[0] * 30) / 0.72;
+        Assert.True(fullRate > Slv3TxBudget.PayloadsPerSecond, $"{fullRate:F0}/s");
+    }
+
+    [Fact]
+    public void WindowPlan_fits_seven_media_chains_from_their_measured_windows()
+    {
+        var bytesPerFrame = new[] { Measured(11, 60), Measured(7, 60), Measured(7, 60), Measured(8, 60), Measured(7, 60), Measured(14, 60), Measured(3, 60) };
+        var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
+        Assert.Equal((3, 60, true), (plan.Stretch, plan.Frames, plan.LatePasses));
+        var expectedCycleMs = 7.0 * (Slv3TxBudget.WindowMs + Slv3LightingFrameWriter.UploadTimingSlackMs + 1) / 3;
+        Assert.Equal(expectedCycleMs, plan.CycleMs, 1);
+        var peak = Slv3LightingFrameWriter.PlanPeakAir(bytesPerFrame, plan.Frames, plan.CycleMs, plan.LatePasses);
+        Assert.True(peak <= Slv3TxBudget.PayloadsPerSecond * Slv3LightingFrameWriter.WindowPeakShare, $"peak air {peak}/s");
+    }
+
+    [Fact]
+    public void WindowPlan_prices_132_led_chain_for_clamped_window_from_the_start()
+    {
+        var bytesPerFrame = Estimated(132);
+        Assert.True(bytesPerFrame[0] * Slv3LightingFrameWriter.LongWindowFrames > TinyUz.MaxCompressedLength);
+        var clamped = Slv3LightingFrameWriter.ClampedCompressedBytes(bytesPerFrame[0], Slv3LightingFrameWriter.LongWindowFrames);
+        Assert.Equal(bytesPerFrame[0] * (Slv3LightingFrameWriter.LongWindowFrames / 2), clamped, 6);
+
+        var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
+        Assert.Equal((2, 60, true), (plan.Stretch, plan.Frames, plan.LatePasses));
+        // Priced for the clamped 30-frame window (132 payloads, 1000 + slack + 1 ms spacing), not the 12288-byte cap (232 payloads, 1611 ms).
+        Assert.Equal(Slv3TxBudget.WindowMs + Slv3LightingFrameWriter.UploadTimingSlackMs + 1, plan.CycleMs, 1);
+        Assert.Equal(132, Slv3LightingFrameWriter.PlanPeakAir(bytesPerFrame, plan.Frames, plan.CycleMs, plan.LatePasses));
+    }
+
+    public static TheoryData<string, double[], int, int> PeakAndStretchSetups() => new()
+    {
+        { "Y70 Measured(21,30)", new[] { Measured(21, 30) }, 2, 30 },
+        { "Y70 Measured(22,30)", new[] { Measured(22, 30) }, 2, 30 },
+        { "Y70 Est(132)", Estimated(132), 2, 60 },
+        { "Y70 Measured(32,30)", new[] { Measured(32, 30) }, 2, 60 },
+        { "2ch Est(70,70)", Estimated(70, 70), 3, 60 },
+        { "Customer 7ch GIF", new[] { Measured(11, 60), Measured(7, 60), Measured(7, 60), Measured(8, 60), Measured(7, 60), Measured(14, 60), Measured(3, 60) }, 3, 60 },
+        { "3ch Est(78x3)", Estimated(78, 78, 78), 3, 60 },
+        { "3ch Est(26x3)", Estimated(26, 26, 26), 2, 60 },
+    };
+
+    [Theory]
+    [MemberData(nameof(PeakAndStretchSetups))]
+    public void WindowPlan_keeps_stretch_peak_and_average_within_limits(string name, double[] bytesPerFrame, int maxStretch, int expectedFrames)
+    {
+        var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
+        var peak = Slv3LightingFrameWriter.PlanPeakAir(bytesPerFrame, plan.Frames, plan.CycleMs, plan.LatePasses);
+        var avg = PlanAirPerSecond(bytesPerFrame, plan);
+        Assert.True(plan.Stretch <= maxStretch, $"{name}: stretch {plan.Stretch} > {maxStretch}");
+        Assert.Equal(expectedFrames, plan.Frames);
+        Assert.True(peak <= Slv3TxBudget.PayloadsPerSecond * Slv3LightingFrameWriter.WindowPeakShare, $"{name}: peak {peak} > 162");
+        Assert.True(avg <= Slv3TxBudget.PayloadsPerSecond * Slv3LightingFrameWriter.WindowAirShare + 0.01, $"{name}: avg {avg:F1} > 144");
+    }
+
+    [Theory]
+    [MemberData(nameof(PeakAndStretchSetups))]
+    public void Consecutive_uploads_with_timing_slack_never_exceed_peak_budget_in_any_tx_budget_window(string name, double[] bytesPerFrame, int maxStretch, int expectedFrames)
+    {
+        var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
+        Assert.True(plan.Stretch <= maxStretch, $"{name}: stretch {plan.Stretch} > {maxStretch}");
+        Assert.Equal(expectedFrames, plan.Frames);
+        var costs = bytesPerFrame
+            .Select(b => Slv3Hub.WindowAirCost(Slv3LightingFrameWriter.ClampedCompressedBytes(b, plan.Frames), plan.LatePasses))
+            .OrderByDescending(c => c)
+            .ToArray();
+        var turnMs = plan.CycleMs / costs.Length;
+        long nowMs = 0;
+        var budget = new Slv3TxBudget(new object(), () => nowMs);
+
+        // Worst-case clustering: upload 0 lands as late as UploadTimingSlackMs after nominal t=0,
+        // and subsequent uploads land at their earliest nominal turn boundary i * turnMs.
+        for (var i = 0; i < costs.Length * 2; i++)
+        {
+            var cost = costs[i % costs.Length];
+            var firstCost = Slv3Hub.WindowAirCost(Slv3LightingFrameWriter.ClampedCompressedBytes(bytesPerFrame[0], plan.Frames), latePasses: false);
+            if (i == 0)
+            {
+                nowMs = Slv3LightingFrameWriter.UploadTimingSlackMs;
+                budget.Add(cost);
+            }
+            else
+            {
+                nowMs = (long)Math.Floor(i * turnMs);
+                budget.Add(Math.Min(cost, firstCost));
+                if (cost > firstCost) budget.Add(cost - firstCost);
+            }
+        }
+        var airMax = budget.TakeStats().AirMax;
+        Assert.True(airMax <= Slv3TxBudget.PayloadsPerSecond * Slv3LightingFrameWriter.WindowPeakShare,
+            $"{name}: airMax {airMax} > 162 (turnMs={turnMs:F1})");
+    }
+
+    [Theory]
+    [InlineData(60)]
+    [InlineData(26)]
+    public void WindowPlan_keeps_short_windows_when_the_frame_interval_is_not_stretched(int leds)
+    {
+        var plan = Slv3LightingFrameWriter.WindowPlan(Estimated(leds));
         Assert.Equal(1, plan.Stretch);
         Assert.Equal(Slv3LightingFrameWriter.WindowFrames, plan.Frames);
     }
 
-    [Theory]
-    [InlineData(2, 264)]
-    [InlineData(4, 528)]
-    [InlineData(7, 720)]
-    [InlineData(8, 798)]
-    [InlineData(1, 174)]
-    public void WindowPlan_long_windows_halve_uploads_without_a_longer_frame_interval(int chains, int leds)
+    [Fact]
+    public void WindowPlan_leaves_late_passes_to_spare_air_when_the_round_cannot_keep_its_margin_at_the_longest_interval()
     {
-        var shortStretch = (int)Math.Ceiling(Math.Max(Math.Max(450, (8 * chains + 0.47 * leds) * 10), 150 * chains) / 750);
-        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
-        Assert.Equal(Slv3LightingFrameWriter.LongWindowFrames, plan.Frames);
-        // The margin guard may add one step over the short plan.
-        Assert.True(plan.Stretch <= Math.Min(6, shortStretch + 1));
-        // A window holds more than the round it must outlast, whatever the chain count.
-        var windowMs = plan.Frames * Slv3LightingFrameWriter.WindowIntervalTicks / 1.6 * plan.Stretch;
-        Assert.True(windowMs > plan.CycleMs * 4 / 3);
-    }
-
-    [Theory]
-    [InlineData(1, 143)]
-    [InlineData(1, 174)]
-    [InlineData(2, 264)]
-    [InlineData(4, 528)]
-    [InlineData(5, 702)]
-    [InlineData(6, 600)]
-    [InlineData(7, 720)]
-    [InlineData(8, 798)]
-    public void WindowPlan_long_windows_pick_the_smallest_stretch_that_keeps_average_air_at_half_the_budget_and_a_margin(int chains, int leds)
-    {
-        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
-        Assert.Equal(Slv3LightingFrameWriter.LongWindowFrames, plan.Frames);
-        // Payloads per round (headers plus both data passes) over the round: half the per-second budget.
-        var payloads = 8 * chains + 0.47 * 2 * leds;
-        var averageAir = payloads / (plan.CycleMs / 1000);
-        Assert.True(averageAir <= 100.5, $"average air {averageAir:F0}/s");
-        // The margin a window keeps after its replacement lands.
+        var bytesPerFrame = Estimated(116, 116, 116, 116, 116, 116, 116);
+        var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
+        Assert.Equal((60, false), (plan.Frames, plan.LatePasses));
         Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) >= 1000);
-        // One step lower would not fit the round into 75 percent of the window, or would leave less margin.
-        if (plan.Stretch > 1)
-        {
-            var lower = plan.Stretch - 1;
-            var fits = plan.CycleMs <= 750 * 2 * lower
-                && Slv3LightingFrameWriter.WindowMarginMs(lower, plan.Frames, plan.CycleMs, 200) >= 1000;
-            Assert.False(fits);
-        }
     }
 
     [Fact]
-    public void WindowPlan_for_the_long_setup_is_the_first_long_plan_again()
+    public void New_content_drops_the_chain_size_estimate_and_a_plan_change_keeps_it()
     {
-        var plan = Slv3LightingFrameWriter.WindowPlan(8, 798);
-        Assert.Equal(6, plan.Stretch);
-        Assert.Equal(60, plan.Frames);
+        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = new Slv3LightingFrameWriter.ChainRolling();
+        Assert.True(writer.ResetDivisorIfSizeChanged(mac, st, new Slv3LightingFrameWriter.SizeInputs(7, 132, 30, 1, false), 0));
+        st.BytesPerFrame = 257;
+
+        Assert.True(writer.ResetDivisorIfSizeChanged(mac, st, new Slv3LightingFrameWriter.SizeInputs(7, 132, 60, 2, false), 0));
+        Assert.Equal(257, st.BytesPerFrame);
+
+        Assert.True(writer.ResetDivisorIfSizeChanged(mac, st, new Slv3LightingFrameWriter.SizeInputs(8, 132, 60, 2, false), 0));
+        Assert.Equal(0, st.BytesPerFrame);
+    }
+
+    [Fact]
+    public async Task A_plan_without_late_passes_uploads_windows_without_them()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var full = new byte[30 * 40 * 3];
+        new Random(7).NextBytes(full);
+        hub.TakeLatePassCounts(mac);
+
+        hub.WindowLatePassesPlanned = false;
+        var st = new Slv3LightingFrameWriter.ChainRolling();
+        st.Upload = writer.UploadWindowAsync(mac, st, full, 40, 1001, 1, 53);
+        Assert.True(await st.Upload);
+        Assert.Equal((0, 1), hub.TakeLatePassCounts(mac));
+    }
+
+    [Fact]
+    public async Task A_landed_window_sets_the_chain_size_estimate_and_a_smaller_one_lowers_it_gradually()
+    {
+        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var full = new byte[30 * 40 * 3];
+        new Random(7).NextBytes(full);
+
+        var st = new Slv3LightingFrameWriter.ChainRolling();
+        st.Upload = writer.UploadWindowAsync(mac, st, full, 40, 1001, 1, 53);
+        Assert.True(await st.Upload);
+        st.UploadStretch = 1;
+        st.UploadFirstFrame = 1001;
+        writer.CollectUpload(mac, st);
+        var measured = st.LastCompressedBytes / 30.0;
+        Assert.True(measured > 0);
+        Assert.Equal(measured, st.BytesPerFrame, 6);
+
+        st.Upload = writer.UploadWindowAsync(mac, st, new byte[30 * 40 * 3], 40, 1031, 1, 53);
+        Assert.True(await st.Upload);
+        st.UploadFirstFrame = 1031;
+        writer.CollectUpload(mac, st);
+        Assert.Equal(measured * 0.9, st.BytesPerFrame, 6);
     }
 
     [Fact]
@@ -1108,13 +1252,513 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
-    public async Task A_priority_upload_passes_its_flag_to_the_hub_so_late_passes_ignore_the_air_budget()
+    public void A_recovering_chain_waiting_out_its_pacing_does_not_take_the_turn_from_a_healthy_chain()
+    {
+        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
+        var paced = new Slv3LightingFrameWriter.ChainRolling { Joinable = true, Recovering = true, LastUploadStartMs = 10 };
+        var healthy = new Slv3LightingFrameWriter.ChainRolling { Joinable = true, LastUploadStartMs = 20 };
+        writer._rolling["paced"] = paced;
+        writer._rolling["healthy"] = healthy;
+        Assert.True(writer.IsNextToUpload(healthy, 0));
+
+        paced.ForceResend = true;
+        Assert.True(writer.IsNextToUpload(paced, 0));
+        Assert.False(writer.IsNextToUpload(healthy, 0));
+    }
+
+    [Fact]
+    public async Task A_recovery_upload_from_the_writer_lands_with_its_late_passes()
     {
         var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
         var mac = Convert.ToHexString(FanMac);
-        var st = new Slv3LightingFrameWriter.ChainRolling { UploadPriority = true };
+        var st = new Slv3LightingFrameWriter.ChainRolling { UploadPriority = Slv3UploadPriority.Recovery };
         Assert.True(await writer.UploadWindowAsync(mac, st, new byte[30 * 40 * 3], 40, 1001, 1, 53));
         Assert.Equal((1, 0), hub.TakeLatePassCounts(mac));
+    }
+
+    [Theory]
+    [InlineData(Slv3UploadPriority.Regular)]
+    [InlineData(Slv3UploadPriority.Recovery)]
+    public async Task An_upload_the_air_budget_did_not_admit_keeps_the_chain_window_and_is_not_a_failure(Slv3UploadPriority priority)
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        Slv3TestHub.FillAir(hub, Slv3TxBudget.PayloadsPerSecond);
+        var st = new Slv3LightingFrameWriter.ChainRolling { UploadPriority = priority, WindowFirstFrame = 900, UploadedWindowId = 7 };
+        st.Upload = writer.UploadWindowAsync(mac, st, new byte[30 * 40 * 3], 40, 1001, 1, 53, maxQueueMs: 50);
+        Assert.False(await st.Upload);
+        Assert.Equal(Slv3Hub.WindowUploadResult.NotAdmitted, st.UploadResult);
+
+        writer.CollectUpload(mac, st);
+
+        Assert.Equal(900, st.WindowFirstFrame);
+        Assert.False(st.Failing);
+        Assert.Equal(0, st.DiagFailed);
+        Assert.Equal(priority == Slv3UploadPriority.Recovery, st.ForceResend);
+        Assert.Equal(priority == Slv3UploadPriority.Recovery ? long.MinValue : 7, st.UploadedWindowId);
+    }
+
+    private static readonly Action<string> NoLog = _ => { };
+
+    // The chain reports a window, then reverts: the state the writer's recovery starts from.
+    private static void Revert(Slv3Hub hub, string mac, long atMs)
+    {
+        hub.DeviceWatch.NoteSent(mac, "02080801", atMs - 3_000, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "02080801", atMs - 2_600, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "00000000", atMs, NoLog);
+    }
+
+    private static Slv3LightingFrameWriter.ChainRolling Recovering(Slv3Hub hub, Slv3LightingFrameWriter writer, string mac, long atMs)
+    {
+        Revert(hub, mac, atMs);
+        var st = new Slv3LightingFrameWriter.ChainRolling { UploadedWindowId = 4 };
+        writer.TickRecovery(mac, st, atMs);
+        Assert.True(st.Recovering);
+        return st;
+    }
+
+    [Fact]
+    public void A_revert_enters_recovery_and_queues_a_recovery_priority_window()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        Assert.True(st.ForceResend);
+        Assert.True(st.ForcePriority);
+        Assert.Equal(4, st.RecoveryWindowId);
+    }
+
+    [Fact]
+    public void A_recovering_chain_gets_a_fresh_window_each_interval_until_a_window_echo()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var round = 0; round < 3; round++)
+        {
+            // The armed window starts and is sent; the chain does not echo it.
+            st.ForceResend = false;
+            st.ForcePriority = false;
+            st.RecoverySentMs = 10_000 + round * 10_000;
+            hub.DeviceWatch.NoteSent(mac, $"0208080{round + 2}", (long)st.RecoverySentMs, NoLog);
+
+            writer.TickRecovery(mac, st, st.RecoverySentMs + Slv3DeviceWatch.ResendMinIntervalMs - 1);
+            Assert.False(st.ForceResend);
+            writer.TickRecovery(mac, st, st.RecoverySentMs + Slv3DeviceWatch.ResendMinIntervalMs);
+            Assert.True(st.ForceResend);
+            Assert.True(st.ForcePriority);
+            Assert.True(st.Recovering);
+        }
+
+        hub.DeviceWatch.NoteReported(mac, "02080804", 45_000, NoLog);
+        writer.TickRecovery(mac, st, 45_000);
+        Assert.False(st.Recovering);
+        Assert.False(st.ForceResend);
+    }
+
+    [Fact]
+    public void Exiting_recovery_cancels_an_unstarted_re_arm_and_restores_the_window_id_and_intent()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        st.RecoveryWindowId = 9;
+        hub.DeviceWatch.NoteSent(mac, "02080802", 10_100, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "02080802", 10_300, NoLog);
+
+        writer.TickRecovery(mac, st, 10_300);
+
+        Assert.False(st.Recovering);
+        Assert.False(st.ForceResend);
+        Assert.False(st.ForcePriority);
+        Assert.False(st.IntentPending);
+        Assert.Equal(9, st.UploadedWindowId);
+    }
+
+    [Fact]
+    public void Only_a_sent_recovery_priority_collect_refreshes_the_recovery_pacing()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        void Collect(Slv3UploadPriority priority, Slv3Hub.WindowUploadResult result)
+        {
+            st.UploadPriority = priority;
+            st.UploadResult = result;
+            st.UploadStretch = 1;
+            st.UploadFrames = Slv3LightingFrameWriter.WindowFrames;
+            st.UploadDivisor = 1;
+            st.Upload = Task.FromResult(result == Slv3Hub.WindowUploadResult.Sent);
+            writer.CollectUpload(mac, st);
+        }
+
+        Collect(Slv3UploadPriority.Regular, Slv3Hub.WindowUploadResult.Sent);
+        Collect(Slv3UploadPriority.Recovery, Slv3Hub.WindowUploadResult.Failed);
+        Collect(Slv3UploadPriority.Recovery, Slv3Hub.WindowUploadResult.NotAdmitted);
+        Assert.Equal(0, st.RecoverySentMs);
+
+        Collect(Slv3UploadPriority.Recovery, Slv3Hub.WindowUploadResult.Sent);
+        Assert.True(st.RecoverySentMs > 0);
+    }
+
+    private static void CollectRecovery(Slv3LightingFrameWriter writer, Slv3LightingFrameWriter.ChainRolling st, string mac, Slv3Hub.WindowUploadResult result)
+    {
+        st.UploadPriority = Slv3UploadPriority.Recovery;
+        st.UploadResult = result;
+        st.UploadStretch = 1;
+        st.UploadFrames = Slv3LightingFrameWriter.WindowFrames;
+        st.UploadDivisor = 1;
+        st.Upload = Task.FromResult(result == Slv3Hub.WindowUploadResult.Sent);
+        writer.CollectUpload(mac, st);
+        st.ForceResend = false;
+        st.ForcePriority = false;
+    }
+
+    [Theory]
+    [InlineData(1, 3_000)]
+    [InlineData(3, 3_000)]
+    [InlineData(4, 4_000)]
+    [InlineData(5, 8_000)]
+    [InlineData(6, 16_000)]
+    [InlineData(7, 30_000)]
+    [InlineData(40, 30_000)]
+    public void The_recovery_interval_ladder_is_three_at_base_then_four_eight_sixteen_and_thirty_seconds(int sent, double expectedMs)
+    {
+        Assert.Equal(expectedMs, Slv3LightingFrameWriter.RecoveryIntervalMs(sent));
+    }
+
+    [Fact]
+    public void Unechoed_sent_windows_back_the_next_re_arm_off_along_the_ladder_and_not_admitted_does_not_advance_it()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var sent = 1; sent <= 8; sent++)
+        {
+            CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.NotAdmitted);
+            Assert.Equal(sent - 1, st.RecoverySent);
+            CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+            Assert.Equal(sent, st.RecoverySent);
+
+            var interval = Slv3LightingFrameWriter.RecoveryIntervalMs(sent);
+            writer.TickRecovery(mac, st, st.RecoverySentMs + interval - 1);
+            Assert.False(st.ForceResend);
+            writer.TickRecovery(mac, st, st.RecoverySentMs + interval);
+            Assert.True(st.ForceResend);
+        }
+    }
+
+    [Fact]
+    public void A_revert_while_already_recovering_is_logged_but_does_not_bypass_the_recovery_backoff()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var i = 0; i < 5; i++) CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+        Assert.Equal(5, st.RecoverySent);
+        st.RecoverySentMs = 50_000;
+        var interval = Slv3LightingFrameWriter.RecoveryIntervalMs(st.RecoverySent);
+        Assert.Equal(8_000, interval);
+
+        // Live frame echoes, then the chain reverts again well before the 8 s recovery backoff elapses.
+        var logs = new List<string>();
+        hub.DeviceWatch.NoteSent(mac, "72000001", 51_000, logs.Add, live: true);
+        hub.DeviceWatch.NoteReported(mac, "72000001", 51_500, logs.Add);
+        hub.DeviceWatch.NoteReported(mac, "00000000", 53_500, logs.Add);
+        Assert.Contains(logs, l => l.Contains("[slv3-revert]", StringComparison.Ordinal));
+
+        writer.TickRecovery(mac, st, 53_500);
+        Assert.True(st.Recovering);
+        Assert.False(st.ForceResend);
+        Assert.False(st.ForcePriority);
+        Assert.Equal(5, st.RecoverySent);
+        Assert.False(hub.DeviceWatch.TakeResend(mac));
+
+        writer.TickRecovery(mac, st, 50_000 + interval - 1);
+        Assert.False(st.ForceResend);
+
+        writer.TickRecovery(mac, st, 50_000 + interval);
+        Assert.True(st.ForceResend);
+        Assert.True(st.ForcePriority);
+        Assert.True(st.Recovering);
+    }
+
+    [Fact]
+    public void A_live_echo_after_a_silence_ends_the_backoff_but_not_the_least_interval()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var i = 0; i < 7; i++) CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+        st.RecoverySentMs = 50_000;
+        hub.DeviceWatch.NoteSent(mac, "72000001", 48_000, NoLog, live: true);
+        writer.TickRecovery(mac, st, 51_900);
+        Assert.False(st.ForceResend);
+
+        hub.DeviceWatch.NoteReported(mac, "72000001", 52_000, NoLog);
+        writer.TickRecovery(mac, st, 50_000 + Slv3DeviceWatch.ResendMinIntervalMs - 1);
+        Assert.False(st.ForceResend);
+        Assert.Equal(0, st.RecoverySent);
+        writer.TickRecovery(mac, st, 50_000 + Slv3DeviceWatch.ResendMinIntervalMs);
+        Assert.True(st.ForceResend);
+        Assert.True(st.ForcePriority);
+        Assert.True(st.Recovering);
+    }
+
+    [Fact]
+    public void A_chain_that_echoes_live_frames_all_along_but_ignores_windows_keeps_its_backoff()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var i = 0; i < 7; i++) CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+        st.RecoverySentMs = 50_000;
+        hub.DeviceWatch.NoteSent(mac, "02080811", 50_000, NoLog);
+
+        // The first live frame goes out only once the ignored window has played out.
+        for (var t = 56_000; t < 79_000; t += 1_000)
+        {
+            hub.DeviceWatch.NoteSent(mac, $"72{t:X6}", t, NoLog, live: true);
+            hub.DeviceWatch.NoteReported(mac, $"72{t:X6}", t + 400, NoLog);
+            writer.TickRecovery(mac, st, t + 400);
+            Assert.False(st.ForceResend);
+        }
+        Assert.Equal(7, st.RecoverySent);
+    }
+
+    [Fact]
+    public void Same_tick_window_echo_then_revert_re_enters_recovery_and_revert_then_echo_exits_cleanly()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var i = 0; i < 4; i++) CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+        st.WindowFirstFrame = 900;
+
+        // Window echo followed by a revert before the next TickRecovery must leave old recovery and re-enter fresh.
+        hub.DeviceWatch.NoteSent(mac, "0208080A", 20_000, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "0208080A", 20_100, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "00000000", 20_200, NoLog);
+
+        writer.TickRecovery(mac, st, 20_200);
+        Assert.True(st.Recovering);
+        Assert.Equal(0, st.RecoverySent);
+        Assert.True(st.ForceResend);
+        Assert.True(st.ForcePriority);
+        Assert.Equal(long.MinValue, st.WindowFirstFrame);
+        Assert.Equal(hub.DeviceWatch.WindowEchoCount(mac), st.RecoveryEchoBase);
+
+        // Revert followed by a window echo before TickRecovery clears the stale resend and exits recovery cleanly.
+        st.ForceResend = false;
+        st.ForcePriority = false;
+        hub.DeviceWatch.NoteSent(mac, "0208080B", 30_000, NoLog);
+        hub.DeviceWatch.NoteSent(mac, "72000002", 30_050, NoLog, live: true);
+        hub.DeviceWatch.NoteReported(mac, "72000002", 30_100, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "00000000", 30_200, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "0208080B", 30_300, NoLog);
+
+        writer.TickRecovery(mac, st, 30_300);
+        Assert.False(st.Recovering);
+        Assert.False(st.ForceResend);
+        Assert.False(hub.DeviceWatch.TakeResend(mac));
+    }
+
+    [Fact]
+    public void A_revert_during_recovery_clears_window_coverage_without_forcing_a_resend()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var i = 0; i < 5; i++) CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+        st.RecoverySentMs = 50_000;
+        st.WindowFirstFrame = 900;
+
+        hub.DeviceWatch.NoteSent(mac, "72000001", 51_000, NoLog, live: true);
+        hub.DeviceWatch.NoteReported(mac, "72000001", 51_500, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "00000000", 53_500, NoLog);
+
+        writer.TickRecovery(mac, st, 53_500);
+        Assert.True(st.Recovering);
+        Assert.Equal(long.MinValue, st.WindowFirstFrame);
+        Assert.False(st.ForceResend);
+        Assert.False(st.ForcePriority);
+        Assert.Equal(5, st.RecoverySent);
+    }
+
+    [Fact]
+    public void A_window_slot_echo_ends_recovery_and_the_next_revert_starts_the_ladder_over_while_a_live_report_does_not()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var i = 0; i < 5; i++) CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+        Assert.Equal(5, st.RecoverySent);
+
+        hub.DeviceWatch.NoteSent(mac, "0208080B", 20_000, NoLog, live: true);
+        hub.DeviceWatch.NoteReported(mac, "0208080B", 20_100, NoLog);
+        writer.TickRecovery(mac, st, 20_100);
+        Assert.True(st.Recovering);
+        Assert.Equal(5, st.RecoverySent);
+
+        hub.DeviceWatch.NoteSent(mac, "02080C01", 20_200, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "02080C01", 20_400, NoLog);
+        writer.TickRecovery(mac, st, 20_400);
+        Assert.False(st.Recovering);
+
+        Revert(hub, mac, 60_000);
+        writer.TickRecovery(mac, st, 60_000);
+        Assert.True(st.Recovering);
+        Assert.Equal(0, st.RecoverySent);
+    }
+
+    [Fact]
+    public void The_recovery_diag_line_is_limited_to_every_fifth_sent_window_and_one_per_period()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        // Uploads that fail or are not admitted do not advance RecoverySent, so they log at most once per period.
+        Assert.False(writer.MaybeLogRecovery(mac, st, 10_000 + 1_000));
+        Assert.False(writer.MaybeLogRecovery(mac, st, 10_000 + 29_999));
+        Assert.True(writer.MaybeLogRecovery(mac, st, 10_000 + 30_000));
+        Assert.False(writer.MaybeLogRecovery(mac, st, 10_000 + 31_000));
+
+        st.RecoverySent = 5;
+        Assert.True(writer.MaybeLogRecovery(mac, st, 10_000 + 32_000));
+        Assert.False(writer.MaybeLogRecovery(mac, st, 10_000 + 33_000));
+    }
+
+    [Fact]
+    public void The_chain_description_reports_the_receiver_record_and_echo_state()
+    {
+        var (hub, _, _, _, _, _, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        hub.DeviceWatch.NoteReported(mac, "02080801", 1_000, NoLog);
+        Assert.Contains("idx=02080801", hub.DescribeChain(mac));
+        Assert.Contains("sinceEchoMs=", hub.DescribeChain(mac));
+    }
+
+    [Fact]
+    public void Leaving_recovery_keeps_an_intent_raised_after_the_revert()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        st.IntentPending = true;
+        hub.DeviceWatch.NoteSent(mac, "02080802", 10_100, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "02080802", 10_300, NoLog);
+
+        writer.TickRecovery(mac, st, 10_300);
+
+        Assert.False(st.Recovering);
+        Assert.True(st.IntentPending);
+    }
+
+    [Fact]
+    public void A_watch_reset_ends_recovery_or_rebases_the_echo_count()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var gone = Recovering(hub, writer, mac, 10_000);
+        hub.DeviceWatch.Remove(mac, 11_000, NoLog);
+        writer.TickRecovery(mac, gone, 11_000);
+        Assert.False(gone.Recovering);
+
+        var (hub2, _, _, _, _, writer2, _) = CreateBoundSetup();
+        var st = Recovering(hub2, writer2, mac, 10_000);
+        Assert.Equal(1, st.RecoveryEchoBase);
+        hub2.DeviceWatch.Remove(mac, 11_000, NoLog);
+        hub2.DeviceWatch.NoteSent(mac, "02080803", 11_100, NoLog);
+        writer2.TickRecovery(mac, st, 11_100);
+        Assert.True(st.Recovering);
+        Assert.Equal(0, st.RecoveryEchoBase);
+
+        hub2.DeviceWatch.NoteReported(mac, "02080803", 11_300, NoLog);
+        writer2.TickRecovery(mac, st, 11_300);
+        Assert.False(st.Recovering);
+    }
+
+    [Fact]
+    public void A_window_echo_is_matched_after_more_live_frames_than_the_ring_holds()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        hub.DeviceWatch.NoteSent(mac, "02080850", 10_100, NoLog);
+        for (var i = 0; i < 9; i++)
+        {
+            hub.DeviceWatch.NoteSent(mac, $"0208086{i}", 10_200 + i, NoLog, live: true);
+        }
+        hub.DeviceWatch.NoteReported(mac, "02080850", 10_400, NoLog);
+        Assert.Equal(st.RecoveryEchoBase + 1, hub.DeviceWatch.WindowEchoCount(mac));
+        writer.TickRecovery(mac, st, 10_400);
+        Assert.False(st.Recovering);
+    }
+
+    [Fact]
+    public void A_live_frame_echo_does_not_end_recovery()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        hub.DeviceWatch.NoteSent(mac, "0208080A", 10_100, NoLog, live: true);
+        hub.DeviceWatch.NoteReported(mac, "0208080A", 10_300, NoLog);
+        writer.TickRecovery(mac, st, 10_300);
+        Assert.True(st.Recovering);
+    }
+
+    [Fact]
+    public void No_recovery_window_starts_or_is_armed_during_a_busy_spell_and_one_is_never_in_flight_twice()
+    {
+        var now = 1_000_000 * TimeSpan.TicksPerMillisecond;
+        var (hub, net, _) = Slv3TestHub.CreateConnected(() => now / TimeSpan.TicksPerMillisecond);
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 1 });
+        Assert.True(hub.DriveTick());
+        var store = new InMemoryConfigStore();
+        var identify = new Np50IdentifyTracker();
+        var writer = new Slv3LightingFrameWriter(new LightingEngine(), hub, store, identify, new Slv3LightingDeviceProvider(hub, store, identify), () => now);
+        var mac = Convert.ToHexString(FanMac);
+        var ms = now / TimeSpan.TicksPerMillisecond;
+        var st = Recovering(hub, writer, mac, ms);
+
+        SpellOn(hub, net, ref now);
+        // The armed window from the revert is held, and a new one is not armed.
+        Assert.True(writer.HoldUploadForBusy(mac, st));
+        st.ForceResend = false;
+        writer.TickRecovery(mac, st, now / TimeSpan.TicksPerMillisecond);
+        Assert.False(st.ForceResend);
+
+        // Off the spell: a window in flight or queued blocks the next one, and a free chain gets one.
+        net.RxBusy = false;
+        now += 1_000 * TimeSpan.TicksPerMillisecond;
+        Assert.True(hub.PollTick());
+        Assert.False(hub.TxThrottled);
+        var later = now / TimeSpan.TicksPerMillisecond;
+        // The spell's end asks every chain for a replay resend; recovery owns this chain, so it must not take it.
+        st.ForceResend = false;
+        st.Upload = new TaskCompletionSource<bool>().Task;
+        writer.TickRecovery(mac, st, later);
+        Assert.False(st.ForceResend);
+        st.Upload = null;
+        writer.TickRecovery(mac, st, later);
+        Assert.True(st.ForceResend);
+    }
+
+    [Fact]
+    public async Task A_not_admitted_recovery_window_retries_without_failing_the_chain()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        Slv3TestHub.FillAir(hub, Slv3TxBudget.PayloadsPerSecond);
+        var st = Recovering(hub, writer, mac, 10_000);
+        st.UploadPriority = Slv3UploadPriority.Recovery;
+        st.Upload = writer.UploadWindowAsync(mac, st, new byte[30 * 40 * 3], 40, 1001, 1, 53, maxQueueMs: 50);
+        Assert.False(await st.Upload);
+        writer.CollectUpload(mac, st);
+        Assert.True(st.Recovering);
+        Assert.True(st.ForceResend);
+        Assert.False(st.Failing);
+        Assert.Equal(0, st.DiagFailed);
     }
 
     [Fact]
@@ -1381,17 +2025,41 @@ public class Slv3LightingFrameWriterTests
     [Fact]
     public void The_busy_defer_deadline_leaves_a_render_wait_an_upload_a_turn_and_the_plan_margin()
     {
-        // The 8-chain plan's turn, the render lead and the assumed upload.
-        var deadline = Slv3LightingFrameWriter.BusyDeferDeadlineMs(727, 150, 727);
-        Assert.Equal(727 + 100 + 200 + 727 + 1000, deadline);
+        // The seven-chain Media plan's turn, the render lead and the assumed upload.
+        var plan = Slv3LightingFrameWriter.WindowPlan(new[] { Measured(11, 60), Measured(7, 60), Measured(7, 60), Measured(8, 60), Measured(7, 60), Measured(14, 60), Measured(3, 60) });
+        var turn = plan.CycleMs / 7;
+        var deadline = Slv3LightingFrameWriter.BusyDeferDeadlineMs(turn, 150, turn);
+        Assert.Equal(turn + 100 + 200 + turn + 1000, deadline, 6);
         // A slower observed upload raises it.
-        Assert.Equal(deadline + 300, Slv3LightingFrameWriter.BusyDeferDeadlineMs(727, 500, 727));
-        // At the 8-chain plan a turn arrives with more window left than the deadline, so a deferral has room and still leaves a retry.
-        var plan = Slv3LightingFrameWriter.WindowPlan(8, 798);
+        Assert.Equal(deadline + 300, Slv3LightingFrameWriter.BusyDeferDeadlineMs(turn, 500, turn), 6);
+        // A turn arrives with more window left than the deadline, so a deferral has room and still leaves a retry.
         var turnWindowRemainingMs = Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) + 400;
         Assert.True(turnWindowRemainingMs > deadline);
         // A released chain keeps a full retry: the deadline is at least what one retry takes.
-        Assert.True(deadline >= 727 + 100 + 200 + 727);
+        Assert.True(deadline >= turn + 100 + 200 + turn);
+    }
+
+    [Fact]
+    public void Seven_chain_plan_holds_continuation_uploads_and_keeps_chain_covered_during_a_busy_spell()
+    {
+        var now = 1_000_000 * TimeSpan.TicksPerMillisecond;
+        var (hub, net, _) = Slv3TestHub.CreateConnected(() => now / TimeSpan.TicksPerMillisecond);
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 1 });
+        Assert.True(hub.DriveTick());
+        var store = new InMemoryConfigStore();
+        var identify = new Np50IdentifyTracker();
+        var writer = new Slv3LightingFrameWriter(new LightingEngine(), hub, store, identify, new Slv3LightingDeviceProvider(hub, store, identify), () => now);
+        for (var i = 0; i < 8; i++)
+        {
+            var utc = 1_000_000.0 + i * 250;
+            writer._clock.Add((utc, 5_000 + 1.6002 * utc));
+        }
+
+        SpellOn(hub, net, ref now);
+        var mac = Convert.ToHexString(FanMac);
+        var st = new Slv3LightingFrameWriter.ChainRolling { WindowFirstFrame = 0 };
+        Assert.True(writer.HoldUploadForBusy(mac, st));
+        Assert.True(writer.ChainCovered(st, 1_001_000));
     }
 
     [Fact]

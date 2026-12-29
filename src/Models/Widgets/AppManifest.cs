@@ -285,6 +285,14 @@ public sealed class AppManifestCapabilities
     public bool Audio { get; set; }
 
     /// <summary>
+    /// Opt-in Remote Assist entry-point capability (PLAN.md Section 7.1-7.2).
+    /// Requires a verified Marketplace StoreSignature, explicit user approval
+    /// (including approve-on-update when newly added), and a brand in nexus-api.
+    /// </summary>
+    [JsonPropertyName("support.assist")]
+    public bool SupportAssist { get; set; }
+
+    /// <summary>
     /// Opt-in Tier 2 capability. When <c>true</c>, the bundle must ship
     /// a <c>worker.js</c> alongside the manifest; the host spawns a Web
     /// Worker per widget instance and exposes the <c>nexus.*</c> API there.

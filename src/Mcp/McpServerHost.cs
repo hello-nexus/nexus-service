@@ -10,12 +10,15 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Nexus.Service.Auth;
 using Nexus.Service.Persistence;
+using Nexus.Service.Security;
 
 namespace Nexus.Service.Mcp;
 
@@ -44,14 +47,16 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
 
     private readonly IConfigStore _store;
     private readonly McpToolRegistry _registry;
+    private readonly LocalHttpsCertificateHolder? _tlsCertificate;
     private readonly bool _testHost;
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private WebApplication? _app;
 
-    public McpServerHost(IConfigStore store, McpToolRegistry registry)
+    public McpServerHost(IConfigStore store, McpToolRegistry registry, LocalHttpsCertificateHolder? tlsCertificate = null)
     {
         _store = store;
         _registry = registry;
+        _tlsCertificate = tlsCertificate;
         _testHost = Environment.GetEnvironmentVariable("NEXUS_TEST_HOST") == "1";
     }
 
@@ -60,6 +65,8 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
     public string? LastError { get; private set; }
     /// <summary>True while the running listener is bound to all interfaces rather than loopback.</summary>
     public bool BoundRemote { get; private set; }
+    /// <summary>True while the running listener is serving TLS (pinned local HTTPS certificate).</summary>
+    public bool BoundHttps { get; private set; }
 
     /// <summary>
     /// NEXUS_TEST_HOST hosts skip autostart entirely - the integration suite
@@ -99,6 +106,11 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
         WebApplication? app = null;
         try
         {
+            var remoteCert = allowRemote ? _tlsCertificate?.Certificate : null;
+            if (allowRemote && remoteCert is null)
+            {
+                throw new InvalidOperationException("Remote MCP requires the local HTTPS certificate, which is unavailable.");
+            }
             if (allowRemote && port != 0)
             {
                 ProbeLoopbackFree(IPAddress.Loopback, port);
@@ -113,7 +125,15 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             {
                 if (allowRemote)
                 {
-                    k.ListenAnyIP(port);
+                    // Remote MCP carries a bearer token over the LAN, so other machines
+                    // get TLS only; loopback peers keep the plain address local AI tools use.
+                    k.ListenAnyIP(port, o =>
+                    {
+                        ConnectionDelegate? plainHttp = null;
+                        o.Use(tls => ctx => RouteByPeerAsync(ctx, tls, plainHttp!));
+                        o.UseHttps(remoteCert!);
+                        o.Use(http => plainHttp = http);
+                    });
                 }
                 else
                 {
@@ -136,6 +156,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
 
             _app = app;
             BoundRemote = allowRemote;
+            BoundHttps = allowRemote;
             Running = true;
             LastError = null;
         }
@@ -157,7 +178,53 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             Running = false;
             BoundPort = null;
             BoundRemote = false;
+            BoundHttps = false;
         }
+    }
+
+    /// <summary>Loopback peers not opening with a TLS record go straight to HTTP; all others must complete TLS.</summary>
+    internal static async Task RouteByPeerAsync(ConnectionContext ctx, ConnectionDelegate tls, ConnectionDelegate plainHttp)
+    {
+        if (!IsLoopbackPeer(ctx.RemoteEndPoint))
+        {
+            await tls(ctx).ConfigureAwait(false);
+            return;
+        }
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ctx.ConnectionClosed);
+        timeout.CancelAfter(FirstByteTimeout);
+        System.IO.Pipelines.ReadResult read;
+        try
+        {
+            read = await ctx.Transport.Input.ReadAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        var buffer = read.Buffer;
+        if (buffer.IsEmpty)
+        {
+            ctx.Transport.Input.AdvanceTo(buffer.Start);
+            return;
+        }
+        var isTls = buffer.FirstSpan[0] == TlsHandshakeRecordType;
+        ctx.Transport.Input.AdvanceTo(buffer.Start);
+        await (isTls ? tls(ctx) : plainHttp(ctx)).ConfigureAwait(false);
+    }
+
+    private const byte TlsHandshakeRecordType = 0x16;
+
+    // Matches Kestrel's default TLS handshake timeout.
+    private static readonly TimeSpan FirstByteTimeout = TimeSpan.FromSeconds(10);
+
+    internal static bool IsLoopbackPeer(EndPoint? remote)
+    {
+        if (remote is not IPEndPoint ip)
+        {
+            return false;
+        }
+        var address = ip.Address.IsIPv4MappedToIPv6 ? ip.Address.MapToIPv4() : ip.Address;
+        return IPAddress.IsLoopback(address);
     }
 
     /// <summary>
@@ -212,6 +279,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
         Running = false;
         BoundPort = null;
         BoundRemote = false;
+        BoundHttps = false;
         try
         {
             await app.StopAsync().ConfigureAwait(false);
@@ -226,6 +294,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
 
     private async Task HandlePostAsync(HttpContext ctx)
     {
+        using var cause = Cooling.CoolingChangeCause.Begin(Cooling.CoolingChangeCause.Assistant);
         var origin = ctx.Request.Headers.Origin.ToString();
         if (!string.IsNullOrEmpty(origin) && !IsLoopbackOrigin(origin))
         {

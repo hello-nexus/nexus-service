@@ -237,35 +237,6 @@ public sealed class TemperatureSource
     public bool FanProbe { get; set; }
 }
 
-// ----- Device warnings (AmpScale / device-count / LED-count overloads) -----
-
-/// <summary>
-/// A single warning surfaced by a cooling device (NP50 AmpScale today,
-/// other hubs later). Frontend renders these as toasts + per-device badges.
-/// </summary>
-public sealed class CoolingWarning
-{
-    /// <summary>Owning device id, e.g. "np50:1A2B3C".</summary>
-    public string DeviceId { get; set; } = "";
-
-    /// <summary>Port label the warning applies to, or null for device-level warnings.</summary>
-    public string? Port { get; set; }
-
-    /// <summary>Machine-readable code, e.g. "current_overflow" | "led_count_exceeded" | "device_count_exceeded".</summary>
-    public string Code { get; set; } = "";
-
-    /// <summary>Human-readable message suitable for UI display.</summary>
-    public string Message { get; set; } = "";
-
-    /// <summary>"info" | "warning" | "error". Drives toast/badge styling.</summary>
-    public string Severity { get; set; } = "warning";
-}
-
-public sealed class GetCoolingWarningsResponse : ApiResponse
-{
-    public List<CoolingWarning> Warnings { get; set; } = new();
-}
-
 public sealed class GetCurvesResponse : ApiResponse
 {
     public double GlobalSpeedModifier { get; set; } = 1.0;

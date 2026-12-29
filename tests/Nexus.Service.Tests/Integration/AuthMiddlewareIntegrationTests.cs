@@ -394,7 +394,9 @@ public sealed class AuthMiddlewareIntegrationTests : IClassFixture<NexusAppFacto
             c.Connection.RemoteIpAddress = IPAddress.Loopback;
         });
 
-        Assert.Equal(StatusCodes.Status403Forbidden, ctx.Response.StatusCode);
+        // Global Host allowlist rejects foreign DNS-rebinding Host headers at
+        // the front of the pipeline with 400 before /pair runs.
+        Assert.Equal(StatusCodes.Status400BadRequest, ctx.Response.StatusCode);
     }
 
     [Fact]
@@ -409,7 +411,9 @@ public sealed class AuthMiddlewareIntegrationTests : IClassFixture<NexusAppFacto
             c.Connection.RemoteIpAddress = IPAddress.Loopback;
         });
 
-        Assert.Equal(StatusCodes.Status401Unauthorized, ctx.Response.StatusCode);
+        // Global Host allowlist rejects foreign DNS-rebinding Host headers at
+        // the front of the pipeline with 400 before desktop-token auth runs.
+        Assert.Equal(StatusCodes.Status400BadRequest, ctx.Response.StatusCode);
     }
 
     [Fact]

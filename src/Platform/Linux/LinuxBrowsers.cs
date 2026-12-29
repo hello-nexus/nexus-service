@@ -16,14 +16,9 @@ namespace Nexus.Service.Platform.Linux;
 internal static class LinuxBrowsers
 {
     // Distro repacks and third-party forks that are Chromium underneath and drive
-    // --app --kiosk the same way; resolved by name since their install prefix varies.
-    private static readonly string[] BinaryNames =
-    {
-        "chromium", "chromium-browser", "chromium-freeworld", "ungoogled-chromium",
-        "google-chrome", "google-chrome-stable", "brave", "brave-browser",
-        "microsoft-edge", "microsoft-edge-stable", "vivaldi", "vivaldi-stable",
-        "thorium-browser", "helium",
-    };
+    // --app --kiosk the same way; sourced from DesktopBrowserCatalog so launcher
+    // and caller-identity allowlist stay in sync.
+    private static readonly string[] BinaryNames = DesktopBrowserCatalog.LinuxChromiumBinaryNames;
 
     /// <summary>Where to look for those names. The daemon's PATH is systemd's minimal
     /// one, so user-scope and package-manager prefixes are listed, not inherited.</summary>
@@ -79,15 +74,14 @@ internal static class LinuxBrowsers
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             ".local", "share", "flatpak", "exports", "bin");
         const string sysFlatpakBin = "/var/lib/flatpak/exports/bin";
-        var curated = new[]
+        var curated = new List<string>();
+        foreach (var id in DesktopBrowserCatalog.LinuxChromiumFlatpakIds)
         {
-            Path.Combine(userFlatpakBin, "org.chromium.Chromium"),
-            sysFlatpakBin + "/org.chromium.Chromium",
-            Path.Combine(userFlatpakBin, "com.google.Chrome"),
-            sysFlatpakBin + "/com.google.Chrome",
-            Path.Combine(userFlatpakBin, "com.brave.Browser"),
-            sysFlatpakBin + "/com.brave.Browser",
-            sysFlatpakBin + "/com.microsoft.Edge",
+            curated.Add(Path.Combine(userFlatpakBin, id));
+            curated.Add(sysFlatpakBin + "/" + id);
+        }
+        curated.AddRange(new[]
+        {
             "/usr/bin/chromium",
             "/usr/bin/chromium-browser",
             "/usr/bin/google-chrome",
@@ -96,7 +90,7 @@ internal static class LinuxBrowsers
             // symlink, so nothing above matches on a stock install.
             "/snap/bin/chromium",
             "/snap/bin/brave",
-        };
+        });
         return Candidates(curated, SearchDirs(), BinaryNames);
     }
 
@@ -111,18 +105,11 @@ internal static class LinuxBrowsers
 
     public static string? FindChromium() => FirstExisting(ChromiumFamily());
 
-    private static readonly string[] FirefoxNames = { "firefox", "firefox-esr" };
+    private static readonly string[] FirefoxNames = DesktopBrowserCatalog.LinuxFirefoxNames;
 
-    internal static readonly string[] FirefoxForkNames =
-    {
-        "zen-browser", "zen", "librewolf", "floorp", "cachy-browser", "waterfox",
-    };
+    internal static readonly string[] FirefoxForkNames = DesktopBrowserCatalog.LinuxFirefoxForkNames;
 
-    internal static readonly string[] FirefoxForkFlatpakIds =
-    {
-        "app.zen_browser.zen", "io.gitlab.librewolf-community", "one.ablaze.floorp",
-        "net.waterfox.waterfox",
-    };
+    internal static readonly string[] FirefoxForkFlatpakIds = DesktopBrowserCatalog.LinuxFirefoxForkFlatpakIds;
 
     /// <summary>Kiosk fallback when no Chromium-family browser exists: Firefox first, then its forks.</summary>
     public static string[] FirefoxFamily()
@@ -154,13 +141,14 @@ internal static class LinuxBrowsers
         var userFlatpakBin = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             ".local", "share", "flatpak", "exports", "bin");
-        var curated = new[]
+        var curated = new List<string>();
+        foreach (var id in DesktopBrowserCatalog.LinuxFirefoxFlatpakIds)
         {
-            Path.Combine(userFlatpakBin, "org.mozilla.firefox"),
-            SysFlatpakBin + "/org.mozilla.firefox",
-            "/usr/bin/firefox",
-            "/snap/bin/firefox",
-        };
+            curated.Add(Path.Combine(userFlatpakBin, id));
+            curated.Add(SysFlatpakBin + "/" + id);
+        }
+        curated.Add("/usr/bin/firefox");
+        curated.Add("/snap/bin/firefox");
         return Candidates(curated, SearchDirs(), FirefoxNames);
     }
 
@@ -209,8 +197,11 @@ internal static class LinuxBrowsers
         list.Add(new Launcher("/usr/bin/kde-open", Array.Empty<string>(), false));
         list.Add(new Launcher("/usr/bin/gio", new[] { "open" }, false));
         // Last resort: Firefox (no --app mode) in a normal window.
-        list.Add(new Launcher(UserFlatpakBin + "/org.mozilla.firefox", new[] { "--new-window" }, false));
-        list.Add(new Launcher(SysFlatpakBin + "/org.mozilla.firefox", new[] { "--new-window" }, false));
+        foreach (var id in DesktopBrowserCatalog.LinuxFirefoxFlatpakIds)
+        {
+            list.Add(new Launcher(UserFlatpakBin + "/" + id, new[] { "--new-window" }, false));
+            list.Add(new Launcher(SysFlatpakBin + "/" + id, new[] { "--new-window" }, false));
+        }
         list.Add(new Launcher("/usr/bin/firefox", new[] { "--new-window" }, false));
         return list.ToArray();
     }
@@ -258,16 +249,16 @@ internal static class LinuxBrowsers
                     psi.ArgumentList.Add(a);
                 if (Nexus.Service.Platform.ShellLauncher.Default.Start(psi) is not null)
                 {
-                    Console.Error.WriteLine($"[browser] opened {url} via {l.Path}{(l.AppMode ? " (app mode)" : "")}");
+                    Console.Error.WriteLine($"[browser] opened {ServiceLog.Redactable("url", url)} via {ServiceLog.Redactable("app", l.Path)}{(l.AppMode ? " (app mode)" : "")}");
                     return true;
                 }
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"[browser] {l.Path} failed: {ex.Message}");
+                Console.Error.WriteLine($"[browser] {ServiceLog.Redactable("app", l.Path)} failed: {ServiceLog.RedactableException(ex)}");
             }
         }
-        Console.Error.WriteLine($"[browser] no browser launcher found for {url}");
+        Console.Error.WriteLine($"[browser] no browser launcher found for {ServiceLog.Redactable("url", url)}");
         return false;
     }
 }

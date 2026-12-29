@@ -121,6 +121,16 @@ public sealed class OverlaySupervisor : BackgroundService
         if (desired && !_wasDesired) ResetBackoff("newly desired");
         _wasDesired = desired;
 
+#if LINUX
+        // The Linux host reports only the Y70. Other assignments can keep desired true while it is hidden.
+        if (!settings.Panel.AutoLaunch && _host.IsRunning)
+        {
+            _host.Stop();
+            ResetBackoff("Y70 hidden");
+            return;
+        }
+#endif
+
         if (!desired)
         {
             _lastStartDeclined = false;

@@ -15,6 +15,9 @@ public sealed record ZMatricesModel(string HandlerId, string Name, int ProductId
     /// <summary>Bar panel streamed at its native resolution.</summary>
     public static readonly ZMatricesModel MaxE87 = new("zmatrices-max-e87", "ZMatrices MAX E87", 0x0032, 1280, 440, 218, 60, "light");
 
+    /// <summary>iBUYPOWER LMK100 keyboard LCD on the MAX E87 glass under the iBUYPOWER VID.</summary>
+    public static readonly ZMatricesModel Lmk100 = new("lmk100", "LMK100", 0x0C07, 1280, 440, 218, 60, "keyboard", VendorId: 0x3402, Touch: true);
+
     /// <summary>The Glacier Matrix glass under an OEM VID, streamed at the same half size, without a touch layer, capped at its specified refresh rate.</summary>
     public static readonly ZMatricesModel Arc = new("arc", "Arc", 0x0C08, 1120, 540, null, 30, VendorId: 0x3402, Touch: false);
 }

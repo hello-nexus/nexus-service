@@ -69,6 +69,11 @@ public sealed class AppRegistry
     private void LoadRoot(AppInstallPaths.Root root)
     {
         if (!Directory.Exists(root.Path)) return;
+        if (root.Source == AppInstallPaths.Source.User && !AppInstallPaths.IsUserRootTrusted(root.Path))
+        {
+            Nexus.Service.Platform.ServiceLog.Warn($"[apps] skipping untrusted user root {root.Path}");
+            return;
+        }
         foreach (var dir in Directory.EnumerateDirectories(root.Path))
         {
             var manifestPath = Path.Combine(dir, "manifest.json");

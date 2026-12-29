@@ -24,13 +24,16 @@ internal static class WindowsZoneMap
         "UTC-09|Etc/GMT+9,Pacific/Gambier",
         "Pacific Standard Time (Mexico)|America/Tijuana,America/Santa_Isabel",
         "UTC-08|Etc/GMT+8,Pacific/Pitcairn",
-        "Pacific Standard Time|America/Los_Angeles,America/Vancouver,US/Pacific,PST8PDT",
+        "Pacific Standard Time|America/Los_Angeles,US/Pacific,PST8PDT",
+        "British Columbia Standard Time|America/Vancouver,Canada/Pacific",
         "US Mountain Standard Time|America/Phoenix,America/Creston,America/Dawson_Creek,America/Fort_Nelson,America/Hermosillo,Etc/GMT+7,US/Arizona",
         "Mountain Standard Time (Mexico)|America/Mazatlan,America/Chihuahua,America/Ciudad_Juarez",
-        "Mountain Standard Time|America/Denver,America/Edmonton,America/Boise,America/Cambridge_Bay,America/Inuvik,America/Yellowknife,America/Ojinaga,US/Mountain,MST7MDT",
+        "Mountain Standard Time|America/Denver,America/Boise,America/Cambridge_Bay,America/Ojinaga,US/Mountain,MST7MDT",
+        "Alberta Standard Time|America/Edmonton,America/Inuvik,America/Yellowknife,Canada/Mountain",
         "Yukon Standard Time|America/Whitehorse,America/Dawson",
         "Central America Standard Time|America/Guatemala,America/Belize,America/Costa_Rica,America/El_Salvador,America/Tegucigalpa,America/Managua,Etc/GMT+6,Pacific/Galapagos",
-        "Central Standard Time|America/Chicago,America/Winnipeg,America/Menominee,America/Indiana/Knox,America/Indiana/Tell_City,America/North_Dakota/Beulah,America/North_Dakota/Center,America/North_Dakota/New_Salem,America/Matamoros,America/Rainy_River,America/Rankin_Inlet,America/Resolute,US/Central,CST6CDT",
+        "Central Standard Time|America/Chicago,America/Menominee,America/Indiana/Knox,America/Indiana/Tell_City,America/North_Dakota/Beulah,America/North_Dakota/Center,America/North_Dakota/New_Salem,America/Matamoros,America/Rankin_Inlet,America/Resolute,US/Central,CST6CDT",
+        "Manitoba Standard Time|America/Winnipeg,America/Rainy_River,Canada/Central",
         "Easter Island Standard Time|Pacific/Easter",
         "Central Standard Time (Mexico)|America/Mexico_City,America/Bahia_Banderas,America/Merida,America/Monterrey",
         "Canada Central Standard Time|America/Regina,America/Swift_Current",
@@ -156,7 +159,18 @@ internal static class WindowsZoneMap
         "Line Islands Standard Time|Pacific/Kiritimati,Etc/GMT-14",
     };
 
-    private static readonly Lazy<(Dictionary<string, string[]> WindowsToIana, Dictionary<string, string> IanaToWindows)> Tables = new(Build);
+    /// <summary>
+    /// Pre-split Windows zone id for zones added in newer Windows updates, so an
+    /// unpatched Windows host falls back to the legacy zone instead of the PC's local zone.
+    /// </summary>
+    private static readonly Dictionary<string, string> WindowsFallbacks = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["British Columbia Standard Time"] = "Pacific Standard Time",
+        ["Alberta Standard Time"] = "Mountain Standard Time",
+        ["Manitoba Standard Time"] = "Central Standard Time",
+    };
+
+    private static readonly Lazy<(Dictionary<string, string[]> WindowsToIana, Dictionary<string, string[]> IanaToWindows)> Tables = new(Build);
 
     /// <summary>Primary IANA id for a Windows zone id, or null.</summary>
     public static string? ToIana(string windowsId) =>
@@ -169,25 +183,37 @@ internal static class WindowsZoneMap
     public static IReadOnlyList<string> ToIanaCandidates(string windowsId) =>
         Tables.Value.WindowsToIana.TryGetValue(windowsId, out var v) ? v : [];
 
-    /// <summary>Windows zone id for an IANA id, or null.</summary>
+    /// <summary>Primary Windows zone id for an IANA id, or null.</summary>
     public static string? ToWindows(string ianaId) =>
-        Tables.Value.IanaToWindows.TryGetValue(ianaId, out var v) ? v : null;
+        Tables.Value.IanaToWindows.TryGetValue(ianaId, out var v) ? v[0] : null;
+
+    /// <summary>
+    /// Windows zone ids to try for an IANA id, newest first. When a territory split
+    /// into a new Windows zone, an unpatched host still has the pre-split zone.
+    /// </summary>
+    public static IReadOnlyList<string> ToWindowsCandidates(string ianaId) =>
+        Tables.Value.IanaToWindows.TryGetValue(ianaId, out var v) ? v : [];
+
+    /// <summary>Pre-split Windows zone id for a newer Windows zone id, or null.</summary>
+    public static string? LegacyWindowsFallback(string windowsId) =>
+        WindowsFallbacks.TryGetValue(windowsId, out var fallback) ? fallback : null;
 
     internal static IEnumerable<string> WindowsIds => Tables.Value.WindowsToIana.Keys;
 
-    private static (Dictionary<string, string[]>, Dictionary<string, string>) Build()
+    private static (Dictionary<string, string[]>, Dictionary<string, string[]>) Build()
     {
         var w2i = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
-        var i2w = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var i2w = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in Rows)
         {
             var bar = row.IndexOf('|');
             var win = row.Substring(0, bar);
             var ianas = row.Substring(bar + 1).Split(',');
+            var winCandidates = WindowsFallbacks.TryGetValue(win, out var fallback) ? new[] { win, fallback } : new[] { win };
             w2i[win] = ianas;
             foreach (var iana in ianas)
             {
-                i2w.TryAdd(iana, win);
+                i2w.TryAdd(iana, winCandidates);
             }
         }
         return (w2i, i2w);

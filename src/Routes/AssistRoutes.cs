@@ -1,0 +1,536 @@
+#if OFFICIAL_BUILD || DEV_TOOLS
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Nexus.Service.Assist.Enrollment;
+using Nexus.Service.Assist.Envelope;
+using Nexus.Service.Assist.Session;
+using Nexus.Service.Auth;
+using Nexus.Service.Store;
+using Nexus.Service.Widgets;
+#if DEV_TOOLS
+using Nexus.Service.Assist.Dev;
+#endif
+
+namespace Nexus.Service.Routes;
+
+public sealed record AssistStartOfferRequest(
+    [property: JsonPropertyName("appId")] string? AppId);
+
+public sealed record AssistAppEligibilityResponse(
+    [property: JsonPropertyName("appId")] string AppId,
+    [property: JsonPropertyName("marketplaceVerified")] bool MarketplaceVerified,
+    [property: JsonPropertyName("declaresSupportAssist")] bool DeclaresSupportAssist,
+    [property: JsonPropertyName("approved")] bool Approved,
+    [property: JsonPropertyName("availability")] string Availability,
+    [property: JsonPropertyName("pcEligible")] bool? PcEligible = null,
+    [property: JsonPropertyName("brandId")] string? BrandId = null,
+    [property: JsonPropertyName("brandName")] string? BrandName = null);
+
+public sealed record AssistStartOfferResponse(
+    [property: JsonPropertyName("ok")] bool Ok,
+    [property: JsonPropertyName("localSessionId")] string? LocalSessionId = null,
+    [property: JsonPropertyName("sessionId")] string? SessionId = null,
+    [property: JsonPropertyName("brandId")] string? BrandId = null,
+    [property: JsonPropertyName("brandName")] string? BrandName = null,
+    [property: JsonPropertyName("locator4")] string? Locator4 = null,
+    [property: JsonPropertyName("displayCode")] string? DisplayCode = null,
+    [property: JsonPropertyName("offerTtlSeconds")] int OfferTtlSeconds = 0,
+    [property: JsonPropertyName("offerRemainingSeconds")] long OfferRemainingSeconds = 0,
+    [property: JsonPropertyName("error")] string? Error = null);
+
+public sealed record AssistActionResponse(
+    [property: JsonPropertyName("ok")] bool Ok,
+    [property: JsonPropertyName("error")] string? Error = null);
+
+public sealed record AssistExtendResponseDto(
+    [property: JsonPropertyName("ok")] bool Ok,
+    [property: JsonPropertyName("pending")] bool Pending = false,
+    [property: JsonPropertyName("newMaxSessionExpUnixSeconds")] long NewMaxSessionExpUnixSeconds = 0,
+    [property: JsonPropertyName("remainingSessionSeconds")] long RemainingSessionSeconds = 0,
+    [property: JsonPropertyName("error")] string? Error = null);
+
+public sealed record AssistStatusResponse(
+    [property: JsonPropertyName("state")] string State,
+    [property: JsonPropertyName("localSessionId")] string? LocalSessionId,
+    [property: JsonPropertyName("sessionId")] string? SessionId,
+    [property: JsonPropertyName("brandId")] string? BrandId,
+    [property: JsonPropertyName("brandName")] string? BrandName,
+    [property: JsonPropertyName("displayCode")] string? DisplayCode,
+    [property: JsonPropertyName("offerRemainingSeconds")] long OfferRemainingSeconds,
+    [property: JsonPropertyName("repDisplayName")] string? RepDisplayName,
+    [property: JsonPropertyName("repId")] string? RepId,
+    [property: JsonPropertyName("elapsedSeconds")] long ElapsedSeconds,
+    [property: JsonPropertyName("remainingSessionSeconds")] long RemainingSessionSeconds,
+    [property: JsonPropertyName("mode")] string Mode,
+    [property: JsonPropertyName("canExtend")] bool CanExtend,
+    [property: JsonPropertyName("extended")] bool Extended,
+    [property: JsonPropertyName("extensionPending")] bool ExtensionPending = false,
+    [property: JsonPropertyName("pendingApproval")] AssistPendingApprovalDto? PendingApproval = null);
+
+public sealed record AssistApprovalDecisionRequest(
+    [property: JsonPropertyName("approvalId")] string? ApprovalId,
+    [property: JsonPropertyName("allowed")] bool Allowed);
+
+public sealed record AssistPendingApprovalDto(
+    [property: JsonPropertyName("kind")] string Kind,
+    [property: JsonPropertyName("approvalId")] string ApprovalId,
+    [property: JsonPropertyName("brandName")] string BrandName,
+    [property: JsonPropertyName("repDisplayName")] string RepDisplayName,
+    [property: JsonPropertyName("repId")] string RepId,
+    [property: JsonPropertyName("extensionMinutes")] int ExtensionMinutes);
+
+public sealed record AssistHistoryResponse(
+    [property: JsonPropertyName("sessions")] IReadOnlyList<AssistHistoryEntry> Sessions);
+
+[JsonSerializable(typeof(AssistStartOfferRequest))]
+[JsonSerializable(typeof(AssistAppEligibilityResponse))]
+[JsonSerializable(typeof(AssistStartOfferResponse))]
+[JsonSerializable(typeof(AssistActionResponse))]
+[JsonSerializable(typeof(AssistExtendResponseDto))]
+[JsonSerializable(typeof(AssistStatusResponse))]
+[JsonSerializable(typeof(AssistApprovalDecisionRequest))]
+[JsonSerializable(typeof(AssistPendingApprovalDto))]
+[JsonSerializable(typeof(AssistHistoryResponse))]
+[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+internal sealed partial class AssistRouteJsonContext : JsonSerializerContext
+{
+}
+
+/// <summary>
+/// Customer-facing Nexus Assist routes for the host-owned ui-support-assist element.
+///
+/// Security invariants:
+/// - Every route is LocalhostOnly (refused on LAN, phone, panel and relay) and under the denylisted /assist prefix.
+/// - Every route requires an OS-verified interactive desktop caller (DesktopCallerAuthority) and rejects opaque origins.
+/// - Every route returns 404 when the service is unprovisioned (no build credential).
+/// </summary>
+public static class AssistRoutes
+{
+    public static void MapAssistEndpoints(this WebApplication app)
+    {
+        if (app.Services.GetService<AssistSessionCoordinator>() is null)
+            return;
+
+        app.MapPost("/assist/offers", async (
+            HttpContext ctx,
+            AssistSessionCoordinator coordinator,
+            CancellationToken ct) =>
+        {
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
+                return denied;
+
+            AssistStartOfferRequest? body;
+            try
+            {
+                body = await ctx.Request.ReadFromJsonAsync(AssistRouteJsonContext.Default.AssistStartOfferRequest, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                return Results.Json(
+                    new AssistStartOfferResponse(Ok: false, Error: "Invalid JSON request body."),
+                    AssistRouteJsonContext.Default.AssistStartOfferResponse,
+                    statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            if (body is null || string.IsNullOrWhiteSpace(body.AppId))
+            {
+                return Results.Json(
+                    new AssistStartOfferResponse(Ok: false, Error: "appId is required."),
+                    AssistRouteJsonContext.Default.AssistStartOfferResponse,
+                    statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            var appId = body.AppId.Trim();
+            if (!AppIds.IsValid(appId))
+            {
+                return Results.Json(
+                    new AssistStartOfferResponse(Ok: false, Error: "Invalid appId."),
+                    AssistRouteJsonContext.Default.AssistStartOfferResponse,
+                    statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            var caller = PathAuthMiddleware.GetDesktopCaller(ctx)!;
+            var result = await coordinator.StartOfferAsync(appId, ct, caller.UserId, caller.SessionId).ConfigureAwait(false);
+            if (!result.Succeeded || result.Code is null)
+            {
+                return Results.Json(
+                    new AssistStartOfferResponse(Ok: false, Error: result.FailureReason ?? "Unable to start support offer."),
+                    AssistRouteJsonContext.Default.AssistStartOfferResponse,
+                    statusCode: result.FailureReason == StartOfferResult.ServiceUnavailable
+                        ? StatusCodes.Status503ServiceUnavailable
+                        : StatusCodes.Status403Forbidden);
+            }
+
+            var snap = coordinator.GetHostStatusSnapshot();
+            return Results.Json(
+                new AssistStartOfferResponse(
+                    Ok: true,
+                    LocalSessionId: result.LocalSessionId,
+                    SessionId: result.Code.SessionId,
+                    BrandId: result.Code.BrandId,
+                    BrandName: result.Code.BrandName,
+                    Locator4: result.Code.Locator4,
+                    DisplayCode: result.Code.DisplayCode,
+                    OfferTtlSeconds: result.Code.OfferTtlSeconds,
+                    OfferRemainingSeconds: snap.OfferRemainingSeconds),
+                AssistRouteJsonContext.Default.AssistStartOfferResponse);
+        }).LocalhostOnly();
+
+        app.MapPost("/assist/offers/cancel", async (
+            HttpContext ctx,
+            AssistSessionCoordinator coordinator,
+            CancellationToken ct) =>
+        {
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
+                return denied;
+            if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
+                return wrongOwner;
+
+            await coordinator.CancelOfferAsync(ct).ConfigureAwait(false);
+            return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
+        }).LocalhostOnly();
+
+        app.MapGet("/assist/status", (
+            HttpContext ctx,
+            AssistSessionCoordinator coordinator,
+            InAppApprovalService approvals) =>
+        {
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
+                return denied;
+            if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
+                return wrongOwner;
+
+            var snap = coordinator.GetHostStatusSnapshot();
+            var dto = new AssistStatusResponse(
+                State: FormatState(snap.State),
+                LocalSessionId: snap.LocalSessionId,
+                SessionId: snap.SessionId,
+                BrandId: snap.BrandId,
+                BrandName: snap.BrandName,
+                DisplayCode: snap.DisplayCode,
+                OfferRemainingSeconds: snap.OfferRemainingSeconds,
+                RepDisplayName: snap.RepDisplayName,
+                RepId: snap.RepId,
+                ElapsedSeconds: snap.ElapsedSeconds,
+                RemainingSessionSeconds: snap.RemainingSessionSeconds,
+                Mode: snap.Mode,
+                CanExtend: snap.CanExtend,
+                Extended: snap.Extended,
+                ExtensionPending: snap.ExtensionPending,
+                PendingApproval: approvals.Current is { } p
+                    && (p.Kind == InAppApprovalService.KindExtension
+                        ? snap.State == AssistProtocolState.ActiveConnected
+                        : snap.State == AssistProtocolState.AwaitingIdentityApproval)
+                    ? new AssistPendingApprovalDto(p.Kind, p.ApprovalId, p.BrandName, p.RepDisplayName, p.RepId, p.ExtensionMinutes)
+                    : null);
+            return Results.Json(dto, AssistRouteJsonContext.Default.AssistStatusResponse);
+        }).LocalhostOnly();
+
+        app.MapGet("/assist/history", (
+            HttpContext ctx,
+            AssistSessionCoordinator coordinator) =>
+        {
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
+                return denied;
+            if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
+                return wrongOwner;
+
+            var userId = PathAuthMiddleware.GetDesktopCaller(ctx)!.UserId;
+            return Results.Json(
+                new AssistHistoryResponse(coordinator.GetHistory(userId)),
+                AssistRouteJsonContext.Default.AssistHistoryResponse);
+        }).LocalhostOnly();
+
+        app.MapPost("/assist/session/end", async (
+            HttpContext ctx,
+            AssistSessionCoordinator coordinator) =>
+        {
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
+                return denied;
+            if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
+                return wrongOwner;
+
+            await coordinator.EndSessionByCustomerAsync(RemoteAssistRequest.IsRepMarked(ctx)).ConfigureAwait(false);
+            return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
+        }).LocalhostOnly();
+
+        app.MapPost("/assist/session/extend", (
+            HttpContext ctx,
+            AssistSessionCoordinator coordinator) =>
+        {
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
+                return denied;
+            if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
+                return wrongOwner;
+
+            // Spec Sections 5.2, 7.3, 7.4: session extension MUST go through IApprovalService
+            // with a single-use approval_id; the HTTP route only triggers the native prompt and returns pending.
+            var result = coordinator.RequestSessionExtensionApproval();
+            if (!result.Succeeded)
+            {
+                return Results.Json(
+                    new AssistExtendResponseDto(Ok: false, Pending: false, Error: result.FailureReason ?? "Session extension refused."),
+                    AssistRouteJsonContext.Default.AssistExtendResponseDto,
+                    statusCode: result.IsForbidden ? StatusCodes.Status403Forbidden : StatusCodes.Status409Conflict);
+            }
+
+            return Results.Json(
+                new AssistExtendResponseDto(Ok: true, Pending: true),
+                AssistRouteJsonContext.Default.AssistExtendResponseDto,
+                statusCode: StatusCodes.Status202Accepted);
+        }).LocalhostOnly();
+
+        app.MapGet("/assist/apps/{appId}/status", async (
+            string appId,
+            HttpContext ctx,
+            AssistSessionCoordinator coordinator,
+            MarketplaceAppEligibilityChecker eligibilityChecker,
+            AssistBrandLookup brands,
+            ISmbiosProofChecker smbiosProofChecker,
+            CancellationToken ct) =>
+        {
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
+                return denied;
+            if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
+                return wrongOwner;
+
+            if (!AppIds.IsValid(appId))
+                return Results.Json(new AssistActionResponse(Ok: false, Error: "Invalid appId."), AssistRouteJsonContext.Default.AssistActionResponse, statusCode: StatusCodes.Status400BadRequest);
+
+            var userId = PathAuthMiddleware.GetDesktopCaller(ctx)!.UserId;
+#if DEV_TOOLS
+            var status = ctx.RequestServices.GetService<IAppEligibilityChecker>() is DevAppEligibilityChecker devChecker
+                ? devChecker.GetAppEligibilityStatus(appId, userId)
+                : eligibilityChecker.GetAppEligibilityStatus(appId, userId);
+#else
+            var status = eligibilityChecker.GetAppEligibilityStatus(appId, userId);
+#endif
+            // Only an approved app makes this PC ask nexus-api.
+            var (availability, brand) = status.Approved
+                ? await brands.GetAsync(appId, ct).ConfigureAwait(false)
+                : (AssistBrandLookup.Unknown, null);
+            return Results.Json(
+                new AssistAppEligibilityResponse(
+                    AppId: status.AppId,
+                    MarketplaceVerified: status.MarketplaceVerified,
+                    DeclaresSupportAssist: status.DeclaresSupportAssist,
+                    Approved: status.Approved,
+                    Availability: availability,
+                    PcEligible: brand is null ? null : smbiosProofChecker.Check(brand).IsMatched,
+                    BrandId: brand?.BrandId,
+                    BrandName: brand?.SanitizedDisplayName),
+                AssistRouteJsonContext.Default.AssistAppEligibilityResponse);
+        }).LocalhostOnly();
+
+        app.MapPost("/assist/apps/{appId}/approve", (
+            string appId,
+            HttpContext ctx,
+            MarketplaceAppEligibilityChecker eligibilityChecker,
+            StoreProvenanceStore provenance) =>
+        {
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
+                return denied;
+
+            if (!AppIds.IsValid(appId))
+                return Results.Json(new AssistActionResponse(Ok: false, Error: "Invalid appId."), AssistRouteJsonContext.Default.AssistActionResponse, statusCode: StatusCodes.Status400BadRequest);
+
+            var userId = PathAuthMiddleware.GetDesktopCaller(ctx)!.UserId;
+#if DEV_TOOLS
+            if (ctx.RequestServices.GetService<IAppEligibilityChecker>() is DevAppEligibilityChecker devChecker
+                && devChecker.IsDevApp(appId))
+            {
+                if (!devChecker.GetAppEligibilityStatus(appId, userId).DeclaresSupportAssist)
+                {
+                    return Results.Json(
+                        new AssistActionResponse(Ok: false, Error: $"Dev app '{appId}' is not installed or does not declare support.assist."),
+                        AssistRouteJsonContext.Default.AssistActionResponse,
+                        statusCode: StatusCodes.Status403Forbidden);
+                }
+                devChecker.SetDevAppApproved(userId, true);
+                return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
+            }
+#endif
+            if (!eligibilityChecker.VerifyLocalMarketplaceIntegrity(appId, out var integrityError))
+            {
+                return Results.Json(
+                    new AssistActionResponse(Ok: false, Error: integrityError ?? "App failed local Marketplace integrity verification."),
+                    AssistRouteJsonContext.Default.AssistActionResponse,
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
+
+            if (!provenance.SetSupportAssistApproved(appId, userId, approved: true))
+            {
+                return Results.Json(
+                    new AssistActionResponse(Ok: false, Error: "App is not a Marketplace-installed app declaring support.assist."),
+                    AssistRouteJsonContext.Default.AssistActionResponse,
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
+
+            return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
+        }).LocalhostOnly();
+
+        app.MapDelete("/assist/apps/{appId}/approve", (
+            string appId,
+            HttpContext ctx,
+            StoreProvenanceStore provenance) =>
+        {
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
+                return denied;
+
+            if (!AppIds.IsValid(appId))
+                return Results.Json(new AssistActionResponse(Ok: false, Error: "Invalid appId."), AssistRouteJsonContext.Default.AssistActionResponse, statusCode: StatusCodes.Status400BadRequest);
+
+            var userId = PathAuthMiddleware.GetDesktopCaller(ctx)!.UserId;
+#if DEV_TOOLS
+            if (ctx.RequestServices.GetService<IAppEligibilityChecker>() is DevAppEligibilityChecker devChecker
+                && devChecker.IsDevApp(appId)
+                && devChecker.SetDevAppApproved(userId, false))
+            {
+                // Mirrors the provenance CapabilityRevokedOrRemoved event, which the dev app never raises.
+                ctx.RequestServices.GetRequiredService<AssistSessionCoordinator>().NotifyAppCapabilityRevokedOrRemoved(appId, removed: false, userId);
+            }
+#endif
+            _ = provenance.SetSupportAssistApproved(appId, userId, approved: false);
+            return Results.Json(new AssistActionResponse(Ok: true), AssistRouteJsonContext.Default.AssistActionResponse);
+        }).LocalhostOnly();
+
+        app.MapPost("/assist/approval/decide", async (
+            HttpContext ctx,
+            InAppApprovalService approvals,
+            AssistSessionCoordinator coordinator,
+            CancellationToken ct) =>
+        {
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
+                return denied;
+            if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
+                return wrongOwner;
+
+            AssistApprovalDecisionRequest? body;
+            try
+            {
+                body = await ctx.Request.ReadFromJsonAsync(AssistRouteJsonContext.Default.AssistApprovalDecisionRequest, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                body = null;
+            }
+
+            var pending = approvals.Current;
+            if (body is null || string.IsNullOrWhiteSpace(body.ApprovalId) || pending is null
+                || !string.Equals(pending.ApprovalId, body.ApprovalId, StringComparison.Ordinal))
+            {
+                return Results.Json(
+                    new AssistActionResponse(Ok: false, Error: "No matching approval is waiting."),
+                    AssistRouteJsonContext.Default.AssistActionResponse,
+                    statusCode: StatusCodes.Status409Conflict);
+            }
+
+            bool ok;
+            if (pending.Kind == InAppApprovalService.KindExtension)
+            {
+                var extRes = await coordinator.SubmitExtensionDecisionAsync(pending.ApprovalId, body.Allowed, ct).ConfigureAwait(false);
+                ok = extRes.Succeeded || (!body.Allowed && extRes.Declined);
+            }
+            else
+            {
+                ok = await coordinator.SubmitIdentityDecisionAsync(pending.ApprovalId, body.Allowed, ct).ConfigureAwait(false);
+            }
+            approvals.Clear(pending.ApprovalId);
+            return Results.Json(
+                new AssistActionResponse(Ok: ok, Error: ok ? null : "Decision was not accepted."),
+                AssistRouteJsonContext.Default.AssistActionResponse,
+                statusCode: ok ? StatusCodes.Status200OK : StatusCodes.Status409Conflict);
+        }).LocalhostOnly();
+
+        // Co-browse: one binary WebSocket message per cb frame in both directions; the service forwards the bytes unchanged.
+        app.MapGet("/assist/cobrowse", async (
+            HttpContext ctx,
+            AssistSessionCoordinator coordinator) =>
+        {
+            if (RejectIfUnprovisionedOrUnauthorized(ctx) is { } denied)
+                return denied;
+            if (RejectIfNotSessionOwner(ctx, coordinator) is { } wrongOwner)
+                return wrongOwner;
+            if (!ctx.WebSockets.IsWebSocketRequest)
+                return Results.BadRequest();
+
+            using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
+            var stopping = ctx.RequestServices.GetRequiredService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>().ApplicationStopping;
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, stopping);
+            await coordinator.RunCobrowseHostAsync(socket, cts.Token);
+            return Results.Empty;
+        }).LocalhostOnly().AllowQueryToken();
+    }
+
+    /// <summary>
+    /// Enforces both provisioning (a build credential) and OS-verified interactive desktop caller
+    /// (DesktopCallerAuthority, rejecting phone, panel, relay, MCP, SDK opaque-origin workers, and support lane).
+    /// </summary>
+    private static IResult? RejectIfUnprovisionedOrUnauthorized(HttpContext ctx)
+    {
+        if (!ctx.RequestServices.GetRequiredService<AssistBuildCredential>().IsPresent)
+            return Results.NotFound();
+
+        if (PathAuthMiddleware.IsTrustedRelayDispatch(ctx, out _))
+        {
+            return Results.Json(
+                new AssistActionResponse(Ok: false, Error: "Remote Assist customer controls require the local interactive desktop caller."),
+                AssistRouteJsonContext.Default.AssistActionResponse,
+                statusCode: StatusCodes.Status403Forbidden);
+        }
+
+        if (!ctx.Items.TryGetValue(PathAuthMiddleware.DesktopCallerItem, out var isDesktop)
+            || isDesktop is not true
+            || PathAuthMiddleware.GetDesktopCaller(ctx) is null)
+        {
+            return Results.Json(
+                new AssistActionResponse(Ok: false, Error: "OS-verified interactive desktop caller is required."),
+                AssistRouteJsonContext.Default.AssistActionResponse,
+                statusCode: StatusCodes.Status403Forbidden);
+        }
+
+        // Refuse opaque-origin callers (sandboxed SDK app iframes/workers send Origin: null).
+        if (string.Equals(ctx.Request.Headers.Origin.ToString(), "null", StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.Json(
+                new AssistActionResponse(Ok: false, Error: "Sandboxed app origins cannot invoke Remote Assist customer routes."),
+                AssistRouteJsonContext.Default.AssistActionResponse,
+                statusCode: StatusCodes.Status403Forbidden);
+        }
+
+        return null;
+    }
+
+    private static IResult? RejectIfNotSessionOwner(HttpContext ctx, AssistSessionCoordinator coordinator)
+    {
+        var caller = PathAuthMiddleware.GetDesktopCaller(ctx);
+        if (caller is null || !coordinator.IsCallerAuthorizedForActiveSession(caller.UserId, caller.SessionId))
+        {
+            return Results.Json(
+                new AssistActionResponse(Ok: false, Error: "Caller OS user/session does not match the user who opened the active support session."),
+                AssistRouteJsonContext.Default.AssistActionResponse,
+                statusCode: StatusCodes.Status403Forbidden);
+        }
+
+        return null;
+    }
+
+    private static string FormatState(AssistProtocolState state) => state switch
+    {
+        AssistProtocolState.Off => "off",
+        AssistProtocolState.OfferOpen => "offer_open",
+        AssistProtocolState.AwaitingIdentityApproval => "awaiting_identity_approval",
+        AssistProtocolState.ActiveConnected => "active_connected",
+        AssistProtocolState.FrozenForResumption => "frozen_for_resumption",
+        AssistProtocolState.Ended => "ended",
+        _ => "off",
+    };
+}
+#endif

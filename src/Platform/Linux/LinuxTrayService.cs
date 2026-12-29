@@ -189,7 +189,7 @@ public sealed class LinuxTrayService : IHostedService
 
     private void OnPairAttention(PanelPhonePairingService.PairAttentionNotice notice)
         => LinuxNotify.Send(ServiceText.Get("balloon.pairTitle"),
-            ServiceText.Get("notice.pairLinux", string.IsNullOrWhiteSpace(notice.DeviceLabel) ? ServiceText.Get("notice.pairDeviceFallback") : notice.DeviceLabel));
+            ServiceText.Get("notice.pairLinux", notice.FormatDisplayLabel(ServiceText.Get("notice.pairDeviceFallback"))));
 
     // Transfer landed with no dashboard subscribed to the WS toast - the Linux
     // analog of the Windows tray balloon / macOS banner. notify-send has no

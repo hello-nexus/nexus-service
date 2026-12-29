@@ -80,7 +80,7 @@ public static class WebSocketRoutes
                 return;
             }
             await RunUntilShutdownAsync(ctx, ct => hub.HandleClientAsync(socket, cancellationToken: ct));
-        });
+        }).AllowQueryToken();
 
         // Webcam stream - binary phone -> service video frames, one frame per
         // message. LAN-only: trusted relay dispatches are refused before the
@@ -102,7 +102,7 @@ public static class WebSocketRoutes
             using WebSocket socket = await ctx.WebSockets.AcceptWebSocketAsync();
             var manager = ctx.RequestServices.GetRequiredService<Nexus.Service.Webcam.WebcamSessionManager>();
             await RunUntilShutdownAsync(ctx, ct => manager.HandleStreamSocketAsync(socket, ct));
-        }).AllowPanel();
+        }).AllowPanel().AllowQueryToken();
 
         // Sealed LAN tunnel - the panel's E2E-encrypted transport over plain
         // :9400/:9443. Auth is the in-band sealed handshake (the rid identifies the
@@ -120,7 +120,7 @@ public static class WebSocketRoutes
             using WebSocket socket = await ctx.WebSockets.AcceptWebSocketAsync();
             var relay = ctx.RequestServices.GetRequiredService<Nexus.Service.Relay.RelayConnectionService>();
             await RunUntilShutdownAsync(ctx, ct => relay.HandleInboundSealedTunnelAsync(socket, ct));
-        });
+        }).AllowPublic();
     }
 
     // A socket loop on RequestAborted alone outlives the host stop: Kestrel's

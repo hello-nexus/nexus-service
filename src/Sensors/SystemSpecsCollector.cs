@@ -100,16 +100,21 @@ public sealed class SystemSpecsCollector
                 s.Storage = _sensors.GetStorageBrandModel();
         }
 
-        // Non-Windows platforms report only a total; add the module layout when the platform exposes it.
-        if (!OperatingSystem.IsWindows() && inventory.RamModules.Count > 0 && !s.Memory.Contains('('))
-        {
-            var sticks = inventory.RamModules.Where(m => m.CapacityBytes is > 0).Select(m => m.CapacityBytes!.Value).ToList();
-            var detail = StickLayout(sticks, PrimaryFirst(inventory.RamModules.Select(m =>
-                JoinBrandPart(m.Manufacturer is null ? "" : HardwareInventoryParsers.BrandLabel(m.Manufacturer), m.PartNumber ?? ""))));
-            if (detail.Length > 0 && s.Memory.Length > 0) s.Memory = $"{s.Memory} ({detail})";
-        }
+        if (!OperatingSystem.IsWindows())
+            s.Memory = WithModuleLayout(s.Memory, inventory);
 
         return s;
+    }
+
+    // The OS total is the usable figure (Linux MemTotal sits below installed); a complete module list's sum replaces it.
+    internal static string WithModuleLayout(string osTotal, HardwareInventory inventory)
+    {
+        if (inventory.RamModules.Count == 0 || osTotal.Contains('(')) return osTotal;
+        var sticks = inventory.RamModules.Where(m => m.CapacityBytes is > 0).Select(m => m.CapacityBytes!.Value).ToList();
+        var detail = StickLayout(sticks, PrimaryFirst(inventory.RamModules.Select(m =>
+            JoinBrandPart(m.Manufacturer is null ? "" : HardwareInventoryParsers.BrandLabel(m.Manufacturer), m.PartNumber ?? ""))));
+        var head = sticks.Count == inventory.PopulatedModules ? FormatGb(sticks.Sum() / 1024.0 / 1024.0 / 1024.0) : osTotal;
+        return detail.Length > 0 && head.Length > 0 ? $"{head} ({detail})" : osTotal;
     }
 
     // Windows reads the SMBIOS baseboard record, Linux the world-readable DMI board files. macOS has no baseboard identity.
@@ -132,7 +137,7 @@ public sealed class SystemSpecsCollector
     [SupportedOSPlatform("windows")]
     private static (string? Manufacturer, string? Product)? ReadWindowsBoard() => WindowsSpecsNative.ReadBaseboard();
 
-    private static string? ReadDmi(string file)
+    internal static string? ReadDmi(string file)
     {
         try
         {

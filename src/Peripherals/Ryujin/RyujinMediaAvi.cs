@@ -34,7 +34,9 @@ internal static class RyujinMediaAvi
     /// <summary>Armoury Crate's frames all open with this comment segment after the SOI.</summary>
     private static readonly byte[] JpegComment = BuildComment();
 
-    public static byte[] Build(IReadOnlyList<byte[]> frames)
+    public static byte[] Build(IReadOnlyList<byte[]> frames) => Build(frames, Width, Height, Fps, MaxBytesPerSec);
+
+    public static byte[] Build(IReadOnlyList<byte[]> frames, int width, int height, int fps, uint maxBytesPerSec)
     {
         if (frames.Count == 0)
         {
@@ -61,16 +63,16 @@ internal static class RyujinMediaAvi
         w.Write(Encoding.ASCII.GetBytes("hdrl"));
         w.Write(Encoding.ASCII.GetBytes("avih"));
         w.Write(56u);
-        w.Write(1_000_000u / Fps);
-        w.Write(MaxBytesPerSec);
+        w.Write(1_000_000u / (uint)fps);
+        w.Write(maxBytesPerSec);
         w.Write(0u);
         w.Write(AviFlags);
         w.Write((uint)frames.Count);
         w.Write(0u);
         w.Write(1u);
         w.Write(SuggestedBuffer);
-        w.Write((uint)Width);
-        w.Write((uint)Height);
+        w.Write((uint)width);
+        w.Write((uint)height);
         w.Write(new byte[16]);
 
         w.Write(Encoding.ASCII.GetBytes("LIST"));
@@ -84,24 +86,24 @@ internal static class RyujinMediaAvi
         w.Write(0u);
         w.Write(0u);
         w.Write(1u);
-        w.Write((uint)Fps);
+        w.Write((uint)fps);
         w.Write(0u);
         w.Write((uint)frames.Count);
         w.Write(maxFrame);
         w.Write(0xFFFFFFFFu);
         w.Write(0u);
         w.Write(0u);
-        w.Write((ushort)Width);
-        w.Write((ushort)Height);
+        w.Write((ushort)width);
+        w.Write((ushort)height);
         w.Write(Encoding.ASCII.GetBytes("strf"));
         w.Write(40u);
         w.Write(40u);
-        w.Write(Width);
-        w.Write(Height);
+        w.Write(width);
+        w.Write(height);
         w.Write((ushort)1);
         w.Write((ushort)24);
         w.Write(Encoding.ASCII.GetBytes("MJPG"));
-        w.Write((uint)(Width * Height * 3));
+        w.Write((uint)(width * height * 3));
         w.Write(new byte[16]);
         // The OpenDML super index placeholder: entry size 4, no entries, chunk id 00dc.
         w.Write(Encoding.ASCII.GetBytes("JUNK"));

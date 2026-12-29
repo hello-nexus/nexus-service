@@ -301,7 +301,7 @@ public static class LightingRoutes
             }
             return ApiResponse.Ok();
         }).LocalhostOnly();
-        app.MapGet("/lighting/shaders/{name}", (string name, Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom) =>
+        app.MapGet("/lighting/shaders/{name}", (string name, HttpContext ctx, Nexus.Service.Lighting.CustomEffects.CustomEffectStore custom) =>
         {
             name = name.ToLowerInvariant();
             if (ShaderLibrary.IsCustomKey(name))
@@ -394,10 +394,10 @@ public static class LightingRoutes
         // Time-of-day cap on master brightness. Read live by every frame writer
         // through MasterBrightness.Effective, so a POST lands on the next push.
         // AllowPanel like the slider: a paired phone toggles it from bed.
-        app.MapGet("/lighting/brightness-schedule", (Nexus.Service.Persistence.IConfigStore store,
+        app.MapGet("/lighting/brightness-schedule", (HttpContext ctx, Nexus.Service.Persistence.IConfigStore store,
             Nexus.Service.Lighting.Sun.SunLocationResolver sunResolver) =>
             BuildBrightnessScheduleBody(store.Load().Lighting.BrightnessSchedule ?? new(), sunResolver)).AllowPanel();
-        app.MapPost("/lighting/brightness-schedule", (Models.Lighting.BrightnessScheduleBody body,
+        app.MapPost("/lighting/brightness-schedule", (HttpContext ctx, Models.Lighting.BrightnessScheduleBody body,
             Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub,
             Nexus.Service.Lighting.Sun.SunLocationResolver sunResolver) =>
         {

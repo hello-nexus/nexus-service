@@ -169,7 +169,7 @@ public static class AppInstallActions
             var dtoJson = JsonSerializer.Serialize(dto, AppJsonContext.Default.AppInstallTriggerDto);
             using var dtoDoc = JsonDocument.Parse(dtoJson);
             return dtoDoc.RootElement.Clone();
-        });
+        }, osTouching: true);
     }
 
     public static IReadOnlyList<string> AllActions => new[] { "app.installStatus", "app.install" };

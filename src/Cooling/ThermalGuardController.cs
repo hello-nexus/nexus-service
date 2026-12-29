@@ -1134,6 +1134,7 @@ public sealed class ThermalGuardController
             // are pinned so they resume already corrected. A limit trip leaves curves untouched.
             if (endedReason == ThermalTripReasons.CoolingLoss)
             {
+                using var cause = CoolingChangeCause.Begin(CoolingChangeCause.ThermalGuard);
                 HealNow(automatic: true);
             }
         }

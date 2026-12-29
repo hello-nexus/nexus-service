@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -107,13 +108,32 @@ public sealed class AiRoutesIntegrationTests : IDisposable
         var on = await (await client.PostAsJsonAsync("/ai/config", new { allowRemote = true })).Content.ReadFromJsonAsync<JsonElement>();
         Assert.True(on.GetProperty("allowRemote").GetBoolean());
         Assert.True(on.GetProperty("running").GetBoolean());
+        Assert.StartsWith("http://127.0.0.1:", on.GetProperty("endpoint").GetString(), StringComparison.Ordinal);
+        var remoteEndpoints = on.GetProperty("remoteEndpoints").EnumerateArray().Select(e => e.GetString()!).ToList();
+        Assert.NotEmpty(remoteEndpoints);
+        Assert.All(remoteEndpoints, e => Assert.StartsWith("https://", e, StringComparison.Ordinal));
+        Assert.Matches("^([0-9A-F]{2}:){31}[0-9A-F]{2}$", on.GetProperty("certificateSha256").GetString());
         Assert.True(host.BoundRemote);
+        Assert.True(host.BoundHttps);
         Assert.True(_factory.Services.GetRequiredService<IConfigStore>().Load().AiIntegration.AllowRemote);
 
         var off = await (await client.PostAsJsonAsync("/ai/config", new { allowRemote = false })).Content.ReadFromJsonAsync<JsonElement>();
         Assert.False(off.GetProperty("allowRemote").GetBoolean());
+        Assert.StartsWith("http://", off.GetProperty("endpoint").GetString(), StringComparison.Ordinal);
+        Assert.Empty(off.GetProperty("remoteEndpoints").EnumerateArray());
         Assert.False(host.BoundRemote);
+        Assert.False(host.BoundHttps);
         Assert.False(_factory.Services.GetRequiredService<IConfigStore>().Load().AiIntegration.AllowRemote);
+    }
+
+    [Fact]
+    public async Task Certificate_download_is_the_public_pem_only()
+    {
+        var res = await AuthedClient().GetAsync("/ai/certificate");
+        Assert.Equal(System.Net.HttpStatusCode.OK, res.StatusCode);
+        var pem = await res.Content.ReadAsStringAsync();
+        Assert.StartsWith("-----BEGIN CERTIFICATE-----", pem, StringComparison.Ordinal);
+        Assert.DoesNotContain("PRIVATE KEY", pem, StringComparison.Ordinal);
     }
 
     [Fact]

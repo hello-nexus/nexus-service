@@ -18,7 +18,18 @@ namespace Nexus.Service.Sensors;
 /// </summary>
 public sealed class OemInfo
 {
-    private readonly Lazy<Type1Fields> _fields = new(Read, isThreadSafe: true);
+    private readonly Lazy<Type1Fields> _fields;
+
+    public OemInfo()
+    {
+        _fields = new Lazy<Type1Fields>(Read, isThreadSafe: true);
+    }
+
+    internal OemInfo(string? manufacturer, string? model)
+    {
+        var snapshot = new Type1Fields { Manufacturer = manufacturer, Model = model };
+        _fields = new Lazy<Type1Fields>(() => snapshot, isThreadSafe: true);
+    }
 
     public string? Manufacturer => _fields.Value.Manufacturer;
     public string? Model => _fields.Value.Model;

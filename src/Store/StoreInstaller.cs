@@ -31,6 +31,7 @@ public sealed class StoreInstaller
     private readonly Func<string?> _userRoot;
     private readonly string _publicKey;
     private readonly Nexus.Service.Telemetry.ITelemetry? _telemetry;
+    private readonly StoreProvenanceStore? _provenance;
 
     // One install per app at a time: two installs of one app share its staging paths and swap.
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
@@ -38,19 +39,20 @@ public sealed class StoreInstaller
     /// <summary>Default asset host. NEXUS_STORE_ASSETS points it elsewhere for local testing.</summary>
     public const string DefaultAssetsBase = "https://assets.hellonexus.com";
 
-    public StoreInstaller(HttpClient http, AppRegistry registry, Nexus.Service.Telemetry.ITelemetry? telemetry = null)
-        : this(http, registry, DefaultUserRoot, telemetry: telemetry)
+    public StoreInstaller(HttpClient http, AppRegistry registry, Nexus.Service.Telemetry.ITelemetry? telemetry = null, StoreProvenanceStore? provenance = null)
+        : this(http, registry, DefaultUserRoot, telemetry: telemetry, provenance: provenance)
     {
     }
 
     /// <summary>Test seam: supplies the user apps root and the store signing key.</summary>
-    public StoreInstaller(HttpClient http, AppRegistry registry, Func<string?> userRoot, string publicKeySpki = StoreSignature.PublicKeySpki, Nexus.Service.Telemetry.ITelemetry? telemetry = null)
+    public StoreInstaller(HttpClient http, AppRegistry registry, Func<string?> userRoot, string publicKeySpki = StoreSignature.PublicKeySpki, Nexus.Service.Telemetry.ITelemetry? telemetry = null, StoreProvenanceStore? provenance = null)
     {
         _telemetry = telemetry;
         _http = http;
         _registry = registry;
         _userRoot = userRoot;
         _publicKey = publicKeySpki;
+        _provenance = provenance;
     }
 
     public static string AssetsBase()
@@ -132,7 +134,8 @@ public sealed class StoreInstaller
         string? installedOver = null;
         try
         {
-            AppInstallPaths.SecureUserRoots();
+            if (!AppInstallPaths.SecureUserRoots())
+                return fail("apps_dir_untrusted");
             Directory.CreateDirectory(userRoot);
             CleanUp(staging, archive);
 
@@ -162,7 +165,19 @@ public sealed class StoreInstaller
                 return fail("bad_archive");
             }
 
-            if (!ManifestAgrees(staging, appId, version)) return fail("manifest_mismatch");
+            if (!ManifestAgrees(staging, appId, version, out var declaredSupportAssist)) return fail("manifest_mismatch");
+            string? manifestSha256 = null;
+            if (_provenance is not null && declaredSupportAssist)
+            {
+                try
+                {
+                    manifestSha256 = StoreProvenanceStore.ComputeFileSha256Hex(Path.Combine(staging, "manifest.json"));
+                }
+                catch (Exception ex)
+                {
+                    Nexus.Service.Platform.ServiceLog.Warn($"[store] failed to hash manifest for assist provenance ({appId}@{version}): {ex.GetType().Name}: {ex.Message}");
+                }
+            }
 
             var dest = Path.Combine(userRoot, appId);
             if (replaceOnly && !Directory.Exists(dest)) return fail("not_installed");
@@ -185,6 +200,44 @@ public sealed class StoreInstaller
             }
             DeleteDir(aside);
             installedOver = previous;
+            // Record verified Marketplace provenance. Auto-updates (replaceOnly or ReasonAuto)
+            // never auto-approve a newly added support.assist capability (approve-on-update flow).
+            // Provenance I/O failures must never alter the outcome of a normal install/update;
+            // they fail closed for assist eligibility only.
+            if (_provenance is not null)
+            {
+                try
+                {
+                    if (declaredSupportAssist && manifestSha256 is not null)
+                    {
+                        _provenance.RecordMarketplaceInstall(
+                            appId: appId,
+                            version: version,
+                            archiveSha256: req.Sha256!,
+                            signature: req.Signature!,
+                            manifestSha256: manifestSha256,
+                            declaredSupportAssist: true,
+                            isDeveloperMode: false);
+                    }
+                    else
+                    {
+                        // Non-assist app (or manifest hash failed): remove any prior record if an
+                        // update dropped support.assist; otherwise performs zero disk I/O.
+                        _provenance.RecordMarketplaceInstall(
+                            appId: appId,
+                            version: version,
+                            archiveSha256: req.Sha256!,
+                            signature: req.Signature!,
+                            manifestSha256: manifestSha256 ?? string.Empty,
+                            declaredSupportAssist: false,
+                            isDeveloperMode: false);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Nexus.Service.Platform.ServiceLog.Warn($"[store] provenance update failed for {appId}@{version} (assist fail-closed): {ex.GetType().Name}: {ex.Message}");
+                }
+            }
         }
         catch (OperationCanceledException)
         {
@@ -209,14 +262,22 @@ public sealed class StoreInstaller
     }
 
     /// <summary>The artifact has to describe the app that was asked for.</summary>
-    private static bool ManifestAgrees(string dir, string appId, string version)
+    private static bool ManifestAgrees(string dir, string appId, string version, out bool declaredSupportAssist)
     {
+        declaredSupportAssist = false;
         var path = Path.Combine(dir, "manifest.json");
         if (!File.Exists(path)) return false;
         try
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(path));
             var root = doc.RootElement;
+            if (root.TryGetProperty("capabilities", out var caps)
+                && caps.ValueKind == JsonValueKind.Object
+                && caps.TryGetProperty("support.assist", out var sa)
+                && sa.ValueKind == JsonValueKind.True)
+            {
+                declaredSupportAssist = true;
+            }
             return root.TryGetProperty("id", out var id)
                 && root.TryGetProperty("version", out var ver)
                 && id.ValueKind == JsonValueKind.String

@@ -40,10 +40,10 @@ public static class InputCommands
         return result.Ok;
     }
 
-    /// <summary>Injects through the console session's helper when it has one, else any helper.</summary>
-    public static async Task<bool> SendKeysAsync(HelperRegistry registry, InputterBody body, CancellationToken ct = default)
+    /// <summary>Injects through the caller's own helper when caller identity is present, else the console session's helper.</summary>
+    public static async Task<bool> SendKeysAsync(HelperRegistry registry, InputterBody body, CancellationToken ct = default, Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
     {
-        var conn = registry.GetForConsoleOrAny();
+        var conn = SystemCommands.ResolveTarget(registry, caller, preferConsole: true);
         if (conn is null)
         {
             return false;
