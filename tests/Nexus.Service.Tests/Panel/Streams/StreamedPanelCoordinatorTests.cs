@@ -710,6 +710,46 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public void An_unplugged_panel_is_unlisted_and_announced_while_its_session_lingers()
+    {
+        var discovery = new PluggableDiscovery(_discovery);
+        _coordinator = new StreamedPanelCoordinator(
+            new[] { discovery }, _store, _registry, _gate,
+            notifyOverlay: null, nowMs: () => _nowMs, notifyPanelChanged: _panelChanges.Add);
+        _discovery.Devices.Add(Device());
+        _coordinator.TickOnce();
+        var panelId = Assert.Single(_coordinator.LivePanelDeviceIds());
+        _panelChanges.Clear();
+
+        discovery.Plug(false);
+
+        Assert.Empty(_coordinator.LivePanelDeviceIds());
+        Assert.Equal(new[] { panelId }, _panelChanges);
+        Assert.Single(_coordinator.GetAssignments().Assignments);
+
+        discovery.Plug(true);
+
+        Assert.Equal(panelId, Assert.Single(_coordinator.LivePanelDeviceIds()));
+        Assert.Equal(new[] { panelId, panelId }, _panelChanges);
+    }
+
+    private sealed class PluggableDiscovery : IConnectionAwareDiscovery
+    {
+        private readonly FakeDiscovery _inner;
+        public PluggableDiscovery(FakeDiscovery inner) => _inner = inner;
+        public string HandlerId => _inner.HandlerId;
+        public bool IsConnected { get; private set; } = true;
+        public event Action? ConnectionChanged;
+        public void Plug(bool connected)
+        {
+            IsConnected = connected;
+            ConnectionChanged?.Invoke();
+        }
+        public IReadOnlyList<StreamedPanelDeviceInfo> Discover() => _inner.Discover();
+        public IStreamedPanelTransport CreateTransport(StreamedPanelDeviceInfo info) => _inner.CreateTransport(info);
+    }
+
+    [Fact]
     public void A_panel_withheld_before_any_session_after_a_restart_is_still_listed()
     {
         _discovery.Devices.Add(Device());

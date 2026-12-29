@@ -48,6 +48,14 @@ public interface IStreamedPanelDiscovery
     IStreamedPanelTransport CreateTransport(StreamedPanelDeviceInfo info);
 }
 
+/// <summary>A discovery that knows when its device leaves and returns, so an unplugged panel is unlisted while its session lingers.</summary>
+public interface IConnectionAwareDiscovery : IStreamedPanelDiscovery
+{
+    bool IsConnected { get; }
+
+    event Action? ConnectionChanged;
+}
+
 /// <summary>
 /// Transport that may be able to dim its panel. Implementing it is not the capability test -
 /// whether the attached model has a backlight command is, and an implementation that finds

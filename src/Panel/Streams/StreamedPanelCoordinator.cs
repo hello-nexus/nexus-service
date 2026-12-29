@@ -48,6 +48,7 @@ public sealed class StreamedPanelCoordinator : BackgroundService
     // Panel record ids listed as present while their device holds the glass.
     private readonly Dictionary<IStreamedPanelDiscovery, string> _heldByDevice = new();
     private readonly IReadOnlyList<IStreamedPanelDiscovery> _discoveries;
+    private readonly List<(IConnectionAwareDiscovery Discovery, Action Handler)> _connectionSubscriptions = new();
     private readonly StreamedPanelStore _store;
     private readonly PanelDeviceRegistry _registry;
     private readonly Func<string, bool> _removePanel;
@@ -93,6 +94,12 @@ public sealed class StreamedPanelCoordinator : BackgroundService
         };
         _isCustomized = isCustomized ?? registry.IsCustomized;
         _discoveries = discoveries.ToList();
+        foreach (var discovery in _discoveries.OfType<IConnectionAwareDiscovery>())
+        {
+            Action handler = () => OnConnectionChanged(discovery);
+            discovery.ConnectionChanged += handler;
+            _connectionSubscriptions.Add((discovery, handler));
+        }
         _store = store;
         _registry = registry;
         _gate = gate;
@@ -117,7 +124,28 @@ public sealed class StreamedPanelCoordinator : BackgroundService
     {
         _gate.Changed -= OnGateChanged;
         _lockState?.Changed -= OnLockChanged;
+        foreach (var (discovery, handler) in _connectionSubscriptions)
+        {
+            discovery.ConnectionChanged -= handler;
+        }
         base.Dispose();
+    }
+
+    private void OnConnectionChanged(IStreamedPanelDiscovery discovery)
+    {
+        List<string> panels;
+        lock (_lock)
+        {
+            panels = _bySerial.Values
+                .Where(ds => !ds.Session.Closed && ReferenceEquals(ds.Discovery, discovery))
+                .Select(ds => ds.Session.PanelDeviceId)
+                .ToList();
+        }
+        foreach (var id in panels)
+        {
+            _notifyPanelChanged?.Invoke(id);
+        }
+        Wake();
     }
 
     /// <summary>
@@ -602,8 +630,8 @@ public sealed class StreamedPanelCoordinator : BackgroundService
     }
 
     /// <summary>
-    /// Panel record ids currently owned by a live stream session, or whose glass their device
-    /// holds (<see cref="IStreamedPanelDiscovery.ListedWhileWithheld"/>). GET /panel/devices
+    /// Panel record ids currently owned by a live stream session of a plugged-in device, or
+    /// whose glass their device holds (<see cref="IStreamedPanelDiscovery.ListedWhileWithheld"/>). GET /panel/devices
     /// stamps these so the dashboard can list a streamed panel: it is backed by neither a
     /// curated device nor a display, so nothing else marks it as present and editable.
     /// </summary>
@@ -614,7 +642,7 @@ public sealed class StreamedPanelCoordinator : BackgroundService
         {
             foreach (var ds in _bySerial.Values)
             {
-                if (!ds.Session.Closed)
+                if (!ds.Session.Closed && ds.Discovery is not IConnectionAwareDiscovery { IsConnected: false })
                     ids.Add(ds.Session.PanelDeviceId);
             }
             ids.UnionWith(_heldByDevice.Values);
@@ -1237,8 +1265,8 @@ public sealed class StreamedPanelCoordinator : BackgroundService
                 orientable.BindOrientation(ReadKnown);
             }
             // The backlight is a device command, so the transport writes it rather than
-            // filtering frames with it. Null is passed through: a record that carries no
-            // setting leaves the panel on whatever it powered up with.
+            // filtering frames with it. Null is passed through for a record that carries no
+            // setting; the transport decides what that panel gets.
             if (transport is IBrightnessPanelTransport dimmable)
             {
                 dimmable.BindBrightness(() => EffectiveBrightness(panelId));

@@ -55,6 +55,17 @@ public sealed class BulkPanelHub : IDisposable
 
     public bool IsConnected => _attached;
 
+    /// <summary>Raised outside the hub lock after <see cref="IsConnected"/> flips.</summary>
+    public event Action? ConnectionChanged;
+
+    private void NotifyIfFlipped(bool wasAttached)
+    {
+        if (wasAttached != _attached)
+        {
+            ConnectionChanged?.Invoke();
+        }
+    }
+
     /// <summary>Monotonically incremented on each successful attach so loops can detect a detach/re-attach that completes between ticks.</summary>
     public int AttachGeneration => Volatile.Read(ref _attachGeneration);
 
@@ -109,6 +120,19 @@ public sealed class BulkPanelHub : IDisposable
     /// </summary>
     public bool Attach(IBulkUsbPipe pipe, IHidDevice? hid)
     {
+        bool wasAttached = _attached;
+        try
+        {
+            return AttachPipes(pipe, hid);
+        }
+        finally
+        {
+            NotifyIfFlipped(wasAttached);
+        }
+    }
+
+    private bool AttachPipes(IBulkUsbPipe pipe, IHidDevice? hid)
+    {
         lock (_lock)
         {
             DetachLocked();
@@ -138,6 +162,19 @@ public sealed class BulkPanelHub : IDisposable
 
     /// <summary>Re-runs the handshake on the open pipe for new geometry, without the release a detach sends; false detaches.</summary>
     public bool Renegotiate()
+    {
+        bool wasAttached = _attached;
+        try
+        {
+            return RenegotiatePipes();
+        }
+        finally
+        {
+            NotifyIfFlipped(wasAttached);
+        }
+    }
+
+    private bool RenegotiatePipes()
     {
         lock (_lock)
         {
@@ -230,10 +267,12 @@ public sealed class BulkPanelHub : IDisposable
 
     public void Detach()
     {
+        bool wasAttached = _attached;
         lock (_lock)
         {
             DetachLocked();
         }
+        NotifyIfFlipped(wasAttached);
     }
 
     private void DetachLocked()
