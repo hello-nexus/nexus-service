@@ -1123,9 +1123,9 @@ static void FastServiceShutdown(WebApplication app)
     var sp = app.Services;
     var sw = System.Diagnostics.Stopwatch.StartNew();
     var osShutdown = Nexus.Service.Lifecycle.HostShutdown.IsOsShutdown;
-    // A conflict kill still running lets go of the SMBus mutex now, for the SPD page reset below; hosted services are not
-    // stopped on this path.
-    Nexus.Service.Platform.SmbusKillGate.Shared.ReleaseMutexForShutdown();
+    // A conflict kill still running lets go of the SMBus mutex and a boot held for one does not start on the bus; hosted
+    // services are not stopped on this path.
+    Nexus.Service.Platform.SmbusKillGate.Shared.BeginShutdown();
     // Started before any other teardown work and on its own thread: the lights-off
     // is the one item the OS-shutdown race is lost on, so it must not queue behind
     // the synchronous setup below or the thread pool's other teardown tasks. Only
@@ -1253,6 +1253,7 @@ static void FastServiceShutdown(WebApplication app)
                 {
                     try
                     {
+                        Nexus.Service.Platform.SmbusKillGate.Shared.WaitForMutexRelease();
                         var spd = sp.GetService<Nexus.Service.Sensors.ISpdPageReset>();
                         // At the start, so a hanging light or fan cannot keep RAM detection running until the process ends.
                         spd?.StopDetection();

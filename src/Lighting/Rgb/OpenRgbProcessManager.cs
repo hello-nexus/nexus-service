@@ -716,7 +716,10 @@ public sealed class OpenRgbProcessManager : IDisposable
 
             // Reclaim outside _lock so a busy SMBus does not stall Stop/Dispose callers waiting on _lock.
             // _startGate serializes overlapping Start() calls so a second caller cannot sweep a daemon the first just spawned.
-            KillGate.WaitIfActive();
+            if (!KillGate.WaitIfActive())
+            {
+                return;
+            }
             if (_testStartStrategy is not null)
             {
                 _testStartStrategy.CleanupOrphans();

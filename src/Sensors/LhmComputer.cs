@@ -198,15 +198,13 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             await PawnIoBootGate.WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
 
             // At boot an SMBus app that is about to be ended goes first; completes at once when none is running.
-            if (!_testHost)
-            {
-                await SmbusKillGate.Shared.WaitIfActiveAsync().ConfigureAwait(false);
-            }
+            // False when a stop arrived during the hold: opening then would only hold up the shutdown.
+            var openBus = _testHost || await SmbusKillGate.Shared.WaitIfActiveAsync().ConfigureAwait(false);
 
             var sw = Stopwatch.StartNew();
             try
             {
-                if (!_testHost)
+                if (!_testHost && openBus)
                 {
                     // A mutex abandoned by an earlier OpenRGB child would otherwise be adopted by this process for good.
                     SmbusMutexReclaimer.Reclaim("before sensor open", wait: SmbusKillGate.Shared.ReclaimWait);

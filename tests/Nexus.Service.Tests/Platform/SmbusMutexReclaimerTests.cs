@@ -577,13 +577,13 @@ public class SmbusMutexReclaimerTests
     }
 
     // Takes and releases the mutex on a fresh thread, so a recursive hold by the caller cannot pass it.
-    private static bool FreeForAnotherThread(string name)
+    private static bool FreeForAnotherThread(string name, TimeSpan wait = default)
     {
         var got = false;
         var probe = new Thread(() =>
         {
             using var m = Mutex.OpenExisting(name);
-            got = m.WaitOne(0);
+            got = m.WaitOne(wait);
             if (got)
             {
                 m.ReleaseMutex();
@@ -617,9 +617,10 @@ public class SmbusMutexReclaimerTests
         Assert.True(killRunning.Wait(TimeSpan.FromSeconds(5)));
         Assert.False(FreeForAnotherThread(name));
 
-        gate.ReleaseMutexForShutdown();
+        gate.BeginShutdown();
+        gate.WaitForMutexRelease();
 
-        Assert.True(FreeForAnotherThread(name));
+        Assert.True(FreeForAnotherThread(name, TimeSpan.FromSeconds(5)));
         Assert.False(kill.IsCompleted);
         appExited.Set();
         Assert.True(await kill.WaitAsync(TimeSpan.FromSeconds(5)));
@@ -631,7 +632,7 @@ public class SmbusMutexReclaimerTests
         var name = UniqueName();
         using var keep = new Mutex(false, name);
         var gate = new SmbusKillGate();
-        gate.ReleaseMutexForShutdown();
+        gate.BeginShutdown();
         var freeDuringKill = false;
 
         var acquired = SmbusMutexReclaimer.RunUnderLock(
@@ -643,6 +644,33 @@ public class SmbusMutexReclaimerTests
 
         Assert.False(acquired);
         Assert.True(freeDuringKill);
+    }
+
+    [Fact]
+    public async Task A_stop_releases_every_held_caller_and_tells_it_not_to_start()
+    {
+        var gate = new SmbusKillGate();
+        var blocking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gate.Blocking = () => blocking.TrySetResult();
+        using var held = gate.Enter();
+        var sync = Task.Run(() => gate.WaitIfActive(TimeSpan.FromSeconds(30)));
+        var async = gate.WaitIfActiveAsync(TimeSpan.FromSeconds(30));
+        await blocking.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(async.IsCompleted);
+
+        gate.BeginShutdown();
+
+        Assert.False(await sync.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(await async.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public void A_caller_that_was_never_held_starts_even_while_stopping()
+    {
+        var gate = new SmbusKillGate();
+        gate.BeginShutdown();
+
+        Assert.True(gate.WaitIfActive());
     }
 
     [Theory]

@@ -22,6 +22,7 @@ internal sealed class SmbusKillGate
     private int _activeKills;
     private static readonly TimeSpan LockReleaseBound = TimeSpan.FromMilliseconds(250);
     private readonly ManualResetEventSlim _stopping = new(initialState: false);
+    private readonly TaskCompletionSource _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ManualResetEventSlim _unlocked = new(initialState: true);
     private int _mutexHolds;
     private readonly object _startupLock = new();
@@ -136,15 +137,21 @@ internal sealed class SmbusKillGate
     }
 
     /// <summary>
-    /// First step of a stop: tells every kill to let go of the mutex and returns once they have, which is at once since
-    /// their holding threads only wait. The kills themselves carry on without it, so the stop never waits for an app to exit.
+    /// First step of a stop, without blocking: every kill lets go of the mutex and every caller held at the gate is
+    /// released and told not to start. The kills themselves carry on, so the stop never waits for an app to exit.
     /// </summary>
-    internal void ReleaseMutexForShutdown()
+    internal void BeginShutdown()
     {
         lock (_lock)
         {
             _stopping.Set();
         }
+        _stopped.TrySetResult();
+    }
+
+    /// <summary>After <see cref="BeginShutdown"/>: returns once no kill holds the mutex, which is at once since their holding threads only wait.</summary>
+    internal void WaitForMutexRelease()
+    {
         if (!_unlocked.Wait(LockReleaseBound))
         {
             ServiceLog.Warn("[smbus] a conflict kill did not release the SMBus mutex before shutdown");
@@ -165,35 +172,38 @@ internal sealed class SmbusKillGate
         return new Scope(this);
     }
 
-    internal void WaitIfActive(TimeSpan? timeout = null)
+    /// <summary>False when the caller was held and the service began stopping, so it must not start on the bus now.</summary>
+    internal bool WaitIfActive(TimeSpan? timeout = null)
     {
         if (!IsActive)
         {
-            return;
+            return true;
         }
         Blocking?.Invoke();
-        _idle.Wait(timeout ?? DefaultWaitBound);
+        WaitHandle.WaitAny(new[] { _idle.WaitHandle, _stopping.WaitHandle }, timeout ?? DefaultWaitBound);
+        return !IsStopping;
     }
 
-    internal Task WaitIfActiveAsync(TimeSpan? timeout = null, CancellationToken ct = default)
+    /// <inheritdoc cref="WaitIfActive"/>
+    internal Task<bool> WaitIfActiveAsync(TimeSpan? timeout = null, CancellationToken ct = default)
     {
         if (!IsActive)
         {
-            return Task.CompletedTask;
+            return Task.FromResult(true);
         }
         Task waitTask;
         lock (_lock)
         {
             if (_activeKills == 0)
             {
-                return Task.CompletedTask;
+                return Task.FromResult(true);
             }
-            waitTask = _idleTcs.Task;
+            waitTask = Task.WhenAny(_idleTcs.Task, _stopped.Task);
         }
         return WaitBoundedAsync(waitTask, timeout ?? DefaultWaitBound, ct);
     }
 
-    private static async Task WaitBoundedAsync(Task waitTask, TimeSpan bound, CancellationToken ct)
+    private async Task<bool> WaitBoundedAsync(Task waitTask, TimeSpan bound, CancellationToken ct)
     {
         try
         {
@@ -205,6 +215,7 @@ internal sealed class SmbusKillGate
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
         }
+        return !IsStopping;
     }
 
     private void Exit()

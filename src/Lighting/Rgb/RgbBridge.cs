@@ -1404,7 +1404,7 @@ public sealed class RgbBridge : IDisposable
                 if (!gate.IsCompleted)
                 {
                     await gate.ConfigureAwait(false);
-                    if (!IsActive || RefuseRestartDuringShutdown(reason))
+                    if (!IsActive || SmbusKillGate.Shared.IsStopping || RefuseRestartDuringShutdown(reason))
                     {
                         return;
                     }
