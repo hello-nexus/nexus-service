@@ -237,7 +237,7 @@ public sealed class PeripheralBatteryStore
                 Name = "Charge State",
                 Type = "Text",
                 Value = charging ? 1f : 0f,
-                Formatted = charging ? "Charging" : "Discharging",
+                Formatted = charging ? ChargingText() : DischargingText(),
                 Parent = parent,
                 Stale = stale,
             });
@@ -248,13 +248,7 @@ public sealed class PeripheralBatteryStore
             Name = "Status",
             Type = "Text",
             Value = (float)e.State,
-            Formatted = e.State switch
-            {
-                PeripheralBatteryState.Asleep => "Asleep",
-                PeripheralBatteryState.Off => "Off",
-                PeripheralBatteryState.Unavailable => "Unavailable",
-                _ => "Connected",
-            },
+            Formatted = StateText(e.State),
             Parent = parent,
         });
         return new HardwareComponent { Id = id, Name = e.Name, Sensors = sensors };
@@ -276,7 +270,14 @@ public sealed class PeripheralBatteryStore
         return text == key ? "Charging" : text;
     }
 
-    /// <summary>The asleep, off or unavailable word in the UI language.</summary>
+    private static string DischargingText()
+    {
+        const string key = "battery.discharging";
+        var text = Nexus.Service.Localization.ServiceText.Get(key);
+        return text == key ? "Discharging" : text;
+    }
+
+    /// <summary>The connected, asleep, off or unavailable word in the UI language.</summary>
     public static string StateText(PeripheralBatteryState state)
     {
         var english = state switch
