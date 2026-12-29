@@ -1160,4 +1160,47 @@ public class FleetEventServiceTests
             return Task.FromResult(has ? FleetSendResult.Rejected : FleetSendResult.Delivered);
         }
     }
+
+    [Fact]
+    public void Specs_hash_covers_device_strings_only_when_a_device_reports_one()
+    {
+        var gpu = new[] { "GPU" };
+        static FleetEventDevice Device(int pid, string? maker = null, string? product = null) =>
+            new() { Vid = 1, Pid = pid, DeviceManufacturer = maker, DeviceProduct = product };
+        string Hash(params FleetEventDevice[] devices) => FleetEventService.ComputeSpecsHash("CPU", gpu, 1, "Board", devices);
+        // The hash an install delivered before device strings existed: ids only.
+        var delivered = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            string.Join((char)0x1F, "CPU", "GPU", "1", "Board", "0001:0001,0001:0002", "", ""))));
+
+        Assert.Equal(delivered, Hash(Device(1), Device(2)));
+        var withStrings = Hash(Device(1, "Maker", "Product"), Device(2));
+        Assert.NotEqual(delivered, withStrings);
+        Assert.Equal(withStrings, Hash(Device(1, "Maker", "Product"), Device(2)));
+        Assert.NotEqual(withStrings, Hash(Device(1, product: "Product"), Device(2)));
+    }
+
+    [Fact]
+    public async Task Upgraded_install_resends_specs_once_for_its_device_strings()
+    {
+        var store = OptedInStore();
+        var transport = new FakeFleetEventTransport();
+        var sensors = new StubSensors { Cpu = "CPU A", GpuModels = new[] { "GPU A" }, MemoryFormatted = "32 GB", Motherboard = "Board A" };
+        StubUsbEnumerator Bus(string product) => new()
+        {
+            Entries = { new UsbDeviceEntry { VendorId = 0x3402, ProductId = 0x0C07, Name = "Panel", ProductString = product } },
+        };
+
+        async Task Boot(string product)
+        {
+            var svc = MakeService(store, transport, sensors: sensors, usb: Bus(product));
+            await svc.RunPendingRetriesAsync(CancellationToken.None);
+            await svc.RunPendingRetriesAsync(CancellationToken.None);
+        }
+
+        await Boot("");
+        await Boot("Panel");
+        await Boot("Panel");
+
+        Assert.Equal(2, transport.Sent.Count(p => p.Type == TelemetryEvents.Specs));
+    }
 }

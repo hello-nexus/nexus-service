@@ -161,7 +161,15 @@ public sealed class FleetEventDevice
     public int Vid { get; set; }
     public int Pid { get; set; }
     public string Name { get; set; } = "";
+
+    /// <summary>A display label that may come from the OS or a driver package.</summary>
     public string Manufacturer { get; set; } = "";
+
+    /// <summary>The device's own iManufacturer string descriptor; null when it reported none or the read failed.</summary>
+    public string? DeviceManufacturer { get; set; }
+
+    /// <summary>The device's own iProduct string descriptor; null when it reported none or the read failed.</summary>
+    public string? DeviceProduct { get; set; }
 }
 
 /// <summary>

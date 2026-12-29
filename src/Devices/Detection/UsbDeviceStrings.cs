@@ -4,8 +4,12 @@ using System.Text;
 
 namespace Nexus.Service.Devices.Detection;
 
-/// <summary>The maker and serial Connected Devices and telemetry show for a USB device.</summary>
-public readonly record struct UsbDeviceLabels(string Manufacturer, string Serial);
+/// <summary>
+/// The maker and serial Connected Devices and telemetry show for a USB device.
+/// DeviceManufacturer is only the device's own iManufacturer string, else empty;
+/// Manufacturer may name a driver package instead.
+/// </summary>
+public readonly record struct UsbDeviceLabels(string Manufacturer, string Serial, string DeviceManufacturer);
 
 /// <summary>The device's own manufacturer and serial strings, for display and reporting only; device matching reads <see cref="UsbDeviceEntry"/>.</summary>
 public interface IUsbDeviceStrings
@@ -18,7 +22,7 @@ public sealed class EntryUsbDeviceStrings : IUsbDeviceStrings
 {
     public static readonly EntryUsbDeviceStrings Instance = new();
 
-    public UsbDeviceLabels Read(UsbDeviceEntry entry) => new(entry.Manufacturer, entry.Serial);
+    public UsbDeviceLabels Read(UsbDeviceEntry entry) => new(entry.Manufacturer, entry.Serial, entry.ManufacturerString);
 }
 
 
@@ -35,7 +39,7 @@ internal static class UsbDeviceLabelRules
         var manufacturer = !string.IsNullOrEmpty(deviceManufacturer) ? deviceManufacturer
             : IsThirdPartyDriverPackage(entry.Driver) ? entry.Manufacturer : "";
         var serial = serialIsUnique ? InstanceIdTail(entry.DeviceInstanceId) : "";
-        return new UsbDeviceLabels(manufacturer, serial);
+        return new UsbDeviceLabels(manufacturer, serial, deviceManufacturer ?? "");
     }
 
     /// <summary>

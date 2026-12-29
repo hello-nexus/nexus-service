@@ -204,6 +204,54 @@ public class UsbEnumeratorTests
         Assert.Equal("Keyboard", e.Name);
     }
 
+    [Fact]
+    public void Windows_ProductString_Comes_Only_From_The_Device_Node()
+    {
+        var (result, seen) = NewSink();
+        Append(result, seen, @"USB\VID_1B1C&PID_1B2E&MI_00\9&1357d11b&1&0000",
+            busReported: "HID Interface", deviceDesc: "USB Input Device");
+        Append(result, seen, @"USB\VID_1B1C&PID_1B2E\ABC", busReported: "M65 Mouse", deviceDesc: "USB Composite Device");
+        Append(result, seen, @"USB\VID_046D&PID_C52B\DEF", deviceDesc: "USB Input Device");
+
+        Assert.Equal(new[] { "", "M65 Mouse", "" }, result.Select(e => e.ProductString).ToArray());
+        Assert.Equal("USB Input Device", result[2].Name);
+    }
+
+    [NonWindowsFact]
+    public void Linux_Descriptor_Strings_Are_Empty_When_Sysfs_Has_None()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"nexus-usb-strings-{Path.GetRandomFileName()}");
+        try
+        {
+            var deviceDir = Path.Combine(tempRoot, "1-3");
+            Directory.CreateDirectory(deviceDir);
+            File.WriteAllText(Path.Combine(deviceDir, "idVendor"), "1234");
+            File.WriteAllText(Path.Combine(deviceDir, "idProduct"), "0001");
+            File.WriteAllText(Path.Combine(deviceDir, "manufacturer"), "Acme\n");
+
+            var e = Assert.Single(LinuxUsbEnumerator.EnumerateFrom(tempRoot));
+
+            Assert.Equal(("Acme", "Acme", ""), (e.Name, e.ManufacturerString, e.ProductString));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Mac_SystemProfiler_Fallback_Claims_No_Descriptor_Strings()
+    {
+        var json = """{"SPUSBDataType":[{"_items":[{"_name":"Keyboard","vendor_id":"0x05ac (Apple Inc.)","product_id":"0x0001","manufacturer":"Apple"}]}]}""";
+
+        var e = Assert.Single(MacUsbEnumerator.ParseJson(json));
+
+        Assert.Equal(("", ""), (e.ManufacturerString, e.ProductString));
+    }
+
     // ---- Linux sysfs reader ----
 
     [NonWindowsFact]
@@ -241,6 +289,7 @@ public class UsbEnumeratorTests
             Assert.Equal(0x0BFF, e.ProductId);
             Assert.Equal("CNVS Controller", e.Name);
             Assert.Equal("HYTE", e.Manufacturer);
+            Assert.Equal(("HYTE", "CNVS Controller"), (e.ManufacturerString, e.ProductString));
             Assert.Equal("A1B2C3", e.Serial);
             Assert.Equal("Bus 001 Device 004", e.Location);
             Assert.Equal("High", e.Speed);

@@ -529,6 +529,14 @@ internal sealed class FleetEventService
         // Same rule as the inventory: absent changes nothing, so an install without readable boards keeps its delivered hash.
         if (gpuCards is { Count: > 0 })
             input = string.Join((char)0x1F, input, "gpc:" + GpuCardSignature(gpuCards));
+        // Same rule again: only an install whose devices report descriptor strings is re-sent for them.
+        var deviceStrings = devices?
+            .Where(d => d.DeviceManufacturer is not null || d.DeviceProduct is not null)
+            .Select(d => string.Join('|', $"{d.Vid:x4}:{d.Pid:x4}", d.DeviceManufacturer, d.DeviceProduct))
+            .OrderBy(x => x, StringComparer.Ordinal)
+            .ToArray();
+        if (deviceStrings is { Length: > 0 })
+            input = string.Join((char)0x1F, input, "usb:" + string.Join(';', deviceStrings));
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(input));
         return Convert.ToHexString(bytes);
     }

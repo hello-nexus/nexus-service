@@ -42,6 +42,8 @@ internal static class FleetDeviceCollector
     {
         strings ??= Nexus.Service.Devices.Detection.EntryUsbDeviceStrings.Instance;
         var byId = new Dictionary<(int Vid, int Pid), FleetEventDevice>();
+        var deviceManufacturers = new Dictionary<(int Vid, int Pid), string>();
+        var deviceProducts = new Dictionary<(int Vid, int Pid), string>();
         foreach (var d in usb)
         {
             var vid = d.VendorId;
@@ -53,12 +55,17 @@ internal static class FleetDeviceCollector
             if (IsInfrastructureName(d.Name))
                 continue;
 
+            var labels = strings.Read(d);
+            // Kept apart from the label row below: the row that wins the name need not be the one carrying these.
+            KeepDeviceString(deviceManufacturers, (vid, pid), labels.DeviceManufacturer);
+            KeepDeviceString(deviceProducts, (vid, pid), d.ProductString);
+
             var candidate = new FleetEventDevice
             {
                 Vid = vid,
                 Pid = pid,
                 Name = Trim(d.Name),
-                Manufacturer = Trim(strings.Read(d).Manufacturer),
+                Manufacturer = Trim(labels.Manufacturer),
             };
             // Composite devices enumerate one row per interface; the first row
             // carrying a real product string is the better label.
@@ -67,6 +74,12 @@ internal static class FleetDeviceCollector
             {
                 byId[(vid, pid)] = candidate;
             }
+        }
+
+        foreach (var (id, device) in byId)
+        {
+            device.DeviceManufacturer = deviceManufacturers.GetValueOrDefault(id);
+            device.DeviceProduct = deviceProducts.GetValueOrDefault(id);
         }
 
         return byId.Values
@@ -86,6 +99,14 @@ internal static class FleetDeviceCollector
         var lower = name.Trim().ToLowerInvariant();
         return InfrastructureNames.Any(n => lower.Contains(n, StringComparison.Ordinal))
             || HubWord.IsMatch(lower);
+    }
+
+    // Ordinal minimum, so two units of one model give the same answer in any enumeration order.
+    private static void KeepDeviceString(Dictionary<(int Vid, int Pid), string> into, (int Vid, int Pid) id, string value)
+    {
+        var v = Trim(value);
+        if (v.Length > 0 && (!into.TryGetValue(id, out var kept) || string.CompareOrdinal(v, kept) < 0))
+            into[id] = v;
     }
 
     private static string Trim(string? value)

@@ -98,8 +98,8 @@ public class UsbDeviceStringsTests
     [Fact]
     public void Resolve_never_shows_an_inbox_driver_placeholder_or_a_generated_instance_id()
     {
-        Assert.Equal(new UsbDeviceLabels("", ""), UsbDeviceLabelRules.Resolve(WinEntry(), null, serialIsUnique: false));
-        Assert.Equal(new UsbDeviceLabels("", ""), UsbDeviceLabelRules.Resolve(WinEntry("(Standard system devices)", "input.inf"), "", false));
+        Assert.Equal(new UsbDeviceLabels("", "", ""), UsbDeviceLabelRules.Resolve(WinEntry(), null, serialIsUnique: false));
+        Assert.Equal(new UsbDeviceLabels("", "", ""), UsbDeviceLabelRules.Resolve(WinEntry("(Standard system devices)", "input.inf"), "", false));
     }
 
     [Fact]
@@ -108,6 +108,8 @@ public class UsbDeviceStringsTests
         var entry = WinEntry("Logitech", "oem42.inf");
         Assert.Equal("Logitech", UsbDeviceLabelRules.Resolve(entry, "", false).Manufacturer);
         Assert.Equal("Logitech", UsbDeviceLabelRules.Resolve(entry, null, false).Manufacturer);
+        Assert.Equal("", UsbDeviceLabelRules.Resolve(entry, "", false).DeviceManufacturer);
+        Assert.Equal("", UsbDeviceLabelRules.Resolve(entry, null, false).DeviceManufacturer);
     }
 
     [Fact]
@@ -133,8 +135,8 @@ public class UsbDeviceStringsTests
     [Fact]
     public void Entry_strings_pass_macos_and_linux_values_through()
     {
-        var e = new UsbDeviceEntry { Manufacturer = "HYTE", Serial = "Q60-123" };
-        Assert.Equal(new UsbDeviceLabels("HYTE", "Q60-123"), EntryUsbDeviceStrings.Instance.Read(e));
+        var e = new UsbDeviceEntry { Manufacturer = "HYTE", ManufacturerString = "HYTE", Serial = "Q60-123" };
+        Assert.Equal(new UsbDeviceLabels("HYTE", "Q60-123", "HYTE"), EntryUsbDeviceStrings.Instance.Read(e));
     }
 
     private sealed class FakeStrings : IUsbDeviceStrings
@@ -143,7 +145,7 @@ public class UsbDeviceStringsTests
         public UsbDeviceLabels Read(UsbDeviceEntry entry)
         {
             Asked.Add(entry);
-            return new UsbDeviceLabels("maker:" + entry.DeviceInstanceId, "sn:" + entry.DeviceInstanceId);
+            return new UsbDeviceLabels("maker:" + entry.DeviceInstanceId, "sn:" + entry.DeviceInstanceId, "");
         }
     }
 
@@ -201,6 +203,16 @@ public class UsbDeviceStringsTests
         Assert.Equal(("IBP LMK100", "maker:X"), (device.Name, device.Manufacturer));
     }
 
+    [Fact]
+    public void Fleet_device_fields_never_take_the_driver_package_manufacturer()
+    {
+        var strings = new UsbDeviceStringCache((_, _, _) => new UsbHubRead("", false), _ => 1, () => 0);
+        var device = Assert.Single(FleetDeviceCollector.Collect(new[] { WinEntry("Logitech", "oem42.inf") }, strings));
+        Assert.Equal("Logitech", device.Manufacturer);
+        Assert.Null(device.DeviceManufacturer);
+        Assert.Null(device.DeviceProduct);
+    }
+
     private sealed class CacheHarness
     {
         public long Arrival = 1;
@@ -224,7 +236,7 @@ public class UsbDeviceStringsTests
     public void Cache_reads_a_device_once_per_arrival()
     {
         var h = new CacheHarness();
-        Assert.Equal(new UsbDeviceLabels("iBUYPOWER", "SN1"), h.Cache.Read(CachedEntry));
+        Assert.Equal(new UsbDeviceLabels("iBUYPOWER", "SN1", "iBUYPOWER"), h.Cache.Read(CachedEntry));
         h.Cache.Read(CachedEntry);
         Assert.Equal(1, h.Reads);
         h.Arrival = 2;
@@ -262,7 +274,7 @@ public class UsbDeviceStringsTests
     public void Cache_treats_a_throwing_read_as_failed()
     {
         var h = new CacheHarness { Next = () => throw new InvalidOperationException("hub gone") };
-        Assert.Equal(new UsbDeviceLabels("", ""), h.Cache.Read(CachedEntry));
+        Assert.Equal(new UsbDeviceLabels("", "", ""), h.Cache.Read(CachedEntry));
         h.Next = () => new UsbHubRead("iBUYPOWER", true);
         h.Now = UsbDeviceStringCache.RetryAfterMs;
         Assert.Equal("iBUYPOWER", h.Cache.Read(CachedEntry).Manufacturer);
