@@ -2487,7 +2487,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Peripherals.Hid.IHidEnumerator, Nexus.Service.Peripherals.Hid.StubHidEnumerator>();
 #endif
 #if WINDOWS
-        // Read-only wireless battery readers (Corsair Virtuoso dongle, Logitech Lightspeed receivers) and the Xbox bridge,
+        // Read-only wireless battery readers (Logitech Lightspeed receivers) and the Xbox bridge,
         // all behind the monitoring.peripheralBatteries switch. Inert on the other platforms.
         services.AddHostedService<Nexus.Service.Peripherals.Battery.PeripheralBatteryService>();
         services.AddHostedService<Nexus.Service.Peripherals.Battery.WindowsXboxBatteryReceiver>();

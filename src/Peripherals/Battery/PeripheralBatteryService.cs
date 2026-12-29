@@ -22,7 +22,7 @@ public interface IBatteryReader
 }
 
 /// <summary>
-/// Runs the read-only peripheral battery readers (Corsair headset dongle, Logitech Lightspeed receivers) behind the
+/// Runs the read-only peripheral battery readers (Logitech Lightspeed receivers; the Corsair headset reader is not started) behind the
 /// <c>monitoring.peripheralBatteries</c> switch. The switch is read from a fresh settings snapshot on every pass, so
 /// turning it off closes the handles and clears the readings on the next pass. A reader looks at the bus only
 /// through the presence cache and opens only its own device by vendor and product id.

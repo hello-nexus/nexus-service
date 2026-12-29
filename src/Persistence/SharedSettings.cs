@@ -93,7 +93,7 @@ public sealed class MonitoringSettings
     public bool LiveDriveActivity { get; set; } = true;
     /// <summary>Days of monitoring history kept (one of MetricsHistory.RetentionChoicesDays). Lowering it deletes older history at the next flush.</summary>
     public int HistoryRetentionDays { get; set; } = Nexus.Service.Monitoring.History.MetricsHistory.DefaultRetentionDays;
-    /// <summary>True (default): the service reads wireless peripheral batteries (headset, mice, keyboards, controllers) with read-only queries and lists them as Battery sensors. False closes every reader handle and clears the readings.</summary>
+    /// <summary>True (default): the service reads wireless peripheral batteries (Logitech mice, keyboards and headsets, Xbox controllers) with read-only queries and lists them as Battery sensors. False closes every reader handle and clears the readings.</summary>
     public bool PeripheralBatteries { get; set; } = true;
 
     public const int DefaultSmartPollSeconds = 30;

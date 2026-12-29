@@ -629,8 +629,9 @@ public sealed class MacSensorProvider : ISensorProvider, IDisposable
     }
 
     // macOS has no equivalent surface for the Detailed-tab extras (battery /
-    // PSU / per-NIC throughput / cooler / NVMe controller / EC). Return an
-    // empty extras frame and let the SPA hide the corresponding sections.
+    // PSU / per-NIC throughput / cooler / NVMe controller / EC). The frame
+    // carries only the peripheral battery store's components, so the SPA
+    // hides the other sections.
     public SensorExtras GetSensorExtras()
     {
         var extras = new SensorExtras();
