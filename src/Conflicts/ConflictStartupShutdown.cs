@@ -142,6 +142,12 @@ public sealed class ConflictStartupShutdown : IHostedService
         && settings.LightingOnboardingCompleted;
 
     /// <summary>
+    /// The boot waits only for an SMBus app that is ended at once. One asked to close first is awaited for longer than
+    /// the hold lasts, so holding for it would delay sensors and lighting without ending it any sooner.
+    /// </summary>
+    private static bool HoldsBoot(ConflictAppDefinition def) => def.UsesSmbus && def.GracefulProcessNames.Length == 0;
+
+    /// <summary>
     /// True when a running app that uses the SMBus is one the startup sweep ends. Reads the process list itself rather
     /// than the watcher, so the boot check never waits behind the watcher's scan.
     /// </summary>
@@ -153,7 +159,7 @@ public sealed class ConflictStartupShutdown : IHostedService
         var sweep = SweepAllowed(settings);
         var excluded = new HashSet<string>(settings.Ui.ConflictAutoKillExclusions, StringComparer.OrdinalIgnoreCase);
         return ConflictAppCatalog.All.Any(def =>
-            def.UsesSmbus
+            HoldsBoot(def)
             && (def.AlwaysEnded || (sweep && !excluded.Contains(def.Id)))
             && def.ProcessNames.Any(name =>
                 running.TryGetValue(name, out var hits) && hits.Any(hit => signers.Matches(def, hit.Pid, hit.Path))));
@@ -314,7 +320,7 @@ public sealed class ConflictStartupShutdown : IHostedService
 
     private void EndTargets(List<ConflictAppDefinition> targets, bool throttleNotice, Action? onSmbusTargetsDone)
     {
-        var lastSmbus = targets.FindLastIndex(d => d.UsesSmbus);
+        var lastSmbus = targets.FindLastIndex(HoldsBoot);
         if (lastSmbus < 0) onSmbusTargetsDone?.Invoke();
         for (var i = 0; i < targets.Count; i++)
         {

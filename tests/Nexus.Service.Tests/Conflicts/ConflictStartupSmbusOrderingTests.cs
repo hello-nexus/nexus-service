@@ -81,6 +81,20 @@ public class ConflictStartupSmbusOrderingTests
         Assert.Equal(TimeSpan.Zero, gate.StartupExtraWait);
     }
 
+    // iCUE is asked to close first, which outlasts the hold, so a boot does not wait for it.
+    [Fact]
+    public async Task An_app_that_is_asked_to_close_first_does_not_hold_the_boot()
+    {
+        var store = OnboardedStore();
+        store.Update(s => s.Ui.ConflictAutoKillExclusions = new List<string>());
+        var gate = new SmbusKillGate();
+
+        gate.ArmStartup(() => ConflictStartupShutdown.HasStartupSmbusTarget(store.Load(), Running("iCUE"), AnySigner));
+        await gate.StartupCheck.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(gate.IsActive);
+    }
+
     [Theory]
     [InlineData("MSI.CentralServer")]
     [InlineData("LEDKeeper2")]
