@@ -335,10 +335,13 @@ public static class ProfileRoutes
                     }
                 }
 
-                // Same machine scope as the setup: a new profile never touches the wiring, and only devices this PC shows take the file's.
-                if (replace == true && parsed.DeviceWiring is { } wiring)
+                // Only a replace restores wiring, and only onto devices this PC shows; the file's install digest is not checked, since a reinstall changes the install id.
+                WiringImportOutcome? wiringOutcome = null;
+                if (parsed.DeviceWiring is { } wiring)
                 {
-                    RestoreWiring(wiring, store, lightingDevices, bridge, nollie);
+                    wiringOutcome = replace == true
+                        ? RestoreWiring(wiring, store, lightingDevices, bridge, nollie)
+                        : new WiringImportOutcome { Outcome = "skipped_new_profile" };
                 }
 
                 if (replace == true)
@@ -349,7 +352,7 @@ public static class ProfileRoutes
                     PanelTopics.BroadcastLighting(hub);
                     PanelTopics.BroadcastCooling(hub);
                 }
-                return Results.Ok(new ProfileResponse { Profile = entry, PcSetup = setupOutcome });
+                return Results.Ok(new ProfileResponse { Profile = entry, PcSetup = setupOutcome, Wiring = wiringOutcome });
             }
             catch (ProfileNameConflictException)
             {
@@ -841,20 +844,23 @@ public static class ProfileRoutes
     }
 
     /// <summary>Restores a file's wiring onto the devices this PC shows, then runs the follow-up the chain route runs after writing counts directly.</summary>
-    private static void RestoreWiring(DeviceWiring wiring, IConfigStore store, Nexus.Service.Devices.ILightingDeviceProvider lightingDevices,
+    private static WiringImportOutcome RestoreWiring(DeviceWiring wiring, IConfigStore store, Nexus.Service.Devices.ILightingDeviceProvider lightingDevices,
         Nexus.Service.Lighting.Rgb.RgbBridge? bridge, Nexus.Service.Lighting.NollieLightingDeviceProvider nollie)
     {
         var cardIds = lightingDevices.GetAll().Devices.Select(d => d.Id).ToList();
-        var restored = new HashSet<string>();
-        if (!store.TryUpdate(s => (restored = DeviceWiringBackup.Restore(s.Devices, wiring, cardIds)).Count > 0))
+        var result = new WiringRestoreResult();
+        var changed = store.TryUpdate(s => (result = DeviceWiringBackup.Restore(s, wiring, cardIds)).Restored > 0);
+        var outcome = new WiringImportOutcome { Restored = result.Restored, Absent = result.Absent, Invalid = result.Invalid };
+        if (!changed)
         {
-            return;
+            return outcome;
         }
-        foreach (var id in (wiring.ZoneLedCounts ?? new()).Keys.Where(k => restored.Contains(DeviceWiringBackup.OwnerOf(k))))
+        foreach (var id in (wiring.ZoneLedCounts ?? new()).Keys.Where(k => result.RestoredIds.Contains(DeviceWiringBackup.OwnerOf(k))))
         {
             nollie.PushLedCountHandshakeFor(id);
         }
         bridge?.RequestTopologyRefresh();
+        return outcome;
     }
 
     private static async Task<byte[]> ReadBodyAsync(HttpRequest req)

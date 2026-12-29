@@ -87,6 +87,21 @@ public class ProfileResponse : ApiResponse
 
     /// <summary>What an import did with a PC setup in the bundle: "applied", "applied_unknown_machine" (the file names no machine) or "skipped_other_machine" or "skipped_new_profile" (a file imported as a new profile never touches the machine setup). Null when the bundle carried none.</summary>
     public string? PcSetup { get; set; }
+
+    /// <summary>What an import did with the lighting wiring in the file. Null when the file carried none.</summary>
+    public WiringImportOutcome? Wiring { get; set; }
+}
+
+public sealed class WiringImportOutcome
+{
+    /// <summary>"applied", or "skipped_new_profile" (a file imported as a new profile never touches the wiring).</summary>
+    public string Outcome { get; set; } = "applied";
+    /// <summary>Devices whose wiring was restored.</summary>
+    public int Restored { get; set; }
+    /// <summary>Devices the file covers that this PC does not show, so they were skipped.</summary>
+    public List<string> Absent { get; set; } = new();
+    /// <summary>Devices on this PC whose wiring in the file is malformed, so they kept theirs.</summary>
+    public List<string> Invalid { get; set; } = new();
 }
 
 public class SwitchProfileResponse : ApiResponse

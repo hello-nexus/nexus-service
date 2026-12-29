@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Nexus.Service.Lighting.Mappings;
 using Nexus.Service.Serialization;
@@ -18,6 +19,7 @@ public sealed class DeviceWiring
     public Dictionary<string, List<ChainEntry>> PortChains { get; set; } = new();
     public Dictionary<string, List<ZoneDef>> ZonePartitions { get; set; } = new();
     public Dictionary<string, List<SegmentLedOverride>> DeviceLedOverrides { get; set; } = new();
+    public Dictionary<string, float> DeviceAspectRatios { get; set; } = new();
     public Dictionary<string, AppliedMappingRef> AppliedMappings { get; set; } = new();
     public Dictionary<string, List<MappingGroup>> LedGroups { get; set; } = new();
 }
@@ -42,6 +44,7 @@ public static partial class DeviceWiringBackup
                 PortChains = d.PortChains,
                 ZonePartitions = d.ZonePartitions,
                 DeviceLedOverrides = d.DeviceLedOverrides,
+                DeviceAspectRatios = d.DeviceAspectRatios,
                 AppliedMappings = d.AppliedMappings,
                 LedGroups = d.LedGroups,
             };
@@ -55,30 +58,97 @@ public static partial class DeviceWiringBackup
 
     /// <summary>
     /// Replaces the wiring of each device the file covers that <paramref name="liveCardIds"/> shows on this PC.
-    /// Returns the owning device ids restored.
+    /// The file is untrusted: a device whose entries hold a null element keeps its live wiring. A device whose
+    /// partition changes loses its old cards' per-zone state, as a partition edit does.
     /// </summary>
-    public static HashSet<string> Restore(DevicesSettings live, DeviceWiring file, IEnumerable<string> liveCardIds)
+    public static WiringRestoreResult Restore(NexusSettings live, DeviceWiring file, IReadOnlyCollection<string> liveCardIds)
     {
+        var result = new WiringRestoreResult();
         var present = new HashSet<string>(StringComparer.Ordinal);
         foreach (var id in liveCardIds)
         {
             present.Add(id);
             present.Add(OwnerOf(id));
         }
-        var owners = Keys(file).Select(OwnerOf).Where(present.Contains).ToHashSet(StringComparer.Ordinal);
+        var clean = Clean(file, out var malformed);
+        var owners = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var owner in Keys(file).Select(OwnerOf).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        {
+            if (!present.Contains(owner))
+            {
+                result.Absent.Add(owner);
+            }
+            else if (malformed.Contains(owner))
+            {
+                result.Invalid.Add(owner);
+            }
+            else
+            {
+                owners.Add(owner);
+            }
+        }
+        result.Restored = owners.Count;
         if (owners.Count == 0)
         {
-            return owners;
+            return result;
         }
-        // A hand-edited file can hold a negative count, which no provider's own setter accepts.
-        Merge(live.ZoneLedCounts, file.ZoneLedCounts?.Where(kv => kv.Value >= 0).ToDictionary(kv => kv.Key, kv => kv.Value), owners);
-        Merge(live.PortChains, file.PortChains, owners);
-        Merge(live.ZonePartitions, file.ZonePartitions, owners);
-        Merge(live.DeviceLedOverrides, file.DeviceLedOverrides, owners);
-        Merge(live.AppliedMappings, file.AppliedMappings, owners);
-        Merge(live.LedGroups, file.LedGroups, owners);
-        return owners;
+
+        var d = live.Devices;
+        foreach (var owner in owners)
+        {
+            if (!SamePartition(d.ZonePartitions.GetValueOrDefault(owner), clean.ZonePartitions.GetValueOrDefault(owner)))
+            {
+                // Layouts stay: they are profile content the import just loaded for the restored cards.
+                Nexus.Service.Lighting.Zones.ZoneStateDrop.Drop(live, liveCardIds.Where(id => OwnerOf(id) == owner).ToList(), keepLayouts: true);
+            }
+        }
+        // A hand-edited file can hold a count or ratio no setter accepts.
+        Merge(d.ZoneLedCounts, clean.ZoneLedCounts.Where(kv => kv.Value >= 0).ToDictionary(kv => kv.Key, kv => kv.Value), owners);
+        Merge(d.PortChains, clean.PortChains, owners);
+        Merge(d.ZonePartitions, clean.ZonePartitions, owners);
+        Merge(d.DeviceLedOverrides, clean.DeviceLedOverrides, owners);
+        Merge(d.DeviceAspectRatios, clean.DeviceAspectRatios.Where(kv => kv.Value > 0 && float.IsFinite(kv.Value)).ToDictionary(kv => kv.Key, kv => kv.Value), owners);
+        Merge(d.AppliedMappings, clean.AppliedMappings, owners);
+        Merge(d.LedGroups, clean.LedGroups, owners);
+        result.RestoredIds = owners;
+        return result;
     }
+
+    /// <summary>
+    /// A round trip of <paramref name="file"/>: a null property comes back as its default. A null list element or
+    /// map value survives the trip, so the owning device lands in <paramref name="malformed"/> instead.
+    /// </summary>
+    private static DeviceWiring Clean(DeviceWiring file, out HashSet<string> malformed)
+    {
+        malformed = new HashSet<string>(StringComparer.Ordinal);
+        var node = JsonSerializer.SerializeToNode(file, PersistenceJsonContext.Default.DeviceWiring)!.AsObject();
+        foreach (var (_, map) in node)
+        {
+            if (map is not JsonObject entries)
+            {
+                continue;
+            }
+            foreach (var (key, entry) in entries)
+            {
+                if (entry is null || HasNull(entry))
+                {
+                    malformed.Add(OwnerOf(key));
+                }
+            }
+        }
+        return node.Deserialize(PersistenceJsonContext.Default.DeviceWiring) ?? new DeviceWiring();
+    }
+
+    private static bool HasNull(JsonNode node) => node switch
+    {
+        JsonArray a => a.Any(item => item is null || HasNull(item)),
+        JsonObject o => o.Any(kv => kv.Value is null || HasNull(kv.Value)),
+        _ => false,
+    };
+
+    private static bool SamePartition(List<ZoneDef>? a, List<ZoneDef>? b) =>
+        JsonSerializer.Serialize(a ?? [], PersistenceJsonContext.Default.ListZoneDef)
+            == JsonSerializer.Serialize(b ?? [], PersistenceJsonContext.Default.ListZoneDef);
 
     /// <summary>The device a wiring key belongs to: a chain key ("{id}:seg{n}") or a partition card ("{id}:z{n}") names its device, any other key is the device id.</summary>
     public static string OwnerOf(string key)
@@ -95,18 +165,19 @@ public static partial class DeviceWiringBackup
             .Concat(w.PortChains?.Keys ?? Enumerable.Empty<string>())
             .Concat(w.ZonePartitions?.Keys ?? Enumerable.Empty<string>())
             .Concat(w.DeviceLedOverrides?.Keys ?? Enumerable.Empty<string>())
+            .Concat(w.DeviceAspectRatios?.Keys ?? Enumerable.Empty<string>())
             .Concat(w.AppliedMappings?.Keys ?? Enumerable.Empty<string>())
             .Concat(w.LedGroups?.Keys ?? Enumerable.Empty<string>());
 
     private static bool IsEmpty(DeviceWiring w) => !Keys(w).Any();
 
-    private static void Merge<T>(Dictionary<string, T> live, Dictionary<string, T>? file, HashSet<string> owners)
+    private static void Merge<T>(Dictionary<string, T> live, Dictionary<string, T> file, HashSet<string> owners)
     {
         foreach (var key in live.Keys.Where(k => owners.Contains(OwnerOf(k))).ToList())
         {
             live.Remove(key);
         }
-        foreach (var (key, value) in file ?? new Dictionary<string, T>())
+        foreach (var (key, value) in file)
         {
             if (value is not null && owners.Contains(OwnerOf(key)))
             {
@@ -114,4 +185,16 @@ public static partial class DeviceWiringBackup
             }
         }
     }
+}
+
+/// <summary>What a restore did, by owning device id.</summary>
+public sealed class WiringRestoreResult
+{
+    public int Restored { get; set; }
+    /// <summary>Devices the file covers that this PC does not show.</summary>
+    public List<string> Absent { get; set; } = new();
+    /// <summary>Present devices whose entries in the file are malformed, left as they were.</summary>
+    public List<string> Invalid { get; set; } = new();
+    [System.Text.Json.Serialization.JsonIgnore]
+    public HashSet<string> RestoredIds { get; set; } = new();
 }
