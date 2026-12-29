@@ -73,8 +73,8 @@ public static class KnownPanelDisplays
     private const string MeridianEdidManufacturer = "DEL";
     private const string MeridianEdidModel = "D0E6";
 
-    // Meridian: 10.1" touch bar with Horizon's resolution, used in landscape as the OS reports it, so never rotated.
-    // sqrt(1920^2 + 440^2) / 10.1 = 195 px/inch. The LMK100's monitor has the same EDID id, see IsMeridianPanel.
+    // Meridian: touch bar with Horizon's resolution, used in landscape as the OS reports it, so never rotated.
+    // dpi is the native diagonal over the panel's physical diagonal. The LMK100's monitor has the same EDID id, see IsMeridianPanel.
     private static readonly KnownPanelDisplay Meridian = new(MeridianFamily, 195, Touch: true, LogFacts: true);
 
     // The name an LMK100 states in its EDID contains this.
