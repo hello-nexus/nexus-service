@@ -16,7 +16,7 @@ namespace Nexus.Service.Diagnostics.Alerts;
 internal readonly record struct SensorSample(bool Valid, double Value, string Units, string Source = "", string? HealedName = null, bool Coarse = false, bool Charging = false);
 
 /// <summary>A finished alert the user has not dismissed yet. Time is wall clock, for display and the expiry.</summary>
-internal sealed record EndedAlert(DateTimeOffset EndedUtc, double Peak, double Threshold, string Direction);
+internal sealed record EndedAlert(DateTimeOffset EndedUtc, double Peak, double Threshold, string Direction, bool Coarse = false);
 
 [Flags]
 internal enum SensorAlertEffect
@@ -341,7 +341,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
                 // An alert the user already dismissed leaves nothing behind.
                 st.Ended = st.Acknowledged
                     ? null
-                    : new EndedAlert(wall, st.Extreme ?? v, (st.Direction == "below" ? rule.Low : rule.High) ?? 0, st.Direction ?? "above");
+                    : new EndedAlert(wall, st.Extreme ?? v, (st.Direction == "below" ? rule.Low : rule.High) ?? 0, st.Direction ?? "above", st.Coarse);
                 st.ResetToOk();
                 return SensorAlertEffect.Cleared;
             }
@@ -1615,7 +1615,8 @@ internal static class SensorAlertText
         var type = rule.Sensor.Type;
         var below = ended.Direction == "below";
         return ServiceText.For(language, below ? "alert.endedBelow" : "alert.endedAbove",
-            DisplayName(rule), Format(ended.Threshold, type, units, fahrenheit), Format(ended.Peak, type, units, fahrenheit));
+            DisplayName(rule), Format(ended.Threshold, type, units, fahrenheit),
+            ended.Coarse ? StepWord(language, ended.Peak) : Format(ended.Peak, type, units, fahrenheit));
     }
 
     internal static string Format(double value, string type, string units, bool fahrenheit)

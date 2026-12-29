@@ -266,6 +266,24 @@ public partial class SensorAlertEngineTests
         Assert.True(effect.HasFlag(SensorAlertEffect.Cleared));
     }
 
+    [Theory]
+    [InlineData(true, "(lowest Critical)")]
+    [InlineData(false, "(lowest 20%)")]
+    public void A_finished_battery_alert_names_the_step_only_for_a_coarse_reading(bool coarse, string expected)
+    {
+        var rule = TempRule(low: 30, high: null, raise: 0, clear: 5);
+        rule.Sensor.Type = "Level";
+        var st = Fresh();
+        SensorAlertEngine.Step(rule, new SensorSample(true, 20, "%", Coarse: coarse), T0, st);
+        var full = new SensorSample(true, 100, "%", Coarse: coarse);
+        SensorAlertEngine.Step(rule, full, T0.AddSeconds(1), st);
+        SensorAlertEngine.Step(rule, full, T0.AddSeconds(7), st);
+
+        var text = SensorAlertText.DescribeEnded(rule, st.Ended!, fahrenheit: false, "", "%", "en");
+
+        Assert.Contains(expected, text);
+    }
+
     [Fact]
     public void Step_plugging_in_clears_an_open_low_alert_after_the_clear_delay()
     {
