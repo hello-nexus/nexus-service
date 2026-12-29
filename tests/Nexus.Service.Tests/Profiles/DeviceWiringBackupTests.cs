@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Nexus.Service.Auth;
 using Nexus.Service.Devices;
 using Nexus.Service.Lighting.Mappings;
+using Nexus.Service.Lighting.Zones;
 using Nexus.Service.Models.Devices;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
@@ -56,6 +57,25 @@ internal static class WiringFixture
 
     public static readonly string[] LiveCards = [Board + "-0", Header, Board + "-2", Board + "-3", Keyboard];
 
+    public const string Galleon = "galleon-sd:SN-G1";
+    public const string Lancool = "slv3:AA11BB22";
+
+    /// <summary>One structure per header, as the split motherboard registers them: the port's id is its card's id.</summary>
+    public static List<DeviceStructure> Headers() =>
+        [.. new[] { Board + "-0", Header, Board + "-2", Board + "-3" }.Select(id => Single(id, id, 60, resizable: true))];
+
+    public static DeviceStructure Single(string deviceId, string zoneId, int leds, bool resizable = false) => new()
+    {
+        DeviceId = deviceId,
+        Name = deviceId,
+        Segments = [new StructureSegment { Index = 0, Name = "Port", LedCount = leds, FrameLedCount = leds, Resizable = resizable }],
+        DefaultZones = [new DefaultZoneDef { Id = zoneId, Name = zoneId, Slices = [new ZoneSlice { Segment = 0, Start = 0, Count = leds }] }],
+    };
+
+    /// <summary>This PC: the four headers, a keyboard card no structure owns, and whatever <paramref name="extra"/> adds.</summary>
+    public static WiringPresence Presence(NexusSettings live, params DeviceStructure[] extra) =>
+        WiringPresence.From(Headers().Concat(extra), live, [Keyboard]);
+
     public static void AddKeyboardWiring(DevicesSettings d)
     {
         d.DeviceLedOverrides[Keyboard] = [new SegmentLedOverride { Segment = 0, LedIndex = 7, U = 0.5f, V = 0.5f }];
@@ -75,9 +95,53 @@ public class DeviceWiringBackupTests
     [InlineData("openrgb-s-7E5600000001-1:z3", "openrgb-s-7E5600000001-1")]
     [InlineData("openrgb-s-7E5600000001-1", "openrgb-s-7E5600000001-1")]
     [InlineData("smarthub:ABC:port2", "smarthub:ABC:port2")]
-    public void OwnerOf_strips_only_chain_and_partition_suffixes(string key, string owner)
+    public void StripOwnedSuffix_strips_only_chain_and_partition_suffixes(string key, string owner)
     {
-        Assert.Equal(owner, DeviceWiringBackup.OwnerOf(key));
+        Assert.Equal(owner, DeviceWiringBackup.StripOwnedSuffix(key));
+    }
+
+    [Fact]
+    public void Presence_owns_provider_shaped_default_cards_by_their_structures_device_id()
+    {
+        var live = WiringFixture.PriorState();
+        var p = WiringFixture.Presence(live,
+            WiringFixture.Single(WiringFixture.Galleon, WiringFixture.Galleon + ":leds", 82),
+            WiringFixture.Single(WiringFixture.Lancool, WiringFixture.Lancool + ":lancool217", 44));
+
+        Assert.Equal(WiringFixture.Galleon, p.OwnerOf(WiringFixture.Galleon + ":leds"));
+        Assert.Equal(WiringFixture.Lancool, p.OwnerOf(WiringFixture.Lancool + ":lancool217"));
+        Assert.Equal(WiringFixture.Header, p.OwnerOf(WiringFixture.Header + ":z1"));
+        Assert.Equal(WiringFixture.Header, p.OwnerOf(WiringFixture.Header + ":seg0"));
+        Assert.Equal(WiringFixture.Keyboard, p.OwnerOf(WiringFixture.Keyboard));
+        Assert.Contains(WiringFixture.Galleon, p.Devices);
+        Assert.DoesNotContain(WiringFixture.Galleon + ":leds", p.Devices);
+    }
+
+    [Fact]
+    public void Restore_reaches_devices_whose_cards_use_provider_suffixes()
+    {
+        var wired = WiringFixture.PriorState();
+        var d = wired.Devices;
+        d.DeviceLedOverrides[WiringFixture.Galleon] = [new SegmentLedOverride { Segment = 0, LedIndex = 4, Disabled = true }];
+        d.DeviceAspectRatios[WiringFixture.Galleon] = 2.5f;
+        d.LedGroups[WiringFixture.Galleon + ":leds"] = [new MappingGroup { Name = "Dials" }];
+        d.DeviceLedOverrides[WiringFixture.Lancool] = [new SegmentLedOverride { Segment = 0, LedIndex = 1, U = 0.2f, V = 0.8f }];
+        d.AppliedMappings[WiringFixture.Lancool + ":lancool217"] = new AppliedMappingRef { Name = "Lancool 217" };
+        var file = CaptureOf(wired);
+        var live = WiringFixture.PriorState();
+
+        var result = DeviceWiringBackup.Restore(live, file, WiringFixture.Presence(live,
+            WiringFixture.Single(WiringFixture.Galleon, WiringFixture.Galleon + ":leds", 82),
+            WiringFixture.Single(WiringFixture.Lancool, WiringFixture.Lancool + ":lancool217", 44)), keepLayouts: false);
+
+        Assert.Empty(result.Absent);
+        Assert.Contains(WiringFixture.Galleon, result.RestoredIds);
+        Assert.Contains(WiringFixture.Lancool, result.RestoredIds);
+        Assert.Equal(4, Assert.Single(live.Devices.DeviceLedOverrides[WiringFixture.Galleon]).LedIndex);
+        Assert.Equal(2.5f, live.Devices.DeviceAspectRatios[WiringFixture.Galleon]);
+        Assert.Equal("Dials", Assert.Single(live.Devices.LedGroups[WiringFixture.Galleon + ":leds"]).Name);
+        Assert.Single(live.Devices.DeviceLedOverrides[WiringFixture.Lancool]);
+        Assert.Equal("Lancool 217", live.Devices.AppliedMappings[WiringFixture.Lancool + ":lancool217"].Name);
     }
 
     [Fact]
@@ -115,7 +179,7 @@ public class DeviceWiringBackupTests
         // A header the file covers takes the file's state, even one rewired here since.
         live.Devices.ZoneLedCounts[WiringFixture.Board + "-3"] = 72;
 
-        var result = DeviceWiringBackup.Restore(live, file, WiringFixture.LiveCards);
+        var result = DeviceWiringBackup.Restore(live, file, WiringFixture.Presence(live), keepLayouts: false);
 
         var d = live.Devices;
         Assert.Equal(48, d.ZoneLedCounts[WiringFixture.Header]);
@@ -145,10 +209,10 @@ public class DeviceWiringBackupTests
         var file = CaptureOf(WiringFixture.Wired());
         var live = WiringFixture.PriorState();
         live.Devices.PortChains[WiringFixture.Header + ":seg0"] = [new ChainEntry { Key = "generic:strip", LedCount = 10 }];
-        live.Devices.ZonePartitions[WiringFixture.Header] = [new ZoneDef { Name = "Strip" }];
+        live.Devices.ZonePartitions[WiringFixture.Header] = [new ZoneDef { Name = "Strip", Slices = [new ZoneSlice { Count = 60 }] }];
         live.Devices.AppliedMappings[WiringFixture.Header + ":z0"] = new AppliedMappingRef { Name = "Stale" };
 
-        DeviceWiringBackup.Restore(live, file, [WiringFixture.Header + ":z0"]);
+        DeviceWiringBackup.Restore(live, file, WiringFixture.Presence(live), keepLayouts: false);
 
         Assert.Equal("generic:fan", live.Devices.PortChains[WiringFixture.Header + ":seg0"][0].Key);
         Assert.Equal(2, live.Devices.ZonePartitions[WiringFixture.Header].Count);
@@ -162,7 +226,7 @@ public class DeviceWiringBackupTests
         file.ZoneLedCounts[WiringFixture.Board + "-2"] = -5;
         var live = WiringFixture.PriorState();
 
-        DeviceWiringBackup.Restore(live, file, WiringFixture.LiveCards);
+        DeviceWiringBackup.Restore(live, file, WiringFixture.Presence(live), keepLayouts: false);
 
         Assert.False(live.Devices.ZoneLedCounts.ContainsKey(WiringFixture.Board + "-2"));
     }
@@ -185,7 +249,7 @@ public class DeviceWiringBackupTests
         live.Devices.ZonePartitions[WiringFixture.Header] = [new ZoneDef { Name = "Live", Slices = [new ZoneSlice { Count = 60 }] }];
         var before = JsonSerializer.Serialize(live.Devices, PersistenceJsonContext.Default.DevicesSettings);
 
-        var result = DeviceWiringBackup.Restore(live, file, WiringFixture.LiveCards);
+        var result = DeviceWiringBackup.Restore(live, file, WiringFixture.Presence(live), keepLayouts: false);
 
         Assert.Equal([WiringFixture.Header], result.Invalid);
         Assert.Equal(0, result.Restored);
@@ -198,7 +262,7 @@ public class DeviceWiringBackupTests
         var file = Parse("""{"zonePartitions":{"H":[{"name":null,"slices":null}]},"ledGroups":{"H:z0":[{"name":null,"ranges":null}]}}""".Replace("\"H", "\"" + WiringFixture.Header));
         var live = WiringFixture.PriorState();
 
-        var result = DeviceWiringBackup.Restore(live, file, WiringFixture.LiveCards);
+        var result = DeviceWiringBackup.Restore(live, file, WiringFixture.Presence(live), keepLayouts: false);
 
         Assert.Equal(1, result.Restored);
         var def = Assert.Single(live.Devices.ZonePartitions[WiringFixture.Header]);
@@ -209,8 +273,10 @@ public class DeviceWiringBackupTests
         Assert.NotNull(group.Ranges);
     }
 
-    [Fact]
-    public void A_restore_that_changes_a_partition_drops_the_old_cards_per_zone_state_but_keeps_their_layouts()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_restore_that_changes_a_partition_drops_the_old_cards_per_zone_state_and_their_layouts_unless_the_file_loaded_them(bool keepLayouts)
     {
         var file = CaptureOf(WiringFixture.Wired());
         var live = WiringFixture.PriorState();
@@ -221,11 +287,11 @@ public class DeviceWiringBackupTests
         live.Lighting.DeviceLayouts[oldCard] = new DeviceLayout();
         live.Devices.LightingDevicePrefs[WiringFixture.Board + "-2"] = new LightingDevicePreference { Brightness = 20 };
 
-        DeviceWiringBackup.Restore(live, file, [oldCard, WiringFixture.Board + "-0", WiringFixture.Board + "-2"]);
+        DeviceWiringBackup.Restore(live, file, WiringFixture.Presence(live), keepLayouts);
 
         Assert.False(live.Devices.LightingDevicePrefs.ContainsKey(oldCard));
         Assert.Equal([WiringFixture.Board + "-0"], live.Devices.DisabledLightingDevices);
-        Assert.True(live.Lighting.DeviceLayouts.ContainsKey(oldCard));
+        Assert.Equal(keepLayouts, live.Lighting.DeviceLayouts.ContainsKey(oldCard));
         Assert.Equal("Ring fan", live.Devices.AppliedMappings[oldCard].Name);
         // Header 2's partition is unchanged, so its card keeps its state.
         Assert.Equal(20, live.Devices.LightingDevicePrefs[WiringFixture.Board + "-2"].Brightness);
@@ -238,7 +304,7 @@ public class DeviceWiringBackupTests
         var live = WiringFixture.PriorState();
         var before = JsonSerializer.Serialize(live.Devices, PersistenceJsonContext.Default.DevicesSettings);
 
-        Assert.Equal(0, DeviceWiringBackup.Restore(live, file, ["corsair-something"]).Restored);
+        Assert.Equal(0, DeviceWiringBackup.Restore(live, file, WiringPresence.From([], live, ["corsair-something"]), keepLayouts: false).Restored);
         Assert.Equal(before, JsonSerializer.Serialize(live.Devices, PersistenceJsonContext.Default.DevicesSettings));
     }
 
@@ -284,8 +350,14 @@ public sealed class WiringHostFactory : NexusAppFactory
             services.RemoveAll<ILightingDeviceProvider>();
             services.AddSingleton<ILightingDeviceProvider>(sp =>
                 new WiringCardsProvider(new StubDeviceProvider(sp.GetRequiredService<IConfigStore>())));
+            services.AddSingleton<IDeviceStructureSource>(new FixtureHeaders());
         });
     }
+}
+
+internal sealed class FixtureHeaders : IDeviceStructureSource
+{
+    public IReadOnlyList<DeviceStructure> GetStructures() => WiringFixture.Headers();
 }
 
 /// <summary>Shows the fixture board's header cards and a keyboard, as this PC's lighting device list.</summary>
@@ -413,6 +485,66 @@ public sealed class DeviceWiringRoutesTests : IClassFixture<WiringHostFactory>
         var d = Store.Load().Devices;
         Assert.Equal(60, d.ZoneLedCounts[WiringFixture.Header]);
         Assert.Empty(d.PortChains);
+    }
+
+    private const string OldCard = WiringFixture.Header + ":z0";
+
+    /// <summary>The file's layout for the restored first fan card, carried in the export.</summary>
+    private void FileLayoutOnFirstFan() => Store.Update(s => s.Lighting.DeviceLayouts[OldCard] = new DeviceLayout { X = 111 });
+
+    /// <summary>This PC before the import: header 1 as one strip, with its card's state and a layout from that partition.</summary>
+    private void StripOnHeader() => Store.Update(s =>
+    {
+        s.Devices = WiringFixture.PriorState().Devices;
+        s.Devices.ZonePartitions[WiringFixture.Header] = [new ZoneDef { Name = "Strip", Slices = [new ZoneSlice { Count = 60 }] }];
+        s.Devices.LightingDevicePrefs[OldCard] = new LightingDevicePreference { Brightness = 10 };
+        s.Lighting.DeviceLayouts[OldCard] = new DeviceLayout { X = 222 };
+    });
+
+    private async Task<JsonElement> ImportKeeping(string json, bool replace)
+    {
+        var res = await Desktop().PostAsync("/profiles/import" + (replace ? "?replace=true" : ""), new StringContent(json, Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        return doc.RootElement.GetProperty("wiring").Clone();
+    }
+
+    [Fact]
+    public async Task Replacing_the_active_profile_restores_the_wiring_and_keeps_the_layouts_it_loaded_from_the_file()
+    {
+        FileLayoutOnFirstFan();
+        var (json, id) = await Export();
+        Assert.Equal(id, Profiles.ActiveProfileId);
+        StripOnHeader();
+
+        var outcome = await ImportKeeping(json, replace: true);
+
+        var s = Store.Load();
+        Assert.Equal("applied", outcome.GetProperty("outcome").GetString());
+        Assert.Equal(2, s.Devices.ZonePartitions[WiringFixture.Header].Count);
+        Assert.False(s.Devices.LightingDevicePrefs.ContainsKey(OldCard));
+        Assert.Equal(111, s.Lighting.DeviceLayouts[OldCard].X);
+        await Desktop().DeleteAsync("/profiles/" + id);
+    }
+
+    [Fact]
+    public async Task Replacing_an_inactive_profile_restores_the_wiring_and_drops_the_old_partitions_layouts()
+    {
+        FileLayoutOnFirstFan();
+        var (json, id) = await Export();
+        var (_, activeId) = await Export();
+        Assert.NotEqual(id, Profiles.ActiveProfileId);
+        StripOnHeader();
+
+        var outcome = await ImportKeeping(json, replace: true);
+
+        var s = Store.Load();
+        Assert.Equal("applied", outcome.GetProperty("outcome").GetString());
+        Assert.Equal(2, s.Devices.ZonePartitions[WiringFixture.Header].Count);
+        Assert.False(s.Devices.LightingDevicePrefs.ContainsKey(OldCard));
+        Assert.False(s.Lighting.DeviceLayouts.ContainsKey(OldCard));
+        await Desktop().DeleteAsync("/profiles/" + id);
+        await Desktop().DeleteAsync("/profiles/" + activeId);
     }
 
     [Fact]

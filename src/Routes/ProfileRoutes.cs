@@ -285,7 +285,8 @@ public static class ProfileRoutes
 
         app.MapPost("/profiles/import", async (HttpRequest req, ProfileManager pm, MultiplexHub hub, IConfigStore store,
             AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts,
-            Nexus.Service.Devices.ILightingDeviceProvider lightingDevices, Nexus.Service.Lighting.Rgb.RgbBridge? bridge, Nexus.Service.Lighting.NollieLightingDeviceProvider nollie, bool? replace, string? appData) =>
+            Nexus.Service.Devices.ILightingDeviceProvider lightingDevices, Nexus.Service.Lighting.Zones.ZoneTopology topology, Nexus.Service.Lighting.Rgb.RgbBridge? bridge,
+            Nexus.Service.Lighting.NollieLightingDeviceProvider nollie, bool? replace, string? appData) =>
         {
             var parsed = ProfileBundle.Parse(await ReadBodyAsync(req));
             if (!parsed.Ok)
@@ -336,11 +337,12 @@ public static class ProfileRoutes
                 }
 
                 // Only a replace restores wiring, and only onto devices this PC shows; the file's install digest is not checked, since a reinstall changes the install id.
+                // Wiring is this PC's, not the profile's, so replacing an inactive profile restores it too; only replacing the active one loaded the file's layouts.
                 WiringImportOutcome? wiringOutcome = null;
                 if (parsed.DeviceWiring is { } wiring)
                 {
                     wiringOutcome = replace == true
-                        ? RestoreWiring(wiring, store, lightingDevices, bridge, nollie)
+                        ? RestoreWiring(wiring, store, lightingDevices, topology, bridge, nollie, layoutsFromFile: entry.Id == pm.ActiveProfileId)
                         : new WiringImportOutcome { Outcome = "skipped_new_profile" };
                 }
 
@@ -845,17 +847,25 @@ public static class ProfileRoutes
 
     /// <summary>Restores a file's wiring onto the devices this PC shows, then runs the follow-up the chain route runs after writing counts directly.</summary>
     private static WiringImportOutcome RestoreWiring(DeviceWiring wiring, IConfigStore store, Nexus.Service.Devices.ILightingDeviceProvider lightingDevices,
-        Nexus.Service.Lighting.Rgb.RgbBridge? bridge, Nexus.Service.Lighting.NollieLightingDeviceProvider nollie)
+        Nexus.Service.Lighting.Zones.ZoneTopology topology, Nexus.Service.Lighting.Rgb.RgbBridge? bridge, Nexus.Service.Lighting.NollieLightingDeviceProvider nollie,
+        bool layoutsFromFile)
     {
+        // Device lists are read before the store lock is taken, as the chain route does.
         var cardIds = lightingDevices.GetAll().Devices.Select(d => d.Id).ToList();
+        var structures = topology.AllStructures().ToList();
         var result = new WiringRestoreResult();
-        var changed = store.TryUpdate(s => (result = DeviceWiringBackup.Restore(s, wiring, cardIds)).Restored > 0);
+        WiringPresence? presence = null;
+        var changed = store.TryUpdate(s =>
+        {
+            presence = WiringPresence.From(structures, s, cardIds);
+            return (result = DeviceWiringBackup.Restore(s, wiring, presence, layoutsFromFile)).Restored > 0;
+        });
         var outcome = new WiringImportOutcome { Restored = result.Restored, Absent = result.Absent, Invalid = result.Invalid };
-        if (!changed)
+        if (!changed || presence is null)
         {
             return outcome;
         }
-        foreach (var id in (wiring.ZoneLedCounts ?? new()).Keys.Where(k => result.RestoredIds.Contains(DeviceWiringBackup.OwnerOf(k))))
+        foreach (var id in (wiring.ZoneLedCounts ?? new()).Keys.Where(k => result.RestoredIds.Contains(presence.OwnerOf(k))))
         {
             nollie.PushLedCountHandshakeFor(id);
         }

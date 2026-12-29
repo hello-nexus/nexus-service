@@ -57,24 +57,19 @@ public static partial class DeviceWiringBackup
     }
 
     /// <summary>
-    /// Replaces the wiring of each device the file covers that <paramref name="liveCardIds"/> shows on this PC.
+    /// Replaces the wiring of each device the file covers that <paramref name="presence"/> shows on this PC.
     /// The file is untrusted: a device whose entries hold a null element keeps its live wiring. A device whose
-    /// partition changes loses its old cards' per-zone state, as a partition edit does.
+    /// partition changes loses its old cards' per-zone state, as a partition edit does; their canvas layouts
+    /// go too unless <paramref name="keepLayouts"/>, for an import that just loaded them from the same file.
     /// </summary>
-    public static WiringRestoreResult Restore(NexusSettings live, DeviceWiring file, IReadOnlyCollection<string> liveCardIds)
+    public static WiringRestoreResult Restore(NexusSettings live, DeviceWiring file, WiringPresence presence, bool keepLayouts)
     {
         var result = new WiringRestoreResult();
-        var present = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var id in liveCardIds)
-        {
-            present.Add(id);
-            present.Add(OwnerOf(id));
-        }
-        var clean = Clean(file, out var malformed);
+        var clean = Clean(file, presence, out var malformed);
         var owners = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var owner in Keys(file).Select(OwnerOf).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        foreach (var owner in Keys(file).Select(presence.OwnerOf).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
         {
-            if (!present.Contains(owner))
+            if (!presence.Devices.Contains(owner))
             {
                 result.Absent.Add(owner);
             }
@@ -96,20 +91,20 @@ public static partial class DeviceWiringBackup
         var d = live.Devices;
         foreach (var owner in owners)
         {
-            if (!SamePartition(d.ZonePartitions.GetValueOrDefault(owner), clean.ZonePartitions.GetValueOrDefault(owner)))
+            if (!SamePartition(d.ZonePartitions.GetValueOrDefault(owner), clean.ZonePartitions.GetValueOrDefault(owner))
+                && presence.Zones.TryGetValue(owner, out var oldZones))
             {
-                // Layouts stay: they are profile content the import just loaded for the restored cards.
-                Nexus.Service.Lighting.Zones.ZoneStateDrop.Drop(live, liveCardIds.Where(id => OwnerOf(id) == owner).ToList(), keepLayouts: true);
+                Nexus.Service.Lighting.Zones.ZoneStateDrop.Drop(live, oldZones, keepLayouts);
             }
         }
         // A hand-edited file can hold a count or ratio no setter accepts.
-        Merge(d.ZoneLedCounts, clean.ZoneLedCounts.Where(kv => kv.Value >= 0).ToDictionary(kv => kv.Key, kv => kv.Value), owners);
-        Merge(d.PortChains, clean.PortChains, owners);
-        Merge(d.ZonePartitions, clean.ZonePartitions, owners);
-        Merge(d.DeviceLedOverrides, clean.DeviceLedOverrides, owners);
-        Merge(d.DeviceAspectRatios, clean.DeviceAspectRatios.Where(kv => kv.Value > 0 && float.IsFinite(kv.Value)).ToDictionary(kv => kv.Key, kv => kv.Value), owners);
-        Merge(d.AppliedMappings, clean.AppliedMappings, owners);
-        Merge(d.LedGroups, clean.LedGroups, owners);
+        Merge(d.ZoneLedCounts, clean.ZoneLedCounts.Where(kv => kv.Value >= 0).ToDictionary(kv => kv.Key, kv => kv.Value), owners, presence);
+        Merge(d.PortChains, clean.PortChains, owners, presence);
+        Merge(d.ZonePartitions, clean.ZonePartitions, owners, presence);
+        Merge(d.DeviceLedOverrides, clean.DeviceLedOverrides, owners, presence);
+        Merge(d.DeviceAspectRatios, clean.DeviceAspectRatios.Where(kv => kv.Value > 0 && float.IsFinite(kv.Value)).ToDictionary(kv => kv.Key, kv => kv.Value), owners, presence);
+        Merge(d.AppliedMappings, clean.AppliedMappings, owners, presence);
+        Merge(d.LedGroups, clean.LedGroups, owners, presence);
         result.RestoredIds = owners;
         return result;
     }
@@ -118,7 +113,7 @@ public static partial class DeviceWiringBackup
     /// A round trip of <paramref name="file"/>: a null property comes back as its default. A null list element or
     /// map value survives the trip, so the owning device lands in <paramref name="malformed"/> instead.
     /// </summary>
-    private static DeviceWiring Clean(DeviceWiring file, out HashSet<string> malformed)
+    private static DeviceWiring Clean(DeviceWiring file, WiringPresence presence, out HashSet<string> malformed)
     {
         malformed = new HashSet<string>(StringComparer.Ordinal);
         var node = JsonSerializer.SerializeToNode(file, PersistenceJsonContext.Default.DeviceWiring)!.AsObject();
@@ -132,7 +127,7 @@ public static partial class DeviceWiringBackup
             {
                 if (entry is null || HasNull(entry))
                 {
-                    malformed.Add(OwnerOf(key));
+                    malformed.Add(presence.OwnerOf(key));
                 }
             }
         }
@@ -150,8 +145,8 @@ public static partial class DeviceWiringBackup
         JsonSerializer.Serialize(a ?? [], PersistenceJsonContext.Default.ListZoneDef)
             == JsonSerializer.Serialize(b ?? [], PersistenceJsonContext.Default.ListZoneDef);
 
-    /// <summary>The device a wiring key belongs to: a chain key ("{id}:seg{n}") or a partition card ("{id}:z{n}") names its device, any other key is the device id.</summary>
-    public static string OwnerOf(string key)
+    /// <summary>The device id a chain key ("{id}:seg{n}") or a custom partition card ("{id}:z{n}") is named after; any other key unchanged.</summary>
+    public static string StripOwnedSuffix(string key)
     {
         var m = OwnedSuffix().Match(key);
         return m.Success ? m.Groups[1].Value : key;
@@ -171,15 +166,15 @@ public static partial class DeviceWiringBackup
 
     private static bool IsEmpty(DeviceWiring w) => !Keys(w).Any();
 
-    private static void Merge<T>(Dictionary<string, T> live, Dictionary<string, T> file, HashSet<string> owners)
+    private static void Merge<T>(Dictionary<string, T> live, Dictionary<string, T> file, HashSet<string> owners, WiringPresence presence)
     {
-        foreach (var key in live.Keys.Where(k => owners.Contains(OwnerOf(k))).ToList())
+        foreach (var key in live.Keys.Where(k => owners.Contains(presence.OwnerOf(k))).ToList())
         {
             live.Remove(key);
         }
         foreach (var (key, value) in file)
         {
-            if (value is not null && owners.Contains(OwnerOf(key)))
+            if (value is not null && owners.Contains(presence.OwnerOf(key)))
             {
                 live[key] = value;
             }
@@ -195,6 +190,58 @@ public sealed class WiringRestoreResult
     public List<string> Absent { get; set; } = new();
     /// <summary>Present devices whose entries in the file are malformed, left as they were.</summary>
     public List<string> Invalid { get; set; } = new();
-    [System.Text.Json.Serialization.JsonIgnore]
     public HashSet<string> RestoredIds { get; set; } = new();
+}
+
+/// <summary>
+/// This PC's lighting devices as the wiring is keyed: every structure's device id with the ids of its resolved
+/// zones (provider-defined shapes such as "{id}:leds" or "{id}:lancool217"), plus every card no structure owns,
+/// which is its own device.
+/// </summary>
+public sealed class WiringPresence
+{
+    private readonly Dictionary<string, string> _owners = new(StringComparer.Ordinal);
+
+    public HashSet<string> Devices { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>The current zone ids of each structured device.</summary>
+    public Dictionary<string, List<string>> Zones { get; } = new(StringComparer.Ordinal);
+
+    public static WiringPresence From(IEnumerable<Nexus.Service.Lighting.Zones.DeviceStructure> structures, NexusSettings settings, IEnumerable<string> cardIds)
+    {
+        var p = new WiringPresence();
+        foreach (var structure in structures)
+        {
+            p.Devices.Add(structure.DeviceId);
+            p._owners[structure.DeviceId] = structure.DeviceId;
+            var zones = Nexus.Service.Lighting.Zones.ZoneResolution.Resolve(structure, settings).Select(z => z.Id).ToList();
+            p.Zones[structure.DeviceId] = zones;
+            foreach (var zone in zones)
+            {
+                p._owners.TryAdd(zone, structure.DeviceId);
+            }
+        }
+        foreach (var card in cardIds)
+        {
+            if (p._owners.TryAdd(card, card))
+            {
+                p.Devices.Add(card);
+            }
+        }
+        return p;
+    }
+
+    /// <summary>
+    /// The device a wiring key belongs to: the owner of a live card or device id, else the device a chain or
+    /// custom partition key is named after (a card the restore is about to create), else the key itself.
+    /// </summary>
+    public string OwnerOf(string key)
+    {
+        if (_owners.TryGetValue(key, out var owner))
+        {
+            return owner;
+        }
+        var named = DeviceWiringBackup.StripOwnedSuffix(key);
+        return _owners.TryGetValue(named, out owner) ? owner : named;
+    }
 }
