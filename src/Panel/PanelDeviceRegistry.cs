@@ -6,6 +6,7 @@ using Nexus.Service.Models.Panel;
 using Nexus.Service.Persistence;
 using Nexus.Service.Peripherals.Nzxt;
 using Nexus.Service.Platform;
+using Nexus.Service.Platform.Displays;
 
 namespace Nexus.Service.Panel;
 
@@ -252,6 +253,47 @@ public sealed class PanelDeviceRegistry
     }
 
     /// <summary>
+    /// Records which of the two kinds a record on a display with the Meridian's EDID id is, from that display's known
+    /// kind. With hosting off, a record that already has a kind keeps it. Returns true when a record of no kind sits on
+    /// a Meridian, so it is due that family.
+    /// </summary>
+    internal bool SettleSharedDisplayKind(string displayId, bool meridianDisplay)
+    {
+        static (PanelDeviceRecord? Record, bool Unkinded) Find(NexusSettings s, string id)
+        {
+            var record = s.PanelDevices.Values.FirstOrDefault(r => string.Equals(r.DisplayId, id, StringComparison.Ordinal));
+            // A record made for another monitor whose display id was reused is not one of the two.
+            var unkinded = record is not null && record.Capabilities?.Family is null && record.Lmk100Monitor != true
+                && (record.DisplayFingerprint is not { } f || KnownPanelDisplays.HasMeridianEdidId(f.Manufacturer, f.Product));
+            return (record, unkinded);
+        }
+        static bool? Next(PanelDeviceRecord r, bool unkinded, bool meridian)
+        {
+            if (meridian) return PanelHosting.IsOn(r) ? null : r.Lmk100Monitor;
+            return PanelHosting.IsOn(r) || unkinded ? true : r.Lmk100Monitor;
+        }
+
+        var due = false;
+        var stale = false;
+        _store.Read(s =>
+        {
+            var (record, unkinded) = Find(s, displayId);
+            if (record is null) return;
+            due = meridianDisplay && unkinded;
+            stale = Next(record, unkinded, meridianDisplay) != record.Lmk100Monitor;
+        });
+        if (stale)
+        {
+            _store.Update(s =>
+            {
+                var (record, unkinded) = Find(s, displayId);
+                record?.Lmk100Monitor = Next(record, unkinded, meridianDisplay);
+            });
+        }
+        return due;
+    }
+
+    /// <summary>
     /// Keeps display-bound records attached to their physical monitor: stamps a
     /// hardware fingerprint on records that lack one, and rewrites the
     /// DisplayId of a record whose display id no longer exists when its
@@ -267,7 +309,8 @@ public sealed class PanelDeviceRegistry
         static List<RelinkRecord> Snapshot(IEnumerable<PanelDeviceRecord> records)
             => records
                 .Where(r => !string.IsNullOrEmpty(r.DisplayId))
-                .Select(r => new RelinkRecord(r.Id, r.DisplayId!, r.DisplayFingerprint, r.SiblingDisplayIds?.ToList(), r.Capabilities?.Family))
+                .Select(r => new RelinkRecord(r.Id, r.DisplayId!, r.DisplayFingerprint, r.SiblingDisplayIds?.ToList(),
+                    r.Capabilities?.Family ?? (r.Lmk100Monitor == true ? KnownPanelDisplays.Lmk100MonitorKind : null)))
                 .ToList();
 
         RelinkPlan precheck = null!;

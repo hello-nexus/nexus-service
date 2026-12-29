@@ -70,6 +70,9 @@ public static class KnownPanelDisplays
 
     public const string MeridianFamily = "meridian";
 
+    /// <summary>The relink planner's kind for a <c>Lmk100Monitor</c> record; never a capability family.</summary>
+    internal const string Lmk100MonitorKind = "lmk100-monitor";
+
     private const string MeridianEdidManufacturer = "DEL";
     private const string MeridianEdidModel = "D0E6";
 

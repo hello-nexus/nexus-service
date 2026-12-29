@@ -213,8 +213,10 @@ public class PanelDisplayRelinkTests
     [Theory]
     [InlineData("meridian", 1920, 440, 1)]
     [InlineData("meridian", 1280, 440, 0)]
+    [InlineData("lmk100-monitor", 1280, 440, 1)]
+    [InlineData("lmk100-monitor", 1920, 440, 0)]
+    [InlineData(null, 1920, 440, 1)]
     [InlineData(null, 1280, 440, 1)]
-    [InlineData(null, 1920, 440, 0)]
     public void A_record_never_moves_between_a_meridian_and_an_lmk100_monitor(string? family, int nativeWidth, int nativeHeight, int moves)
     {
         var fp = Fp(0, null, "DEL", "D0E6");
@@ -235,7 +237,7 @@ public class PanelDisplayRelinkTests
             new[]
             {
                 new RelinkRecord("m", "A", fp, new[] { "B" }, KnownPanelDisplays.MeridianFamily),
-                new RelinkRecord("l", "B", fp, new[] { "A" }),
+                new RelinkRecord("l", "B", fp, new[] { "A" }, KnownPanelDisplays.Lmk100MonitorKind),
             },
             new[] { new RelinkDisplay("A", fp, false, 1280, 720, lmk100), new RelinkDisplay("B", fp, false, 1920, 1080, meridian) });
 
@@ -251,7 +253,7 @@ public class PanelDisplayRelinkTests
             new[]
             {
                 new RelinkRecord("m", "A", fp, new[] { "B" }, KnownPanelDisplays.MeridianFamily),
-                new RelinkRecord("l", "B", fp, new[] { "A" }),
+                new RelinkRecord("l", "B", fp, new[] { "A" }, KnownPanelDisplays.Lmk100MonitorKind),
             },
             new[]
             {
@@ -268,7 +270,7 @@ public class PanelDisplayRelinkTests
     {
         var fp = Fp(0, null, "DEL", "D0E6");
         var plan = PanelDisplayRelink.Plan(
-            new[] { new RelinkRecord("l", "A", fp) },
+            new[] { new RelinkRecord("l", "A", fp, Family: KnownPanelDisplays.Lmk100MonitorKind) },
             new[]
             {
                 new RelinkDisplay("A", fp, false, 1280, 720, new()),
@@ -283,6 +285,7 @@ public class PanelDisplayRelinkTests
     [InlineData(null, true)]
     [InlineData(KnownPanelDisplays.MeridianFamily, false)]
     [InlineData(KnownPanelDisplays.MeridianFamily, true)]
+    [InlineData("lmk100-monitor", false)]
     public void A_record_never_moves_onto_a_display_whose_kind_is_unknown(string? family, bool emptyFacts)
     {
         var fp = Fp(0, null, "DEL", "D0E6");
@@ -291,6 +294,53 @@ public class PanelDisplayRelinkTests
             new[] { new RelinkDisplay("new", fp, false, 1920, 440, emptyFacts ? new() : null) });
 
         Assert.Empty(plan.Moves);
+    }
+
+    [Fact]
+    public void A_record_of_unknown_kind_is_never_released_from_its_display()
+    {
+        var fp = Fp(0, null, "DEL", "D0E6");
+        var live = Fp(7, null, "DEL", "D0E6");
+        var plan = PanelDisplayRelink.Plan(
+            new[] { new RelinkRecord("p1", "A", fp, new[] { "B" }) },
+            new[]
+            {
+                new RelinkDisplay("A", live, false, 1920, 440, new() { Width = 1920, Height = 440 }),
+                new RelinkDisplay("B", fp, false, 1280, 440, new() { Width = 1280, Height = 440 }),
+            });
+
+        Assert.Empty(plan.Moves);
+        Assert.Equal("p1", Assert.Single(plan.Backfills).RecordId);
+    }
+
+    [Fact]
+    public void A_record_of_unknown_kind_follows_its_meridian_to_a_new_id_past_an_lmk100_seen_beside_it()
+    {
+        var fp = Fp(0, null, "DEL", "D0E6");
+        var plan = PanelDisplayRelink.Plan(
+            new[] { new RelinkRecord("p1", "old", fp, new[] { "lmk100" }) },
+            new[]
+            {
+                new RelinkDisplay("lmk100", fp, false, 1280, 440, new() { Width = 1280, Height = 440 }),
+                new RelinkDisplay("new", fp, false, 1920, 440, new() { Width = 1920, Height = 440 }),
+            });
+
+        Assert.Equal("new", Assert.Single(plan.Moves).NewDisplayId);
+    }
+
+    [Fact]
+    public void A_record_of_a_known_kind_takes_a_display_ahead_of_one_of_unknown_kind()
+    {
+        var fp = Fp(0, null, "DEL", "D0E6");
+        var plan = PanelDisplayRelink.Plan(
+            new[]
+            {
+                new RelinkRecord("unknown", "gone-1", fp),
+                new RelinkRecord("meridian", "gone-2", fp, Family: KnownPanelDisplays.MeridianFamily),
+            },
+            new[] { new RelinkDisplay("new", fp, false, 1920, 440, new() { Width = 1920, Height = 440 }) });
+
+        Assert.Equal("meridian", Assert.Single(plan.Moves).RecordId);
     }
 
     [Fact]
@@ -305,6 +355,7 @@ public class PanelDisplayRelinkTests
         store.Update(s =>
         {
             s.PanelDevices[m.Id].Capabilities = new PanelDeviceCapabilities { Family = KnownPanelDisplays.MeridianFamily };
+            s.PanelDevices[l.Id].Lmk100Monitor = true;
             foreach (var r in s.PanelDevices.Values) r.DisplayFingerprint = fp;
         });
         var swapped = new[]

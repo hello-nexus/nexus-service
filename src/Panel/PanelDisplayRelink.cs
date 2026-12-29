@@ -49,7 +49,8 @@ internal static class PanelDisplayRelink
             if (d.IsPrimary) primary.Add(d.Id);
         }
         // A Meridian and an LMK100 monitor swapped between ports keep the ids; each record is then an orphan of its own kind.
-        bool OtherKind(RelinkRecord r) => sizes.TryGetValue(r.DisplayId, out var s)
+        // A record of unknown kind is never released from its display.
+        bool OtherKind(RelinkRecord r) => r.Family is not null && sizes.TryGetValue(r.DisplayId, out var s)
             && KnownPanelDisplays.IsOtherMeridianKind(attached[r.DisplayId] ?? r.Fingerprint, s.Native, r.Family == KnownPanelDisplays.MeridianFamily);
         var claimed = new HashSet<string>(records.Where(r => !OtherKind(r)).Select(r => r.DisplayId), StringComparer.Ordinal);
 
@@ -85,7 +86,8 @@ internal static class PanelDisplayRelink
                        && KnownPanelDisplays.Match(d.Fingerprint.Manufacturer, d.Fingerprint.Product, null, d.Width, d.Height) is not null))
                && (!KnownPanelDisplays.HasMeridianEdidId(orphan.Fingerprint!.Manufacturer, orphan.Fingerprint.Product)
                    || (KnownPanelDisplays.MeridianKindKnown(d.Native)
-                       && (orphan.Family == KnownPanelDisplays.MeridianFamily) == KnownPanelDisplays.IsMeridianPanel(d.Native)));
+                       && (orphan.Family is null
+                           || (orphan.Family == KnownPanelDisplays.MeridianFamily) == KnownPanelDisplays.IsMeridianPanel(d.Native))));
 
         foreach (var orphan in orphans.Where(o => IsStrong(o.Fingerprint!)).ToList())
         {
@@ -97,9 +99,10 @@ internal static class PanelDisplayRelink
             unclaimed.Remove(candidates[0]);
         }
 
-        // Records of the two kinds behind the Meridian's EDID id are matched apart.
-        foreach (var group in orphans.GroupBy(o => (Model: ModelKey(o.Fingerprint!), Meridian: o.Family == KnownPanelDisplays.MeridianFamily
-            && KnownPanelDisplays.HasMeridianEdidId(o.Fingerprint!.Manufacturer, o.Fingerprint.Product))))
+        // Records of different kinds behind the Meridian's EDID id are matched apart, those of a known kind first.
+        foreach (var group in orphans
+            .GroupBy(o => (Model: ModelKey(o.Fingerprint!), Kind: KnownPanelDisplays.HasMeridianEdidId(o.Fingerprint!.Manufacturer, o.Fingerprint.Product) ? o.Family : null))
+            .OrderBy(g => g.Key.Kind is null))
         {
             if (group.Count() != 1) continue;
             var orphan = group.First();
@@ -112,6 +115,7 @@ internal static class PanelDisplayRelink
                 .ToList();
             if (candidates.Count != 1) continue;
             Move(plan, orphan, candidates[0], weak: true);
+            unclaimed.Remove(candidates[0]);
         }
 
         DropMovesOntoHeld(plan.Moves, records);

@@ -401,11 +401,12 @@ public sealed class DisplayTopologyService : IDisposable
 
     /// <summary>
     /// Re-derives promote-time capabilities for every hosted display-bound
-    /// record, and for one with no family on a display that is a Meridian, from the current OS facts. Promote stamps them once and the
-    /// kiosk never self-reports, so rotation, scaling changes, and newly
-    /// curated KnownPanelDisplays facts (dpi/family) would otherwise stay
-    /// stale forever. Writes only when something differs. Best-effort: a
-    /// store fault must not fail the topology read it rides on.
+    /// record, and for one of no known kind on a display that is a Meridian,
+    /// from the current OS facts. Promote stamps them once and the kiosk never
+    /// self-reports, so rotation, scaling changes, and newly curated
+    /// KnownPanelDisplays facts (dpi/family) would otherwise stay stale
+    /// forever. Writes only when something differs. Best-effort: a store fault
+    /// must not fail the topology read it rides on.
     /// </summary>
     private void SyncPromotedPanelCapabilities(IReadOnlyList<RawDisplayInfo> raw)
     {
@@ -415,12 +416,15 @@ public sealed class DisplayTopologyService : IDisposable
             foreach (var info in raw)
             {
                 var record = _panelRegistry.FindByDisplayId(info.Id);
-                if (record is null || (!PanelHosting.IsOn(record) && !IsUnfamiliedMeridian(record, info))) continue;
+                if (record is null) continue;
                 // A record waiting to follow its monitor keeps its kind, or the move it waits for is no longer planned.
                 if (_panelRegistry.RelinkPending(record.Id)) continue;
                 if (record.Capabilities?.Surface is { } surface && surface != PanelSurfaces.Monitor) continue;
+                var shared = KnownPanelDisplays.HasMeridianEdidId(info.Manufacturer, info.Model);
                 // A failed EDID read must not take a record's kind away.
-                if (KnownPanelDisplays.HasMeridianEdidId(info.Manufacturer, info.Model) && !KnownPanelDisplays.MeridianKindKnown(info.Native)) continue;
+                if (shared && !KnownPanelDisplays.MeridianKindKnown(info.Native)) continue;
+                var dueFamily = shared && _panelRegistry.SettleSharedDisplayKind(info.Id, KnownPanelDisplays.IsMeridianPanel(info.Native));
+                if (!PanelHosting.IsOn(record) && !dueFamily) continue;
                 var caps = BuildPromotedCapabilities(
                     info.Manufacturer, info.Model, info.Name,
                     info.ResolutionWidth, info.ResolutionHeight,
@@ -441,12 +445,6 @@ public sealed class DisplayTopologyService : IDisposable
             Console.Error.WriteLine($"[displays] promoted capability sync failed: {ex.Message}");
         }
     }
-
-    // A Meridian promoted before it had a family needs it to be backfilled and relinked, hosted or not.
-    private static bool IsUnfamiliedMeridian(PanelDeviceRecord record, RawDisplayInfo info) =>
-        record.Capabilities?.Family is null
-        && KnownPanelDisplays.HasMeridianEdidId(info.Manufacturer, info.Model)
-        && KnownPanelDisplays.IsMeridianPanel(info.Native);
 
     /// <summary>
     /// Viewport + identity hints for a promoted-monitor record, derived from
