@@ -1266,6 +1266,137 @@ public class FleetEventServiceTests
         Assert.Equal(expected.Length, transport.Posts.Count);
     }
 
+    /// <summary>A real string cache over a scripted hub read, counting how often the service asks.</summary>
+    private sealed class ScriptedStrings : Nexus.Service.Devices.Detection.IUsbDeviceStrings
+    {
+        private readonly Nexus.Service.Devices.Detection.UsbDeviceStringCache _cache;
+        public string? Answer;
+        public long NowMs;
+        public int Asked;
+        public int HubReads;
+
+        public ScriptedStrings(string? answer = null)
+        {
+            Answer = answer;
+            _cache = new((_, _, _) => { HubReads++; return new Nexus.Service.Devices.Detection.UsbHubRead(Answer, false); }, _ => 1, () => NowMs);
+        }
+
+        public Nexus.Service.Devices.Detection.UsbDeviceLabels Read(UsbDeviceEntry entry)
+        {
+            Asked++;
+            return _cache.Read(entry);
+        }
+
+        public async Task RunPasses(FleetEventService svc, int passes)
+        {
+            for (var i = 0; i < passes; i++)
+            {
+                await svc.RunPendingRetriesAsync(CancellationToken.None);
+                NowMs += Nexus.Service.Devices.Detection.UsbDeviceStringCache.RetryAfterMs;
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Restart_against_an_old_api_posts_once_and_resends_nothing()
+    {
+        var store = OptedInStore();
+        var transport = new NoDeviceStringsApiTransport(refusesInventory: false);
+        await MakeService(store, transport, sensors: ReadySensors(), usb: OneDevice("Panel")).RunPendingRetriesAsync(CancellationToken.None);
+        Assert.Equal(2, transport.Posts.Count);
+
+        var restarted = MakeService(store, transport, sensors: ReadySensors(), usb: OneDevice("Panel"));
+        await restarted.RunPendingRetriesAsync(CancellationToken.None);
+        await restarted.RunPendingRetriesAsync(CancellationToken.None);
+
+        Assert.Equal(3, transport.Posts.Count);
+        Assert.True(transport.Posts[2].Strings);
+        Assert.Empty(store.Load().Telemetry.FleetUsbStrings);
+    }
+
+    [Fact]
+    public async Task Rereads_stop_when_the_cache_has_no_attempts_left()
+    {
+        var strings = new ScriptedStrings();
+        var store = OptedInStore();
+        var transport = new FakeFleetEventTransport();
+        var svc = MakeService(store, transport, sensors: ReadySensors(), usb: OneDevice(instanceId: "X"), usbStrings: strings);
+
+        await strings.RunPasses(svc, 8);
+
+        Assert.Equal(Nexus.Service.Devices.Detection.UsbDeviceStringCache.MaxAttempts, strings.HubReads);
+        Assert.Equal(Nexus.Service.Devices.Detection.UsbDeviceStringCache.MaxAttempts, strings.Asked);
+        Assert.Single(transport.Sent, p => p.Type == TelemetryEvents.Specs);
+    }
+
+    [Fact]
+    public async Task Rejected_device_strings_are_not_reread()
+    {
+        var strings = new ScriptedStrings();
+        var svc = MakeService(OptedInStore(), new NoDeviceStringsApiTransport(refusesInventory: false), sensors: ReadySensors(),
+            usb: OneDevice("Panel", instanceId: "X"), usbStrings: strings);
+
+        await strings.RunPasses(svc, 4);
+
+        Assert.Equal(1, strings.Asked);
+    }
+
+    [Fact]
+    public async Task Failed_manufacturer_read_still_sends_the_product()
+    {
+        var store = OptedInStore();
+        var transport = new FakeFleetEventTransport();
+        var svc = MakeService(store, transport, sensors: ReadySensors(), usb: OneDevice("Panel", instanceId: "X"), usbStrings: new ScriptedStrings());
+
+        await svc.RunPendingRetriesAsync(CancellationToken.None);
+
+        var device = Assert.Single(transport.Sent, p => p.Type == TelemetryEvents.Specs).Specs!.Devices.Single();
+        Assert.Equal(((string?)null, "Panel"), (device.DeviceManufacturer, device.DeviceProduct));
+        var saved = Assert.Single(store.Load().Telemetry.FleetUsbStrings);
+        Assert.Equal((0x3402, 0x0C07, (string?)null, "Panel"), (saved.Vid, saved.Pid, saved.Manufacturer, saved.Product));
+    }
+
+    [Fact]
+    public async Task Failed_read_on_a_later_boot_reuses_the_delivered_strings()
+    {
+        var store = OptedInStore();
+        var transport = new FakeFleetEventTransport();
+        List<FleetEventPayload> Specs() => transport.Sent.Where(p => p.Type == TelemetryEvents.Specs).ToList();
+        Task Boot(string? answer, StubSensors sensors) =>
+            MakeService(store, transport, sensors: sensors, usb: OneDevice("Panel", instanceId: "X"),
+                usbStrings: new ScriptedStrings(answer)).RunPendingRetriesAsync(CancellationToken.None);
+
+        await Boot("Maker", ReadySensors());
+        var hash = store.Load().Telemetry.FleetSpecsHash;
+        await Boot(null, ReadySensors());
+
+        Assert.Single(Specs());
+        Assert.Equal(hash, store.Load().Telemetry.FleetSpecsHash);
+
+        await Boot(null, new StubSensors { Cpu = "CPU B", GpuModels = new[] { "GPU A" }, MemoryFormatted = "32 GB (2x16)", Motherboard = "Board A" });
+
+        Assert.Equal(2, Specs().Count);
+        Assert.Equal("Maker", Specs()[1].Specs!.Devices.Single().DeviceManufacturer);
+        var json = System.Text.Json.JsonSerializer.Serialize(store.Load(), Nexus.Service.Serialization.PersistenceJsonContext.Default.NexusSettings);
+        var back = System.Text.Json.JsonSerializer.Deserialize(json, Nexus.Service.Serialization.PersistenceJsonContext.Default.NexusSettings)!;
+        Assert.Equal("Maker", back.Telemetry.FleetUsbStrings.Single().Manufacturer);
+    }
+
+    [Fact]
+    public async Task Delivered_strings_are_remembered_only_after_delivery()
+    {
+        var store = OptedInStore();
+        var transport = new FakeFleetEventTransport { Respond = _ => false };
+        var svc = MakeService(store, transport, sensors: ReadySensors(), usb: OneDevice("Panel"));
+
+        await svc.RunPendingRetriesAsync(CancellationToken.None);
+        Assert.Empty(store.Load().Telemetry.FleetUsbStrings);
+
+        transport.Respond = _ => true;
+        await svc.RunPendingRetriesAsync(CancellationToken.None);
+        Assert.Equal("Panel", store.Load().Telemetry.FleetUsbStrings.Single().Product);
+    }
+
     [Fact]
     public async Task Failed_string_read_is_omitted_then_sent_once_when_a_later_pass_reads_it()
     {

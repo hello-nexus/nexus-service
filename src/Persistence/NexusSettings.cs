@@ -418,6 +418,9 @@ public sealed class TelemetrySettings : System.Text.Json.Serialization.IJsonOnDe
     /// <summary>Same role as <see cref="FleetRamReadAt"/> for <see cref="FleetDrives"/>; the two lists expire independently.</summary>
     public string FleetDrivesReadAt { get; set; } = "";
 
+    /// <summary>Device strings last delivered in fleet specs, for models that had any; stand in for a model whose string read failed this run.</summary>
+    public List<Nexus.Service.Telemetry.FleetUsbModelStrings> FleetUsbStrings { get; set; } = new();
+
     /// <summary>Latched true by SystemProfileService the first time the Y70 handler reports connected; sent in fleet specs as y70Seen.</summary>
     public bool FleetY70Seen { get; set; }
 

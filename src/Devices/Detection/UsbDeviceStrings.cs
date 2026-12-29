@@ -9,7 +9,11 @@ namespace Nexus.Service.Devices.Detection;
 /// DeviceManufacturer is only the device's own iManufacturer string: empty when
 /// it has none, null when the read failed. Manufacturer may name a driver package instead.
 /// </summary>
-public readonly record struct UsbDeviceLabels(string Manufacturer, string Serial, string? DeviceManufacturer);
+public readonly record struct UsbDeviceLabels(string Manufacturer, string Serial, string? DeviceManufacturer)
+{
+    /// <summary>The read failed and will not be repeated for this arrival.</summary>
+    public bool DeviceReadExhausted { get; init; }
+}
 
 /// <summary>The device's own manufacturer and serial strings, for display and reporting only; device matching reads <see cref="UsbDeviceEntry"/>.</summary>
 public interface IUsbDeviceStrings
@@ -155,6 +159,7 @@ internal readonly record struct UsbHubRead(string? Manufacturer, bool SerialIsUn
 /// </summary>
 internal sealed class UsbDeviceStringCache : IUsbDeviceStrings
 {
+    // Shared by every caller on purpose: it bounds the GET_DESCRIPTOR traffic a device receives, and fleet telemetry falls back to its last delivered strings.
     internal const int MaxAttempts = 3;
     internal const long RetryAfterMs = 30_000;
 
@@ -188,6 +193,7 @@ internal sealed class UsbDeviceStringCache : IUsbDeviceStrings
         var arrival = _arrival(id);
         var now = _nowMs();
         Lazy<UsbHubRead> pending;
+        int attempt;
         lock (_lock)
         {
             if (!_cache.TryGetValue(id, out var cached) || cached.Arrival != arrival)
@@ -202,9 +208,13 @@ internal sealed class UsbDeviceStringCache : IUsbDeviceStrings
                 _cache[id] = cached;
             }
             pending = cached.Value;
+            attempt = cached.Attempt;
         }
         var result = pending.Value;
-        return UsbDeviceLabelRules.Resolve(entry, result.Manufacturer, result.SerialIsUnique);
+        return UsbDeviceLabelRules.Resolve(entry, result.Manufacturer, result.SerialIsUnique) with
+        {
+            DeviceReadExhausted = result.Manufacturer is null && attempt >= MaxAttempts,
+        };
     }
 
     private Cached Start(UsbDeviceEntry entry, long arrival, int attempt, long now)

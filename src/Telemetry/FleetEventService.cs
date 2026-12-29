@@ -295,9 +295,9 @@ internal sealed class FleetEventService
             });
         }
 
-        var devices = BootDevices();
-        if (_deviceStringsRejected)
-            devices = WithoutDeviceStrings(devices);
+        var devices = _deviceStringsRejected
+            ? WithoutDeviceStrings(BootDevices())
+            : WithLastDeliveredStrings(BootDevices(), persisted.FleetUsbStrings);
         var y70Seen = _store.Load().Telemetry.FleetY70Seen;
         var ibuypowerSystem = _ibuypowerSystem();
         // The platform read happens once per process; an empty one falls back to the last good inventory instead of erasing it server-side.
@@ -383,6 +383,13 @@ internal sealed class FleetEventService
         _store.Update(s =>
         {
             s.Telemetry.FleetSpecsHash = hash;
+            // A refused run delivered no strings, so the remembered ones stand.
+            if (!_deviceStringsRejected)
+            {
+                s.Telemetry.FleetUsbStrings = devices.Where(HasDeviceStrings)
+                    .Select(d => new FleetUsbModelStrings { Vid = d.Vid, Pid = d.Pid, Manufacturer = d.DeviceManufacturer, Product = d.DeviceProduct })
+                    .ToList();
+            }
             if (attachOpenRgb && openRgbHash is not null)
             {
                 s.Telemetry.FleetOpenRgbHash = openRgbHash;
@@ -396,21 +403,43 @@ internal sealed class FleetEventService
         }
     }
 
-    /// <summary>The boot snapshot; a model whose string read failed is collected again from the same entries until every read answers.</summary>
+    /// <summary>The boot snapshot; a model whose string read failed is collected again from the same entries while the read can still be repeated.</summary>
     private List<FleetEventDevice> BootDevices()
     {
         _bootUsb ??= _usb.Enumerate();
         if (_bootDevices is null)
             return _bootDevices = FleetDeviceCollector.Collect(_bootUsb, _usbStrings);
-        if (!_bootDevices.Any(d => d.DeviceReadFailed))
+        if (_deviceStringsRejected || !_bootDevices.Any(d => d.DeviceReadRetryable))
             return _bootDevices;
 
         var reread = FleetDeviceCollector.Collect(_bootUsb, _usbStrings).ToDictionary(d => (d.Vid, d.Pid));
         // Replaced only by a complete read, so a string already reported is never taken back.
         return _bootDevices = _bootDevices
-            .Select(d => d.DeviceReadFailed && reread.TryGetValue((d.Vid, d.Pid), out var fresh) && !fresh.DeviceReadFailed ? fresh : d)
+            .Select(d =>
+            {
+                if (!d.DeviceReadRetryable || !reread.TryGetValue((d.Vid, d.Pid), out var fresh))
+                    return d;
+                if (!fresh.DeviceReadFailed)
+                    return fresh;
+                d.DeviceReadRetryable = fresh.DeviceReadRetryable;
+                return d;
+            })
             .ToList();
     }
+
+    /// <summary>A model whose read failed reports what was last delivered for it, so a failed boot neither drops the strings nor changes the hash.</summary>
+    private static List<FleetEventDevice> WithLastDeliveredStrings(List<FleetEventDevice> devices, IReadOnlyList<FleetUsbModelStrings> delivered) =>
+        devices.Select(d => d.DeviceReadFailed && delivered.FirstOrDefault(m => m.Vid == d.Vid && m.Pid == d.Pid) is { } last
+            ? new FleetEventDevice
+            {
+                Vid = d.Vid,
+                Pid = d.Pid,
+                Name = d.Name,
+                Manufacturer = d.Manufacturer,
+                DeviceManufacturer = last.Manufacturer,
+                DeviceProduct = last.Product,
+            }
+            : d).ToList();
 
     private static bool HasDeviceStrings(FleetEventDevice device) =>
         device.DeviceManufacturer is not null || device.DeviceProduct is not null;

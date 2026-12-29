@@ -44,6 +44,7 @@ internal static class FleetDeviceCollector
         var byId = new Dictionary<(int Vid, int Pid), FleetEventDevice>();
         var units = new Dictionary<(int Vid, int Pid, string Unit), (string Product, string Manufacturer)>();
         var readFailed = new HashSet<(int Vid, int Pid)>();
+        var readRetryable = new HashSet<(int Vid, int Pid)>();
         var row = 0;
         foreach (var d in usb)
         {
@@ -58,7 +59,11 @@ internal static class FleetDeviceCollector
 
             var labels = strings.Read(d);
             if (labels.DeviceManufacturer is null)
+            {
                 readFailed.Add((vid, pid));
+                if (!labels.DeviceReadExhausted)
+                    readRetryable.Add((vid, pid));
+            }
             // Interface rows share their device node's id; without one, each row is its own unit.
             row++;
             var unit = (vid, pid, d.DeviceInstanceId.Length > 0 ? d.DeviceInstanceId.ToUpperInvariant() : $"#{row}");
@@ -99,6 +104,7 @@ internal static class FleetDeviceCollector
         foreach (var (id, device) in byId)
         {
             device.DeviceReadFailed = readFailed.Contains(id);
+            device.DeviceReadRetryable = readRetryable.Contains(id);
             if (!sources.TryGetValue(id, out var source))
                 continue;
             device.DeviceProduct = source.Product.Length > 0 ? source.Product : null;
