@@ -272,6 +272,41 @@ public class DeviceWiringBackupTests
     }
 
     [Fact]
+    public void Only_unwired_fills_a_partitioned_file_onto_an_unwired_header_and_leaves_its_card_state_alone()
+    {
+        Nexus.Service.Lighting.Zones.ZoneSeedCounts.Note(WiringFixture.Header, 60);
+        var live = WiringFixture.PriorState();
+        live.Devices.LightingDevicePrefs[WiringFixture.Header] = new LightingDevicePreference { Brightness = 10 };
+        live.Lighting.DeviceLayouts[WiringFixture.Header] = new DeviceLayout { X = 222 };
+        live.Lighting.DevicePins[WiringFixture.Header] = new DevicePin { Effect = "fire" };
+
+        var result = DeviceWiringBackup.Restore(live, CaptureOf(WiringFixture.Wired()), WiringFixture.Presence(live), keepLayouts: false, onlyUnwired: true);
+
+        Assert.True(result.Restored > 0);
+        Assert.Equal(2, live.Devices.ZonePartitions[WiringFixture.Header].Count);
+        Assert.Equal(10, live.Devices.LightingDevicePrefs[WiringFixture.Header].Brightness);
+        Assert.Equal(222, live.Lighting.DeviceLayouts[WiringFixture.Header].X);
+        Assert.Equal("fire", live.Lighting.DevicePins[WiringFixture.Header].Effect);
+    }
+
+    [Fact]
+    public void Only_unwired_keeps_a_device_imported_before_detection_seeded_it()
+    {
+        // Seeds are noted per process on detection, so an import that runs first sees a count with no seed.
+        const string Late = "openrgb-s-LATESEED0001-0";
+        var live = WiringFixture.PriorState();
+        live.Devices.ZoneLedCounts[Late] = 60;
+        var saved = WiringFixture.PriorState();
+        saved.Devices.ZoneLedCounts[Late] = 24;
+
+        var result = DeviceWiringBackup.Restore(live, CaptureOf(saved), WiringFixture.Presence(live, WiringFixture.Single("openrgb-s-LATESEED0001", Late, 60)),
+            keepLayouts: false, onlyUnwired: true);
+
+        Assert.Contains("openrgb-s-LATESEED0001", result.Kept);
+        Assert.Equal(60, live.Devices.ZoneLedCounts[Late]);
+    }
+
+    [Fact]
     public void Capture_copies_every_wiring_field_detached_from_the_live_settings()
     {
         var wired = WiringFixture.Wired();

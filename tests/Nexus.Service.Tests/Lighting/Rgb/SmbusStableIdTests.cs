@@ -27,7 +27,9 @@ public class SmbusStableIdTests
     private const string Gpu = "AMDGPU DM i2c hw bus 0";
     private const string OldGpu1 = "openrgb-l-I2C__AMDGPU_DM_i2c_hw_bus_0___dev_i2c-3___address_0x29";
     private const string OldGpu2 = "openrgb-l-I2C__AMDGPU_DM_i2c_hw_bus_0___dev_i2c-7___address_0x29";
+    private const string NewGpu = "openrgb-l-I2C__AMDGPU_DM_i2c_hw_bus_0__address_0x29";
     private const string MsiBoard = "openrgb-s-7E5600000001";
+    private const string LiveA = "openrgb-l-I2C__SMBus_PIIX4_adapter_port_0_at_0b00___dev_i2c-5___address_0x3B";
 
     private static RgbDevice Linux(string adapter, int bus, string address, int index = 0, string name = "ENE DRAM") => new()
     {
@@ -37,20 +39,19 @@ public class SmbusStableIdTests
     };
 
     /// <summary>The fixture's PC after a distro change: the PIIX4 adapter on i2c-5, the two GPUs on i2c-4 and i2c-9.</summary>
-    private static List<RgbDevice> MovedPc()
-    {
-        var devices = new List<RgbDevice>
-        {
-            Linux(Piix4, 5, "0x3B", 0),
-            Linux(Piix4, 5, "0x3C", 1),
-            Linux(Piix4, 5, "0x4E", 2, "ASUS Aura SMBus Motherboard"),
-            Linux(Gpu, 4, "0x29", 3, "AMD Radeon RX 7900 XTX"),
-            Linux(Gpu, 9, "0x29", 4, "AMD Radeon RX 7900 XTX"),
-            new() { Index = 5, Name = "MSI MYSTIC LIGHT", Serial = "7E5600000001", Location = "HID: /dev/hidraw2" },
-        };
-        OpenRgbSmbusIds.Assign(devices);
-        return devices;
-    }
+    private static List<RgbDevice> MovedPc() =>
+    [
+        Linux(Piix4, 5, "0x3B", 0),
+        Linux(Piix4, 5, "0x3C", 1),
+        Linux(Piix4, 5, "0x4E", 2, "ASUS Aura SMBus Motherboard"),
+        Linux(Gpu, 4, "0x29", 3, "AMD Radeon RX 7900 XTX"),
+        Linux(Gpu, 9, "0x29", 4, "AMD Radeon RX 7900 XTX"),
+        new() { Index = 5, Name = "MSI MYSTIC LIGHT", Serial = "7E5600000001", Location = "HID: /dev/hidraw2" },
+    ];
+
+    /// <summary>A map for every pair on one of <paramref name="devices"/>.</summary>
+    private static SmbusIdMap MapFor(List<RgbDevice> devices) =>
+        SmbusIdMap.For(devices, devices.Select(OpenRgbSmbusIds.BuslessId).OfType<string>());
 
     private static string FixturePath => Path.Combine(AppContext.BaseDirectory, "Fixtures", "linux-smbus-numbered", "settings.json");
 
@@ -64,13 +65,62 @@ public class SmbusStableIdTests
         return dir;
     }
 
+    /// <summary>A PC's saved state on disk: settings.json, its profiles and the 3D scene.</summary>
+    private sealed class Pc : IDisposable
+    {
+        public readonly string Dir = TempDir();
+        public readonly JsonConfigStore Store;
+        public readonly ProfileManager Profiles;
+        public readonly LightingSceneStore Scene;
+
+        public Pc(NexusSettings settings)
+        {
+            var path = Path.Combine(Dir, "settings.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(settings, PersistenceJsonContext.Default.NexusSettings));
+            Store = new JsonConfigStore(path);
+            Store.Load();
+            Profiles = new ProfileManager(Store, autosave: false);
+            Profiles.Initialize();
+            Store.FlushNow();
+            Scene = new LightingSceneStore(Dir);
+        }
+
+        public string SettingsPath => Path.Combine(Dir, "settings.json");
+
+        public SmbusIdSettlement.Outcome Settle(List<RgbDevice> devices, bool settled = true) =>
+            SmbusIdSettlement.Apply(devices, Store, Scene, Profiles, settled);
+
+        public DevicesSettings Devices => Store.Load().Devices;
+
+        public void Dispose()
+        {
+            Profiles.Dispose();
+            Store.Dispose();
+            try { Directory.Delete(Dir, recursive: true); } catch { }
+        }
+    }
+
+    private static NexusSettings WithPins(params string[] ids)
+    {
+        var s = new NexusSettings();
+        foreach (var id in ids)
+        {
+            s.Lighting.DevicePins[id] = new DevicePin { Effect = id };
+        }
+        return s;
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(5)]
-    public void A_linux_i2c_device_id_leaves_out_the_bus_number(int bus)
+    public void A_linux_i2c_device_keeps_its_bus_number_until_its_keys_moved(int bus)
     {
         var d = Linux(Piix4, bus, "0x3B");
-        Assert.Equal(NewA, d.StableId);
+        Assert.Equal(OldPrefix.Replace("i2c-0", $"i2c-{bus}") + "0x3B", d.StableId);
+
+        var moved = Linux(Piix4, bus, "0x3B");
+        OpenRgbSmbusIds.Assign([moved], [NewA], []);
+        Assert.Equal(NewA, moved.StableId);
     }
 
     // Location strings as openrgb-headless builds them: i2c_smbus/Windows (PawnIO, NvAPI, AMD ADL) and i2c_smbus/MacOS (PIIX4, i801, NCT6775).
@@ -90,8 +140,9 @@ public class SmbusStableIdTests
     public void Every_other_location_keeps_its_id_byte_for_byte(string location)
     {
         var d = new RgbDevice { Location = location };
-        OpenRgbSmbusIds.Assign([d]);
-        Assert.Equal("openrgb-l-" + PreviousSanitize(location), d.StableId);
+        var id = "openrgb-l-" + PreviousSanitize(location);
+        OpenRgbSmbusIds.Assign([d], [id], []);
+        Assert.Equal(id, d.StableId);
     }
 
     [Fact]
@@ -111,7 +162,7 @@ public class SmbusStableIdTests
         var serial = new RgbDevice { Serial = "AB 12", Location = $"I2C: {Piix4} (/dev/i2c-0), address 0x3B" };
         var pinned = new RgbDevice { Index = 4, PinnedId = "openrgb-9" };
         var indexed = new RgbDevice { Index = 3 };
-        OpenRgbSmbusIds.Assign([serial, pinned, indexed]);
+        OpenRgbSmbusIds.Assign([serial, pinned, indexed], [NewA], []);
 
         Assert.Equal("openrgb-s-AB_12", serial.StableId);
         Assert.Equal("openrgb-9", pinned.StableId);
@@ -119,18 +170,22 @@ public class SmbusStableIdTests
     }
 
     [Fact]
-    public void Two_adapters_sharing_a_name_keep_their_bus_numbered_ids_and_log_it_once()
+    public void Two_adapters_sharing_a_name_keep_their_bus_numbered_ids_report_it_once_and_log_it_once()
     {
         var adapter = "AMDGPU DM i2c hw bus " + Guid.NewGuid().ToString("N")[..6];
+        var shared = "openrgb-l-" + PreviousSanitize($"I2C: {adapter}, address 0x29");
         var lines = new List<string>();
         void Capture(string line) { lock (lines) { lines.Add(line); } }
         ServiceLog.LineWritten += Capture;
         try
         {
+            var known = new List<string>();
             for (var scan = 0; scan < 3; scan++)
             {
                 var gpus = new List<RgbDevice> { Linux(adapter, 3, "0x29", 0), Linux(adapter, 7, "0x29", 1), Linux(Piix4, 0, "0x3B", 2) };
-                OpenRgbSmbusIds.Assign(gpus);
+                var newlyShared = OpenRgbSmbusIds.Assign(gpus, [shared, NewA], known);
+                Assert.Equal(scan == 0 ? [shared] : [], newlyShared);
+                known.AddRange(newlyShared);
                 Assert.Contains("___dev_i2c-3___address_0x29", gpus[0].StableId);
                 Assert.Contains("___dev_i2c-7___address_0x29", gpus[1].StableId);
                 Assert.Equal(NewA, gpus[2].StableId);
@@ -150,7 +205,7 @@ public class SmbusStableIdTests
     public void The_fixture_moves_to_bus_less_ids_everywhere_and_a_second_run_changes_nothing()
     {
         var s = Fixture();
-        var map = SmbusIdMap.From(MovedPc());
+        var map = MapFor(MovedPc());
 
         Assert.True(SmbusIdMigration.Apply(s, map));
 
@@ -177,7 +232,6 @@ public class SmbusStableIdTests
         Assert.Equal("rainbow", l.DevicePins[OldGpu1].Effect);
         Assert.Equal("breathing", l.DevicePins[OldGpu2].Effect);
         Assert.Equal([OldGpu2], d.DisabledLightingDevices);
-        // Serial ids stay as they were.
         Assert.Equal(60, d.ZoneLedCounts[MsiBoard + "-0"]);
         Assert.Contains(MsiBoard + "-3", d.MappingKnownDevices);
 
@@ -193,60 +247,158 @@ public class SmbusStableIdTests
         var s = Fixture();
         var before = JsonSerializer.Serialize(s, PersistenceJsonContext.Default.NexusSettings);
 
-        Assert.True(SmbusIdMap.From([new RgbDevice { Location = "I2C: PawnIO SMBus PIIX4 0, address 0x71" }]).IsEmpty);
-        Assert.False(SmbusIdMigration.Apply(s, SmbusIdMap.From([new RgbDevice { Location = "I2C: PawnIO SMBus PIIX4 0, address 0x71" }])));
+        Assert.True(MapFor([new RgbDevice { Location = "I2C: PawnIO SMBus PIIX4 0, address 0x71" }]).IsEmpty);
         // Two sticks reported at one address on two same-named adapters: their old keys stay.
-        Assert.False(SmbusIdMigration.Apply(s, SmbusIdMap.From([Linux(Piix4, 5, "0x3B", 0), Linux(Piix4, 6, "0x3B", 1)])));
+        Assert.True(MapFor([Linux(Piix4, 5, "0x3B", 0), Linux(Piix4, 6, "0x3B", 1)]).IsEmpty);
+        Assert.False(SmbusIdMigration.Apply(s, MapFor([Linux(Piix4, 5, "0x3B", 0), Linux(Piix4, 6, "0x3B", 1)])));
         Assert.Equal(before, JsonSerializer.Serialize(s, PersistenceJsonContext.Default.NexusSettings));
     }
 
     [Fact]
-    public void Where_old_and_new_keys_meet_an_existing_bus_less_key_wins_then_the_bus_this_boot_has()
+    public void A_moved_key_beats_a_bus_less_key_already_there_and_two_bus_numbers_in_one_document_map_neither()
     {
-        var map = SmbusIdMap.From(MovedPc());
-        const string Live = "openrgb-l-I2C__SMBus_PIIX4_adapter_port_0_at_0b00___dev_i2c-5___address_0x3B";
-        var bothOld = new JsonObject { [OldA] = "from i2c-0", [Live] = "from i2c-5" };
-        var withNew = new JsonObject { [OldA] = "from i2c-0", [NewA] = "bus-less", [Live] = "from i2c-5" };
-        var list = new JsonArray(OldA, Live, NewB);
+        var map = MapFor(MovedPc());
+        var withNew = new JsonObject { [NewA] = "bus-less", [OldA] = "from i2c-0" };
+        var list = new JsonArray(OldA, NewB, OldB);
+        var bothOld = new JsonObject { [OldA] = "from i2c-0", [LiveA] = "from i2c-5" };
+        var bothOldBefore = bothOld.ToJsonString();
 
-        Assert.True(SmbusIdMigration.Rewrite(bothOld, map));
         Assert.True(SmbusIdMigration.Rewrite(withNew, map));
         Assert.True(SmbusIdMigration.Rewrite(list, map));
+        Assert.False(SmbusIdMigration.Rewrite(bothOld, SmbusIdMigration.Unambiguous(map, bothOld)));
 
-        Assert.Equal("""{"openrgb-l-I2C__SMBus_PIIX4_adapter_port_0_at_0b00__address_0x3B":"from i2c-5"}""", bothOld.ToJsonString());
-        Assert.Equal("""{"openrgb-l-I2C__SMBus_PIIX4_adapter_port_0_at_0b00__address_0x3B":"bus-less"}""", withNew.ToJsonString());
+        Assert.Equal("""{"openrgb-l-I2C__SMBus_PIIX4_adapter_port_0_at_0b00__address_0x3B":"from i2c-0"}""", withNew.ToJsonString());
         Assert.Equal([NewA, NewB], list.Select(n => n!.GetValue<string>()));
+        Assert.Equal(bothOldBefore, bothOld.ToJsonString());
     }
 
     [Fact]
-    public void The_store_keeps_a_copy_of_settings_json_before_rewriting_it_and_runs_once()
+    public void Ids_stay_numbered_until_a_settled_detection_moved_every_document_then_the_pairs_go_bus_less_once()
     {
-        var dir = TempDir();
-        try
-        {
-            var path = Path.Combine(dir, "settings.json");
-            File.Copy(FixturePath, path);
-            using var store = new JsonConfigStore(path);
-            store.Load();
-            // Loading stamps the fixture current; the copy is of the file the migration rewrites.
-            store.FlushNow();
-            var original = File.ReadAllBytes(path);
-            Assert.Contains(OldA, File.ReadAllText(path));
-            var map = SmbusIdMap.From(MovedPc());
+        var settings = Fixture();
+        // A bus-less key no real data is behind: the user's numbered data wins over it.
+        settings.Lighting.DeviceNames[NewA] = "made this boot";
+        using var pc = new Pc(settings);
 
-            Assert.True(SmbusIdMigration.ApplyToStore(store, map));
-            store.FlushNow();
+        var partial = MovedPc();
+        Assert.Equal(SmbusIdSettlement.Outcome.None, pc.Settle(partial, settled: false));
+        Assert.Equal(LiveA, partial[0].StableId);
+        Assert.Empty(pc.Devices.SmbusBuslessIds);
+        Assert.False(File.Exists(pc.SettingsPath + ".pre-smbus-ids"));
+        pc.Store.FlushNow();
+        var original = File.ReadAllBytes(pc.SettingsPath);
 
-            Assert.Equal(original, File.ReadAllBytes(path + ".pre-smbus-ids"));
-            Assert.Equal("Left stick", store.Load().Lighting.DeviceNames[NewA]);
-            Assert.Contains(NewA, File.ReadAllText(path));
-            Assert.False(SmbusIdMigration.ApplyToStore(store, map));
-            Assert.Single(Directory.GetFiles(dir, "settings.json.pre-smbus-ids*"));
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
+        var devices = MovedPc();
+        Assert.Equal(SmbusIdSettlement.Outcome.Settled, pc.Settle(devices));
+
+        Assert.Equal(NewA, devices[0].StableId);
+        Assert.Equal(NewBoard, devices[2].StableId);
+        Assert.Contains("___dev_i2c-4_", devices[3].StableId);
+        Assert.Contains("___dev_i2c-9_", devices[4].StableId);
+        var saved = pc.Store.Load();
+        Assert.Equal("Left stick", saved.Lighting.DeviceNames[NewA]);
+        Assert.Equal("rainbow", saved.Lighting.DevicePins[OldGpu1].Effect);
+        Assert.Equal([NewA, NewB, NewBoard], saved.Devices.SmbusBuslessIds.Order(StringComparer.Ordinal));
+        Assert.Equal([NewGpu], saved.Devices.SmbusSharedIds);
+        Assert.Equal(original, File.ReadAllBytes(pc.SettingsPath + ".pre-smbus-ids"));
+
+        var next = MovedPc();
+        Assert.Equal(SmbusIdSettlement.Outcome.None, pc.Settle(next));
+        Assert.Equal(NewA, next[0].StableId);
+        Assert.Single(Directory.GetFiles(pc.Dir, "settings.json.pre-smbus-ids*"));
+    }
+
+    [Fact]
+    public void A_pair_saved_under_two_bus_numbers_with_one_device_missing_stays_numbered_for_good()
+    {
+        using var pc = new Pc(Fixture());
+
+        var gpu2Silent = new List<RgbDevice> { Linux(Piix4, 0, "0x3B", 0), Linux(Gpu, 3, "0x29", 1) };
+        Assert.Equal(SmbusIdSettlement.Outcome.Settled, pc.Settle(gpu2Silent));
+        Assert.Equal(OldGpu1, gpu2Silent[1].StableId);
+        Assert.Equal(NewA, gpu2Silent[0].StableId);
+        Assert.Contains(NewGpu, pc.Devices.SmbusSharedIds);
+        Assert.DoesNotContain(NewGpu, pc.Devices.SmbusBuslessIds);
+        var pins = pc.Store.Load().Lighting.DevicePins;
+        Assert.Equal("rainbow", pins[OldGpu1].Effect);
+        Assert.Equal("breathing", pins[OldGpu2].Effect);
+
+        var both = new List<RgbDevice> { Linux(Gpu, 3, "0x29", 0), Linux(Gpu, 7, "0x29", 1) };
+        pc.Settle(both);
+        Assert.Equal([OldGpu1, OldGpu2], both.Select(d => d.StableId));
+        var again = new List<RgbDevice> { Linux(Gpu, 3, "0x29", 0) };
+        pc.Settle(again);
+        Assert.Equal(OldGpu1, again[0].StableId);
+        Assert.Equal("breathing", pc.Store.Load().Lighting.DevicePins[OldGpu2].Effect);
+    }
+
+    [Fact]
+    public void A_pair_once_seen_on_two_devices_even_in_a_partial_list_never_moves()
+    {
+        using var pc = new Pc(WithPins(OldGpu1));
+
+        pc.Settle([Linux(Gpu, 3, "0x29", 0), Linux(Gpu, 7, "0x29", 1)], settled: false);
+        Assert.Equal([NewGpu], pc.Devices.SmbusSharedIds);
+
+        var one = new List<RgbDevice> { Linux(Gpu, 3, "0x29", 0) };
+        Assert.Equal(SmbusIdSettlement.Outcome.None, pc.Settle(one));
+        Assert.Equal(OldGpu1, one[0].StableId);
+        Assert.True(pc.Store.Load().Lighting.DevicePins.ContainsKey(OldGpu1));
+    }
+
+    [Fact]
+    public void A_same_named_device_plugged_in_later_turns_the_pair_numbered_and_it_never_flips_back()
+    {
+        using var pc = new Pc(WithPins(OldGpu1));
+        var first = new List<RgbDevice> { Linux(Gpu, 3, "0x29", 0) };
+        Assert.Equal(SmbusIdSettlement.Outcome.Settled, pc.Settle(first));
+        Assert.Equal(NewGpu, first[0].StableId);
+
+        var hotplug = new List<RgbDevice> { Linux(Gpu, 3, "0x29", 0), Linux(Gpu, 8, "0x29", 1) };
+        pc.Settle(hotplug);
+        Assert.Equal([OldGpu1, "openrgb-l-I2C__AMDGPU_DM_i2c_hw_bus_0___dev_i2c-8___address_0x29"], hotplug.Select(d => d.StableId));
+        Assert.Contains(NewGpu, pc.Devices.SmbusSharedIds);
+
+        var unplugged = new List<RgbDevice> { Linux(Gpu, 3, "0x29", 0) };
+        pc.Settle(unplugged);
+        Assert.Equal(OldGpu1, unplugged[0].StableId);
+    }
+
+    [Fact]
+    public void An_account_hold_defers_the_move_until_it_is_released()
+    {
+        using var pc = new Pc(Fixture());
+        pc.Profiles.BeginHold("account-1");
+
+        var held = MovedPc();
+        Assert.Equal(SmbusIdSettlement.Outcome.Deferred, pc.Settle(held));
+        Assert.Equal(LiveA, held[0].StableId);
+        Assert.True(pc.Profiles.MigrateSmbusIds(MapFor(held)).Failed);
+        Assert.Empty(pc.Devices.SmbusBuslessIds);
+        Assert.Contains(OldA, File.ReadAllText(pc.SettingsPath));
+        Assert.Empty(Directory.GetFiles(pc.Dir, "*.pre-smbus-ids*"));
+
+        pc.Profiles.ReleaseHold();
+        var released = MovedPc();
+        Assert.Equal(SmbusIdSettlement.Outcome.Settled, pc.Settle(released));
+        Assert.Equal(NewA, released[0].StableId);
+        Assert.Equal("Left stick", pc.Store.Load().Lighting.DeviceNames[NewA]);
+    }
+
+    [Fact]
+    public void A_shared_pair_is_never_moved()
+    {
+        var settings = Fixture();
+        settings.Devices.SmbusSharedIds = [NewA];
+        using var pc = new Pc(settings);
+
+        var devices = MovedPc();
+        pc.Settle(devices);
+
+        Assert.Equal(LiveA, devices[0].StableId);
+        Assert.Equal("Left stick", pc.Store.Load().Lighting.DeviceNames[OldA]);
+        Assert.DoesNotContain(NewA, pc.Devices.SmbusBuslessIds);
+        Assert.Equal(NewB, devices[1].StableId);
     }
 
     [Fact]
@@ -265,15 +417,14 @@ public class SmbusStableIdTests
             pm.SwitchProfile(pm.GetManifest().Profiles[0].Id);
 
             var savedPath = Path.Combine(dir, $"profile-{saved.Id}.json");
-            var data = Fixture();
-            SafeJsonFile.Write(savedPath, JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings));
+            SafeJsonFile.Write(savedPath, JsonSerializer.Serialize(Fixture(), PersistenceJsonContext.Default.NexusSettings));
             var savedBefore = File.ReadAllBytes(savedPath);
             var brokenPath = Path.Combine(dir, $"profile-{broken.Id}.json");
             File.WriteAllText(brokenPath, "{\"lighting\": {\"devicePins\": {\"" + OldA + "\": ");
             var brokenBefore = File.ReadAllBytes(brokenPath);
-            var map = SmbusIdMap.From(MovedPc());
+            var map = MapFor(MovedPc());
 
-            Assert.Equal(1, pm.MigrateSmbusIds(map));
+            Assert.Equal((1, false), pm.MigrateSmbusIds(map));
 
             Assert.Equal(savedBefore, File.ReadAllBytes(savedPath + ".pre-smbus-ids"));
             var migrated = JsonSerializer.Deserialize(SafeJsonFile.ReadText(savedPath)!, PersistenceJsonContext.Default.NexusSettings)!;
@@ -282,7 +433,7 @@ public class SmbusStableIdTests
             Assert.Equal(brokenBefore, File.ReadAllBytes(brokenPath));
             Assert.False(File.Exists(brokenPath + ".pre-smbus-ids"));
 
-            Assert.Equal(0, pm.MigrateSmbusIds(map));
+            Assert.Equal((0, false), pm.MigrateSmbusIds(map));
             Assert.Single(Directory.GetFiles(dir, $"profile-{saved.Id}.json.pre-smbus-ids*"));
         }
         finally
@@ -302,13 +453,13 @@ public class SmbusStableIdTests
             doc.Bindings.Add(new SceneBinding { DeviceId = OldBoard + "-0" });
             doc.Bindings.Add(new SceneBinding { DeviceId = OldGpu1 });
             scene.Save(doc);
-            var map = SmbusIdMap.From(MovedPc());
+            var map = MapFor(MovedPc());
 
+            Assert.True(SmbusIdMigration.ApplyToScene(scene, map));
             Assert.True(SmbusIdMigration.ApplyToScene(scene, map));
 
             Assert.Equal([NewBoard + "-0", OldGpu1], scene.Load().Bindings.Select(b => b.DeviceId));
-            Assert.True(File.Exists(Path.Combine(dir, "lighting-scene.json.pre-smbus-ids")));
-            Assert.False(SmbusIdMigration.ApplyToScene(scene, map));
+            Assert.Single(Directory.GetFiles(dir, "lighting-scene.json.pre-smbus-ids*"));
         }
         finally
         {
@@ -317,9 +468,21 @@ public class SmbusStableIdTests
     }
 
     [Fact]
+    public void An_import_maps_only_pairs_this_pc_moved_and_not_shared()
+    {
+        var settings = new NexusSettings();
+        settings.Devices.SmbusBuslessIds = [NewA, NewGpu];
+        settings.Devices.SmbusSharedIds = [NewGpu];
+
+        var map = SmbusIdSettlement.ImportMap(MovedPc(), settings);
+
+        Assert.Equal([NewA], map.Ids);
+    }
+
+    [Fact]
     public void An_imported_file_saved_under_numbered_ids_takes_the_live_ids()
     {
-        var map = SmbusIdMap.From(MovedPc());
+        var map = MapFor(MovedPc());
         var export = new JsonObject
         {
             ["name"] = "Fedora",
@@ -331,16 +494,28 @@ public class SmbusStableIdTests
             PortChains = { [OldBoard + "-0:seg0"] = [new ChainEntry { Key = "generic:fan", LedCount = 48 }] },
         };
 
-        var text = SmbusIdMigration.ApplyText(export, map);
-        var moved = SmbusIdMigration.Apply(wiring, map)!;
+        var (text, moved) = SmbusIdMigration.ApplyImport(export, wiring, map);
 
         var profile = JsonNode.Parse(text)!["profile"]!.Deserialize(PersistenceJsonContext.Default.NexusSettings)!;
         Assert.Equal("Left stick", profile.Lighting.DeviceNames[NewA]);
         Assert.DoesNotContain("___dev_i2c-0_", text);
-        Assert.Equal(48, moved.ZoneLedCounts[NewBoard + "-0"]);
+        Assert.Equal(48, moved!.ZoneLedCounts[NewBoard + "-0"]);
         Assert.True(moved.PortChains.ContainsKey(NewBoard + "-0:seg0"));
         var damaged = "{\"lighting\": {\"" + OldA;
-        Assert.Same(damaged, SmbusIdMigration.ApplyText(damaged, map));
-        Assert.Same(export, SmbusIdMigration.ApplyText(export, SmbusIdMap.Empty));
+        Assert.Same(damaged, SmbusIdMigration.ApplyImport(damaged, null, map).Json);
+        Assert.Same(export, SmbusIdMigration.ApplyImport(export, wiring, SmbusIdMap.Empty).Json);
+    }
+
+    [Fact]
+    public void An_imported_file_holding_a_pair_under_two_bus_numbers_keeps_both()
+    {
+        var map = MapFor(MovedPc());
+        var json = new JsonObject { ["lighting"] = new JsonObject { ["deviceNames"] = new JsonObject { [OldA] = "Left stick" } } }.ToJsonString();
+        var wiring = new DeviceWiring { ZoneLedCounts = { [OldPrefix.Replace("i2c-0", "i2c-9") + "0x3B"] = 20 } };
+
+        var (text, moved) = SmbusIdMigration.ApplyImport(json, wiring, map);
+
+        Assert.Same(json, text);
+        Assert.Same(wiring, moved);
     }
 }

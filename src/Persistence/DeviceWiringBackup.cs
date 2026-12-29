@@ -76,10 +76,11 @@ public static partial class DeviceWiringBackup
 
     /// <summary>
     /// Replaces the wiring of each device the file covers that <paramref name="presence"/> shows on this PC; with
-    /// <paramref name="onlyUnwired"/>, only of a device with no wiring here (a seeded LED count is none), the rest kept.
-    /// The file is untrusted: a device whose entries hold a null element keeps its live wiring. A device whose
-    /// partition changes loses its old cards' per-zone state, as a partition edit does; their canvas layouts
-    /// go too unless <paramref name="keepLayouts"/>, for an import that just loaded them from the same file.
+    /// <paramref name="onlyUnwired"/>, only of a device with no wiring here (a seeded LED count is none), the rest kept,
+    /// and no other live state is dropped. The file is untrusted: a device whose entries hold a null element keeps its
+    /// live wiring. On a replace, a device whose partition changes loses its old cards' per-zone state, as a partition
+    /// edit does; their canvas layouts go too unless <paramref name="keepLayouts"/>, for an import that just loaded them
+    /// from the same file.
     /// </summary>
     public static WiringRestoreResult Restore(NexusSettings live, DeviceWiring file, WiringPresence presence, bool keepLayouts, bool onlyUnwired = false)
     {
@@ -113,7 +114,8 @@ public static partial class DeviceWiringBackup
         }
 
         var d = live.Devices;
-        foreach (var owner in owners)
+        // A fill-in writes the missing wiring only; state on the old cards stays where it is.
+        foreach (var owner in onlyUnwired ? [] : owners)
         {
             if (!SamePartition(d.ZonePartitions.GetValueOrDefault(owner), clean.ZonePartitions.GetValueOrDefault(owner))
                 && presence.Zones.TryGetValue(owner, out var oldZones))

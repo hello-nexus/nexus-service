@@ -2265,45 +2265,61 @@ public sealed partial class ProfileManager : IDisposable
         LoadProblems.NoteWritten(path, json);
     }
 
-    /// <summary>
-    /// Moves every profile file's bus-numbered i2c device ids to the bus-less ids, keeping a copy of each file it
-    /// rewrites. A file that does not read, or reads with sections it could not parse, is left alone. Returns the
-    /// number of files rewritten.
-    /// </summary>
-    internal int MigrateSmbusIds(Nexus.Service.Lighting.Rgb.SmbusIdMap map)
+    /// <summary>False before <see cref="Initialize"/>, during an account hold or an unfinished swap, or while nothing is saved: profile files are not rewritten then.</summary>
+    internal bool CanMigrateSmbusIds
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return !string.IsNullOrEmpty(_manifest.ActiveProfileId) && _heldFor is null && !SwapMarkerSet && !_store.SavingStopped;
+            }
+        }
+    }
+
+    /// <summary>Adds the mappable bus-numbered i2c ids each readable profile file holds.</summary>
+    internal void CollectSmbusNumbered(Nexus.Service.Lighting.Rgb.SmbusIdMap map, Dictionary<string, HashSet<string>> into)
+    {
+        lock (_lock)
+        {
+            foreach (var entry in _manifest.Profiles)
+            {
+                if (ReadWholeForSmbusIds(entry.Id, map) is { } data)
+                {
+                    Nexus.Service.Lighting.Rgb.SmbusIdMigration.CollectNumbered(JsonSerializer.SerializeToNode(data, PersistenceJsonContext.Default.NexusSettings), map, into);
+                }
+            }
+        }
+    }
+
+    /// <summary>Moves every profile file's bus-numbered i2c ids, keeping a copy of each file it rewrites; Failed when a file that needed it was not rewritten. Waits out a hold like the boot migrations.</summary>
+    internal (int Rewritten, bool Failed) MigrateSmbusIds(Nexus.Service.Lighting.Rgb.SmbusIdMap map)
     {
         if (map.IsEmpty)
         {
-            return 0;
+            return (0, false);
         }
         lock (_lock)
         {
-            if (_store.SavingStopped || SwapMarkerSet)
+            if (_store.SavingStopped || SwapMarkerSet || _heldFor is not null)
             {
-                return 0;
+                return (0, true);
             }
             var rewritten = 0;
+            var failed = false;
             foreach (var entry in _manifest.Profiles)
             {
                 var path = ProfileFilePath(entry.Id);
                 try
                 {
-                    if (!File.Exists(path) || !map.MightMatch(File.ReadAllText(path)))
+                    if (ReadWholeForSmbusIds(entry.Id, map) is not { } data
+                        || !Nexus.Service.Lighting.Rgb.SmbusIdMigration.Apply(data, map))
                     {
                         continue;
                     }
-                    // Checked on the raw bytes: SafeJsonFile.ReadText puts a last good copy over a damaged file.
-                    if (!ParsesAsJson(File.ReadAllBytes(path))
-                        || SafeJsonFile.ReadText(path) is not { } json
-                        || ParseProfileText(path, json, out var data) != ProfileRead.Ok
-                        || data!.Unread is not null)
+                    if (!Nexus.Service.Lighting.Rgb.SmbusIdMigration.TryKeepBackup(path))
                     {
-                        ServiceLog.Warn($"[profiles] profile {entry.Id} did not read whole; its i2c device ids stay bus-numbered");
-                        continue;
-                    }
-                    if (!Nexus.Service.Lighting.Rgb.SmbusIdMigration.Apply(data, map)
-                        || !Nexus.Service.Lighting.Rgb.SmbusIdMigration.TryKeepBackup(path))
-                    {
+                        failed = true;
                         continue;
                     }
                     WriteProfile(path, data);
@@ -2311,6 +2327,7 @@ public sealed partial class ProfileManager : IDisposable
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
+                    failed = true;
                     ServiceLog.Warn($"[profiles] could not move i2c device ids in profile {entry.Id}: {ex.Message}");
                 }
             }
@@ -2318,7 +2335,35 @@ public sealed partial class ProfileManager : IDisposable
             {
                 ServiceLog.Info($"[profiles] moved bus-numbered i2c device ids to bus-less ids in {rewritten} profile file(s)");
             }
-            return rewritten;
+            return (rewritten, failed);
+        }
+    }
+
+    /// <summary>A profile file holding mappable ids, read whole; null when it holds none, does not parse or has sections that did not read.</summary>
+    private NexusSettings? ReadWholeForSmbusIds(string profileId, Nexus.Service.Lighting.Rgb.SmbusIdMap map)
+    {
+        var path = ProfileFilePath(profileId);
+        try
+        {
+            if (!File.Exists(path) || !map.MightMatch(File.ReadAllText(path)))
+            {
+                return null;
+            }
+            // Checked on the raw bytes: SafeJsonFile.ReadText puts a last good copy over a damaged file.
+            if (!ParsesAsJson(File.ReadAllBytes(path))
+                || SafeJsonFile.ReadText(path) is not { } json
+                || ParseProfileText(path, json, out var data) != ProfileRead.Ok
+                || data!.Unread is not null)
+            {
+                ServiceLog.Warn($"[profiles] profile {profileId} did not read whole; its i2c device ids stay bus-numbered");
+                return null;
+            }
+            return data;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ServiceLog.Warn($"[profiles] could not read profile {profileId} for the i2c id move: {ex.Message}");
+            return null;
         }
     }
 

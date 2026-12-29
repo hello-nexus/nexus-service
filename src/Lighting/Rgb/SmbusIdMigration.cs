@@ -11,13 +11,7 @@ using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Lighting.Rgb;
 
-/// <summary>
-/// Moves saved keys from bus-numbered Linux i2c device ids to the bus-less ids (<see cref="OpenRgbSmbusIds"/>):
-/// settings.json, every profile file, the 3D scene and an imported profile file. It rewrites every property name and
-/// string value in the document, so a ":zN", ":segN" or "-N" suffixed key moves with its device. Idempotent: a
-/// rewritten document holds no mappable id. Where an old and a new key meet, an existing bus-less key wins, then the
-/// key of the bus number the device has on this boot.
-/// </summary>
+/// <summary>Moves saved bus-numbered Linux i2c keys, suffixed ones included, to bus-less ids; a moved key beats a bus-less key already there.</summary>
 public static class SmbusIdMigration
 {
     /// <summary>Rewrites <paramref name="node"/> in place; true when anything changed.</summary>
@@ -55,16 +49,17 @@ public static class SmbusIdMigration
             }
         }
 
+        // Rank 0 is a moved key, 1 one already there.
         List<(string Key, string Mapped, int Rank, JsonNode? Value)>? entries = null;
         foreach (var (key, value) in o)
         {
-            var mapped = map.Rewrite(key, out var fromLive);
+            var mapped = map.Rewrite(key);
             if (entries is null && ReferenceEquals(mapped, key))
             {
                 continue;
             }
-            entries ??= o.TakeWhile(kv => kv.Key != key).Select(kv => (kv.Key, kv.Key, 0, kv.Value)).ToList();
-            entries.Add((key, mapped, ReferenceEquals(mapped, key) ? 0 : fromLive ? 1 : 2, value));
+            entries ??= o.TakeWhile(kv => kv.Key != key).Select(kv => (kv.Key, kv.Key, 1, kv.Value)).ToList();
+            entries.Add((key, mapped, ReferenceEquals(mapped, key) ? 1 : 0, value));
         }
         if (entries is null)
         {
@@ -124,6 +119,52 @@ public static class SmbusIdMigration
     private static string? AsString(JsonNode? node) =>
         node is JsonValue v && v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : null;
 
+    /// <summary>Adds every mappable bus-numbered id in <paramref name="node"/>, keys and values, as bus-less id to numbered ids.</summary>
+    public static void CollectNumbered(JsonNode? node, SmbusIdMap map, Dictionary<string, HashSet<string>> into)
+    {
+        switch (node)
+        {
+            case JsonObject o:
+                foreach (var (key, value) in o)
+                {
+                    map.CollectNumbered(key, into);
+                    CollectNumbered(value, map, into);
+                }
+                break;
+            case JsonArray a:
+                foreach (var item in a)
+                {
+                    CollectNumbered(item, map, into);
+                }
+                break;
+            default:
+                if (AsString(node) is { } text)
+                {
+                    map.CollectNumbered(text, into);
+                }
+                break;
+        }
+    }
+
+    /// <summary>The bus-less ids <paramref name="numbered"/> shows saved under more than one bus number.</summary>
+    public static List<string> Ambiguous(Dictionary<string, HashSet<string>> numbered) =>
+        numbered.Where(kv => kv.Value.Count > 1).Select(kv => kv.Key).Order(StringComparer.Ordinal).ToList();
+
+    /// <summary><paramref name="map"/> without the pairs <paramref name="docs"/> hold under more than one bus number.</summary>
+    public static SmbusIdMap Unambiguous(SmbusIdMap map, params JsonNode?[] docs)
+    {
+        if (map.IsEmpty)
+        {
+            return map;
+        }
+        var numbered = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var doc in docs)
+        {
+            CollectNumbered(doc, map, numbered);
+        }
+        return map.Without(Ambiguous(numbered));
+    }
+
     /// <summary>Rewrites a settings or profile document in place, top-level section by section; true when anything changed. A document with sections that did not read is left alone.</summary>
     public static bool Apply(NexusSettings doc, SmbusIdMap map)
     {
@@ -136,6 +177,7 @@ public static class SmbusIdMigration
         {
             return false;
         }
+        map = Unambiguous(map, node);
         var changedSections = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (name, value) in node.ToList())
         {
@@ -159,74 +201,47 @@ public static class SmbusIdMigration
         return true;
     }
 
-    /// <summary>The imported file's text with its ids moved, or the text as given when it does not parse or holds none.</summary>
-    public static string ApplyText(string json, SmbusIdMap map)
+    /// <summary>An imported file's profile text and wiring with their ids moved; text that does not parse, and a pair the two hold under two bus numbers, stay as given.</summary>
+    public static (string Json, DeviceWiring? Wiring) ApplyImport(string json, DeviceWiring? wiring, SmbusIdMap map)
     {
-        if (!map.MightMatch(json))
+        if (map.IsEmpty || (!map.MightMatch(json) && wiring is null))
         {
-            return json;
+            return (json, wiring);
         }
-        JsonNode? node;
-        try
+        JsonNode? profile = null;
+        if (map.MightMatch(json))
         {
-            node = JsonNode.Parse(json);
+            try
+            {
+                profile = JsonNode.Parse(json);
+            }
+            catch (JsonException)
+            {
+            }
         }
-        catch (JsonException)
-        {
-            return json;
-        }
-        return Rewrite(node, map) ? node!.ToJsonString() : json;
+        var wiringNode = wiring is null ? null : JsonSerializer.SerializeToNode(wiring, PersistenceJsonContext.Default.DeviceWiring);
+        map = Unambiguous(map, profile, wiringNode);
+        var outJson = profile is not null && Rewrite(profile, map) ? profile.ToJsonString() : json;
+        var outWiring = wiringNode is not null && Rewrite(wiringNode, map) ? wiringNode.Deserialize(PersistenceJsonContext.Default.DeviceWiring) : wiring;
+        return (outJson, outWiring);
     }
 
-    /// <summary>An imported file's wiring with its ids moved.</summary>
-    public static DeviceWiring? Apply(DeviceWiring? wiring, SmbusIdMap map)
-    {
-        if (wiring is null || map.IsEmpty)
-        {
-            return wiring;
-        }
-        var node = JsonSerializer.SerializeToNode(wiring, PersistenceJsonContext.Default.DeviceWiring);
-        return Rewrite(node, map) ? node.Deserialize(PersistenceJsonContext.Default.DeviceWiring) : wiring;
-    }
-
-    /// <summary>Migrates the live settings, keeping a copy of settings.json first. Skips a store that stopped saving or holds sections it could not read.</summary>
-    public static bool ApplyToStore(IConfigStore store, SmbusIdMap map)
-    {
-        if (map.IsEmpty || store.SavingStopped)
-        {
-            return false;
-        }
-        var needed = false;
-        store.Read(s => needed = s.Unread is null && Rewrite(JsonSerializer.SerializeToNode(s, PersistenceJsonContext.Default.NexusSettings), map));
-        if (!needed)
-        {
-            return false;
-        }
-        store.FlushNow();
-        if (!TryKeepBackup(store.SettingsPath))
-        {
-            return false;
-        }
-        var changed = store.TryUpdate(s => Apply(s, map));
-        if (changed)
-        {
-            ServiceLog.Info("[openrgb] moved saved settings from bus-numbered i2c device ids to bus-less ids");
-        }
-        return changed;
-    }
-
-    /// <summary>Migrates the 3D scene's bindings, keeping a copy of lighting-scene.json first.</summary>
+    /// <summary>Migrates the 3D scene's bindings, keeping a copy of lighting-scene.json first; false when they needed it and the copy failed.</summary>
     public static bool ApplyToScene(LightingSceneStore? scene, SmbusIdMap map)
     {
         if (scene is null || map.IsEmpty)
         {
-            return false;
+            return true;
         }
         lock (Nexus.Service.Routes.LightingSceneRoutes.SceneWriteLock)
         {
             var info = PersistenceJsonContext.Default.LightingSceneDoc;
             var node = JsonSerializer.SerializeToNode(scene.Load(), info);
-            if (!Rewrite(node, map) || !TryKeepBackup(scene.DocPath))
+            if (!Rewrite(node, Unambiguous(map, node)))
+            {
+                return true;
+            }
+            if (!TryKeepBackup(scene.DocPath))
             {
                 return false;
             }
@@ -236,10 +251,7 @@ public static class SmbusIdMigration
         }
     }
 
-    /// <summary>
-    /// Copies <paramref name="path"/> next to itself before a migration rewrites it. True when the copy exists or
-    /// there is no file; false (logged) when the copy failed, so the caller leaves the file alone.
-    /// </summary>
+    /// <summary>Copies <paramref name="path"/> next to itself before a rewrite; false (logged) when the copy failed, so the caller leaves the file alone.</summary>
     public static bool TryKeepBackup(string path)
     {
         try

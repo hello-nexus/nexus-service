@@ -298,8 +298,9 @@ public static class ProfileRoutes
             try
             {
                 // A file saved under bus-numbered Linux i2c ids takes the ids this PC's devices carry.
-                var smbusIds = bridge?.SmbusIds ?? Nexus.Service.Lighting.Rgb.SmbusIdMap.Empty;
-                var entry = pm.ImportProfileJson(Nexus.Service.Lighting.Rgb.SmbusIdMigration.ApplyText(parsed.ProfileJson, smbusIds), replace == true);
+                var smbusIds = bridge is null ? Nexus.Service.Lighting.Rgb.SmbusIdMap.Empty : Nexus.Service.Lighting.Rgb.SmbusIdSettlement.ImportMap(bridge.Devices, store.Load());
+                var (profileJson, fileWiring) = Nexus.Service.Lighting.Rgb.SmbusIdMigration.ApplyImport(parsed.ProfileJson, parsed.DeviceWiring, smbusIds);
+                var entry = pm.ImportProfileJson(profileJson, replace == true);
                 string? setupOutcome = null;
                 if (!skipAppData)
                 {
@@ -341,7 +342,7 @@ public static class ProfileRoutes
                 // Wiring goes only onto devices this PC shows: a replace restores it, a new profile only fills devices with none. The file's install digest is not checked, since a reinstall changes the install id.
                 // Wiring is this PC's, not the profile's, so replacing an inactive profile restores it too; only replacing the active one loaded the file's layouts.
                 WiringImportOutcome? wiringOutcome = null;
-                if (Nexus.Service.Lighting.Rgb.SmbusIdMigration.Apply(parsed.DeviceWiring, smbusIds) is { } wiring)
+                if (fileWiring is { } wiring)
                 {
                     wiringOutcome = RestoreWiring(wiring, store, lightingDevices, topology, bridge, nollie,
                         layoutsFromFile: replace == true && entry.Id == pm.ActiveProfileId, onlyUnwired: replace != true);

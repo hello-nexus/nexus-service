@@ -1431,7 +1431,7 @@ public sealed class RgbBridge : IDisposable
     /// </summary>
     private void PinFallbackIds(IReadOnlyList<RgbDevice> devices)
     {
-        OpenRgbSmbusIds.Assign(devices);
+        SettleSmbusIds(devices);
         var added = OpenRgbPinnedIds.Assign(devices, _store.Load().Devices.OpenRgbPinnedIds);
         if (added.Count == 0)
         {
@@ -1448,48 +1448,26 @@ public sealed class RgbBridge : IDisposable
         });
     }
 
-    private string? _smbusIdsSignature;
+    private bool _smbusIdsFailed;
 
-    /// <summary>The bus-numbered i2c ids a complete device list can map, for an imported file; empty until one settles.</summary>
-    public SmbusIdMap SmbusIds { get; private set; } = SmbusIdMap.Empty;
+    /// <summary>Profile files the Linux i2c id move rewrites; it waits until this is set.</summary>
+    public ProfileManager? Profiles { get; set; }
 
-    /// <summary>Raised on the refresh thread after a complete list with a new set of mappable i2c ids migrated settings and the scene; profile files follow here.</summary>
-    public event Action<SmbusIdMap>? SmbusIdsSettled;
-
-    /// <summary>
-    /// Moves saved bus-numbered i2c ids once per device set. A list read while detection runs can lack the
-    /// second of two same-named adapters, which would map the first's keys to an id it loses again.
-    /// </summary>
+    /// <summary>Linux i2c ids for this list; keys move only from a list read while no detection runs.</summary>
     private void SettleSmbusIds(IReadOnlyList<RgbDevice> devices)
     {
-        if (DetectionInProgress())
-        {
-            return;
-        }
-        var map = SmbusIdMap.From(devices);
-        if (map.IsEmpty || map.Signature == _smbusIdsSignature)
-        {
-            SmbusIds = map;
-            return;
-        }
-        _smbusIdsSignature = map.Signature;
         try
         {
-            SmbusIdMigration.ApplyToStore(_store, map);
-            SmbusIdMigration.ApplyToScene(_sceneStore, map);
+            var settled = !_smbusIdsFailed && !DetectionInProgress();
+            if (SmbusIdSettlement.Apply(devices, _store, _sceneStore, Profiles, settled) == SmbusIdSettlement.Outcome.Failed)
+            {
+                _smbusIdsFailed = true;
+            }
         }
         catch (Exception ex)
         {
-            ServiceLog.Warn($"[openrgb] i2c id migration failed: {ex.GetType().Name}: {ex.Message}");
-        }
-        SmbusIds = map;
-        try
-        {
-            SmbusIdsSettled?.Invoke(map);
-        }
-        catch (Exception ex)
-        {
-            ServiceLog.Warn($"[openrgb] i2c id migration of profile files failed: {ex.GetType().Name}: {ex.Message}");
+            _smbusIdsFailed = true;
+            ServiceLog.Warn($"[openrgb] Linux i2c id move failed: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -2436,7 +2414,6 @@ public sealed class RgbBridge : IDisposable
             // Scene remap runs outside _store.Update so LightingSceneStore.Save's Changed
             // event never nests LightingSceneService's lock inside the config store lock.
             Msi761JafRemovedMigration.ApplyScene(_sceneStore, devices, _store.Load().Devices.Msi761JafRemovedRemapped);
-            SettleSmbusIds(devices);
 
             // Apply any queued or persisted motherboard zone resizes BEFORE the
             // device list becomes the engine's source of truth. Re-fetch the

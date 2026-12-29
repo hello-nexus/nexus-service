@@ -6,11 +6,7 @@ using Nexus.Service.Platform;
 
 namespace Nexus.Service.Lighting.Rgb;
 
-/// <summary>
-/// Ids for OpenRGB devices on Linux i2c buses. The daemon's location there is
-/// "I2C: &lt;adapter&gt; (/dev/i2c-N), ..." and N follows driver load order, so the id
-/// leaves the bus token out. Every other location keeps its id as it was.
-/// </summary>
+/// <summary>Ids for OpenRGB devices on Linux i2c buses, whose "/dev/i2c-N" follows driver load order; every other location keeps its id.</summary>
 public static partial class OpenRgbSmbusIds
 {
     private static readonly object s_logLock = new();
@@ -41,22 +37,29 @@ public static partial class OpenRgbSmbusIds
             ? "openrgb-l-" + RgbDevice.Sanitize(busless)
             : null;
 
-    /// <summary>Marks every device whose bus-less id another live device would also take, so both keep the bus-numbered id. Runs before anything reads <see cref="RgbDevice.StableId"/>.</summary>
-    public static void Assign(IReadOnlyList<RgbDevice> devices)
+    /// <summary>Sets <see cref="RgbDevice.DropsBusNumber"/> from the persisted pairs; returns the ids this list shows on two devices for the first time.</summary>
+    public static List<string> Assign(IReadOnlyList<RgbDevice> devices, IReadOnlyCollection<string> busless, IReadOnlyCollection<string> shared)
     {
         var counts = CountLocationIds(devices);
+        var newlyShared = new List<string>();
         foreach (var d in devices)
         {
             if (BuslessId(d) is not { } id)
             {
                 continue;
             }
-            d.KeepsBusNumber = counts[id] > 1;
-            if (d.KeepsBusNumber)
+            var sharedNow = counts[id] > 1;
+            if (sharedNow)
             {
-                LogSharedOnce(id, counts[id]);
+                LogSharedOnce(id);
+                if (!shared.Contains(id) && !newlyShared.Contains(id))
+                {
+                    newlyShared.Add(id);
+                }
             }
+            d.DropsBusNumber = !sharedNow && busless.Contains(id) && !shared.Contains(id);
         }
+        return newlyShared;
     }
 
     /// <summary>How many devices would take each location id, bus-less where it can be.</summary>
@@ -75,7 +78,7 @@ public static partial class OpenRgbSmbusIds
         return counts;
     }
 
-    private static void LogSharedOnce(string id, int count)
+    internal static void LogSharedOnce(string id)
     {
         lock (s_logLock)
         {
@@ -84,85 +87,111 @@ public static partial class OpenRgbSmbusIds
                 return;
             }
         }
-        ServiceLog.Info($"[openrgb] {count} devices share the i2c adapter name and address of {id}; they keep their /dev/i2c bus-numbered ids");
+        ServiceLog.Info($"[openrgb] {id} names more than one device (same i2c adapter name and address); they keep their /dev/i2c bus-numbered ids");
     }
 }
 
-/// <summary>
-/// Maps saved keys from bus-numbered Linux i2c ids to the bus-less ids live devices now carry. An old key maps only
-/// when exactly one live device has its adapter and address.
-/// </summary>
+/// <summary>Maps saved bus-numbered Linux i2c keys to the bus-less ids of the given pairs, each only while exactly one live device has it.</summary>
 public sealed partial class SmbusIdMap
 {
     // A sanitized id is letters, digits, '_' and '-'; the bus token is " (/dev/i2c-N)" sanitized.
     [GeneratedRegex(@"(?<![\p{L}\p{Nd}_-])(?<pre>openrgb-l-I2C__[\p{L}\p{Nd}_-]*?)___dev_i2c-[0-9]+_(?<post>[\p{L}\p{Nd}_-]*)")]
     private static partial Regex NumberedId();
 
-    /// <summary>Bus-less id to the bus-numbered id its one live device would have had.</summary>
-    private readonly Dictionary<string, string> _unique = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _unique;
 
-    public static readonly SmbusIdMap Empty = new(Array.Empty<RgbDevice>());
+    public static readonly SmbusIdMap Empty = new(new HashSet<string>(StringComparer.Ordinal));
 
-    private SmbusIdMap(IReadOnlyList<RgbDevice> devices)
+    private SmbusIdMap(HashSet<string> unique)
     {
-        var counts = OpenRgbSmbusIds.CountLocationIds(devices);
-        foreach (var d in devices)
-        {
-            if (OpenRgbSmbusIds.BuslessId(d) is { } id && counts[id] == 1)
-            {
-                _unique[id] = "openrgb-l-" + RgbDevice.Sanitize(d.Location);
-            }
-        }
-        Signature = string.Join('\n', _unique.Keys.Order(StringComparer.Ordinal));
+        _unique = unique;
     }
 
-    public static SmbusIdMap From(IReadOnlyList<RgbDevice> devices) => new(devices);
+    /// <summary>A map for <paramref name="ids"/>, keeping each that exactly one of <paramref name="devices"/> has.</summary>
+    public static SmbusIdMap For(IReadOnlyList<RgbDevice> devices, IEnumerable<string> ids)
+    {
+        var wanted = ids.ToHashSet(StringComparer.Ordinal);
+        var counts = OpenRgbSmbusIds.CountLocationIds(devices);
+        var unique = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var d in devices)
+        {
+            if (OpenRgbSmbusIds.BuslessId(d) is { } id && wanted.Contains(id) && counts[id] == 1)
+            {
+                unique.Add(id);
+            }
+        }
+        return new SmbusIdMap(unique);
+    }
+
+    /// <summary>This map without <paramref name="ids"/>.</summary>
+    public SmbusIdMap Without(IEnumerable<string> ids)
+    {
+        var next = new HashSet<string>(_unique, StringComparer.Ordinal);
+        foreach (var id in ids)
+        {
+            next.Remove(id);
+        }
+        return new SmbusIdMap(next);
+    }
+
+    /// <summary>The bus-less ids this map moves keys to.</summary>
+    public IReadOnlyCollection<string> Ids => _unique;
 
     /// <summary>True when no old key can map.</summary>
     public bool IsEmpty => _unique.Count == 0;
 
-    /// <summary>The mappable ids, for telling one device set from another.</summary>
-    public string Signature { get; }
-
     /// <summary>Cheap pre-check on raw file text before parsing it.</summary>
     public bool MightMatch(string text) => !IsEmpty && text.Contains("___dev_i2c-", StringComparison.Ordinal);
 
-    /// <summary>
-    /// <paramref name="value"/> with every mappable bus-numbered id in it replaced, or the same instance when none is.
-    /// <paramref name="fromLive"/> is true when every replaced id is the one its live device has on this boot.
-    /// </summary>
-    public string Rewrite(string value, out bool fromLive)
+    /// <summary><paramref name="value"/> with every mappable bus-numbered id in it replaced, or the same instance when none is.</summary>
+    public string Rewrite(string value)
     {
-        var live = true;
         if (IsEmpty || !value.Contains("___dev_i2c-", StringComparison.Ordinal))
         {
-            fromLive = false;
             return value;
         }
         var any = false;
         var result = NumberedId().Replace(value, m =>
         {
             var candidate = m.Groups["pre"].Value + m.Groups["post"].Value;
-            if (BaseOf(candidate) is not { } baseId)
+            if (BaseOf(candidate) is null)
             {
                 return m.Value;
             }
             any = true;
-            var numberedBase = m.Value[..(m.Value.Length - (candidate.Length - baseId.Length))];
-            live &= string.Equals(numberedBase, _unique[baseId], StringComparison.Ordinal);
             return candidate;
         });
-        fromLive = any && live;
         return any ? result : value;
     }
 
-    public string Rewrite(string value) => Rewrite(value, out _);
+    /// <summary>Adds each bus-numbered id in <paramref name="value"/> that maps, as bus-less id to numbered id.</summary>
+    public void CollectNumbered(string value, Dictionary<string, HashSet<string>> into)
+    {
+        if (IsEmpty || !value.Contains("___dev_i2c-", StringComparison.Ordinal))
+        {
+            return;
+        }
+        foreach (Match m in NumberedId().Matches(value))
+        {
+            var candidate = m.Groups["pre"].Value + m.Groups["post"].Value;
+            if (BaseOf(candidate) is not { } baseId)
+            {
+                continue;
+            }
+            var numbered = m.Value[..(m.Value.Length - (candidate.Length - baseId.Length))];
+            if (!into.TryGetValue(baseId, out var set))
+            {
+                into[baseId] = set = new HashSet<string>(StringComparer.Ordinal);
+            }
+            set.Add(numbered);
+        }
+    }
 
     /// <summary>The longest mappable id <paramref name="candidate"/> is or extends with a "-" suffix (a zone index).</summary>
     private string? BaseOf(string candidate)
     {
         string? best = null;
-        foreach (var id in _unique.Keys)
+        foreach (var id in _unique)
         {
             if (candidate.StartsWith(id, StringComparison.Ordinal)
                 && (candidate.Length == id.Length || candidate[id.Length] == '-')
