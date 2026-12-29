@@ -38,7 +38,8 @@ internal static class FleetDeviceCollector
     /// Ordered by (vid, pid) so an enumeration that comes back in a different
     /// order does not look like a hardware change to the specs hash.
     /// </summary>
-    public static List<FleetEventDevice> Collect(IEnumerable<UsbDeviceEntry> usb, Nexus.Service.Devices.Detection.IUsbDeviceStrings? strings = null)
+    public static List<FleetEventDevice> Collect(IEnumerable<UsbDeviceEntry> usb, Nexus.Service.Devices.Detection.IUsbDeviceStrings? strings = null,
+        IReadOnlyList<FleetUsbModelStrings>? lastDelivered = null)
     {
         strings ??= Nexus.Service.Devices.Detection.EntryUsbDeviceStrings.Instance;
         var byId = new Dictionary<(int Vid, int Pid), FleetEventDevice>();
@@ -95,15 +96,21 @@ internal static class FleetDeviceCollector
         var read = units.Where(u => !u.Value.Failed).Select(u => (u.Key.Vid, u.Key.Pid)).ToHashSet();
 
         // Both strings come from one unit, so the pair is one that a device reported; a unit that was read beats one that was not.
-        var sources = new Dictionary<(int Vid, int Pid), (string Product, string Manufacturer)>();
+        var sources = new Dictionary<(int Vid, int Pid), (string Product, string Manufacturer, bool Remembered)>();
         foreach (var ((vid, pid, _), (product, manufacturer, failed)) in units)
         {
             if (failed && read.Contains((vid, pid)))
                 continue;
-            if (product.Length == 0 && manufacturer.Length == 0)
+            // With no unit read, the one showing the last delivered product keeps the report steady when another unit's read fails next time.
+            var remembered = !read.Contains((vid, pid))
+                && lastDelivered?.Any(m => m.Vid == vid && m.Pid == pid && (m.Product ?? "") == product) == true;
+            if (product.Length == 0 && manufacturer.Length == 0 && !remembered)
                 continue;
-            if (!sources.TryGetValue((vid, pid), out var best) || Precedes((product, manufacturer), best))
-                sources[(vid, pid)] = (product, manufacturer);
+            if (!sources.TryGetValue((vid, pid), out var best)
+                || (remembered != best.Remembered ? remembered : Precedes((product, manufacturer), (best.Product, best.Manufacturer))))
+            {
+                sources[(vid, pid)] = (product, manufacturer, remembered);
+            }
         }
 
         foreach (var (id, device) in byId)

@@ -1460,17 +1460,60 @@ public class FleetEventServiceTests
         return units;
     }
 
-    [Fact]
-    public async Task A_unit_that_was_read_supplies_the_pair_even_when_a_failed_unit_sorts_first()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_unit_that_was_read_supplies_the_pair_even_when_a_failed_unit_sorts_first(bool failedListedFirst)
     {
         var store = OptedInStore();
         await BootAndReadDelivered(store, "Alpha", new ScriptedStrings("Old"));
         var strings = new ScriptedStrings("New");
         strings.ByInstance["Y"] = null;
 
-        var device = await BootAndReadDelivered(store, "", strings, TwoUnits("Zulu", "Alpha"));
+        var units = TwoUnits("Zulu", "Alpha");
+        if (failedListedFirst)
+            units.Entries.Reverse();
+
+        var device = await BootAndReadDelivered(store, "", strings, units);
 
         Assert.Equal(("New", "Zulu"), (device.DeviceManufacturer, device.DeviceProduct));
+    }
+
+    [Fact]
+    public async Task A_read_unit_without_a_manufacturer_is_not_given_the_remembered_one()
+    {
+        var store = OptedInStore();
+        await BootAndReadDelivered(store, "Panel", new ScriptedStrings("Old"));
+        var strings = new ScriptedStrings("");
+        strings.ByInstance["Y"] = null;
+
+        var device = await BootAndReadDelivered(store, "", strings, TwoUnits("Panel", "Panel"));
+
+        Assert.Equal(((string?)null, "Panel"), (device.DeviceManufacturer, device.DeviceProduct));
+    }
+
+    [Theory]
+    [InlineData("Zulu")]
+    [InlineData("")]
+    public async Task Boots_that_read_no_unit_keep_the_unit_delivered_before(string readProduct)
+    {
+        var store = OptedInStore();
+        var transport = new FakeFleetEventTransport();
+        Task Boot(bool xReads)
+        {
+            var strings = new ScriptedStrings(xReads ? "Maker" : null);
+            strings.ByInstance["Y"] = null;
+            return MakeService(store, transport, sensors: ReadySensors(), usb: TwoUnits(readProduct, "Alpha"), usbStrings: strings)
+                .RunPendingRetriesAsync(CancellationToken.None);
+        }
+
+        await Boot(xReads: true);
+        await Boot(xReads: false);
+        await Boot(xReads: true);
+
+        var device = Assert.Single(transport.Sent, p => p.Type == TelemetryEvents.Specs).Specs!.Devices.Single();
+        Assert.Equal("Maker", device.DeviceManufacturer);
+        Assert.Equal(readProduct.Length == 0 ? null : readProduct, device.DeviceProduct);
     }
 
     [Fact]
@@ -1487,6 +1530,11 @@ public class FleetEventServiceTests
 
         var sent = transport.Sent.Where(p => p.Type == TelemetryEvents.Specs).Select(p => p.Specs!.Devices.Single().DeviceManufacturer).ToArray();
         Assert.Equal(new[] { null, "Maker" }, sent);
+        // Y uses every attempt; X fails once and then reads.
+        Assert.Equal(Nexus.Service.Devices.Detection.UsbDeviceStringCache.MaxAttempts + 2, strings.HubReads);
+        var asked = strings.Asked;
+        await strings.RunPasses(svc, 2);
+        Assert.Equal(asked, strings.Asked);
     }
 
     [Fact]
