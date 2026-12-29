@@ -13,6 +13,8 @@ public sealed class XboxBatteryIngest
     private readonly PeripheralBatteryStore _store;
     private readonly Func<bool> _enabled;
     private readonly PeripheralBatteryLog _log;
+    // Apply runs on the helper pipe thread, Clear on settings and helper changes.
+    private readonly object _lock = new();
     private readonly HashSet<string> _rejectedLogged = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _rawLogged = new(StringComparer.Ordinal);
     // Store key to its unnumbered name and its number among controllers of that name; a number stays with its key until Clear.
@@ -26,6 +28,14 @@ public sealed class XboxBatteryIngest
     }
 
     public void Apply(XboxBatterySnapshotPayload payload)
+    {
+        lock (_lock)
+        {
+            ApplyLocked(payload);
+        }
+    }
+
+    private void ApplyLocked(XboxBatterySnapshotPayload payload)
     {
         if (!_enabled())
         {
@@ -119,8 +129,11 @@ public sealed class XboxBatteryIngest
     /// <summary>The helper went away or another user's helper took over: nothing it reported is current.</summary>
     public void Clear()
     {
-        _store.RemoveSource(PeripheralBatteryStore.SourceXbox);
-        _rawLogged.Clear();
-        _names.Clear();
+        lock (_lock)
+        {
+            _store.RemoveSource(PeripheralBatteryStore.SourceXbox);
+            _rawLogged.Clear();
+            _names.Clear();
+        }
     }
 }
