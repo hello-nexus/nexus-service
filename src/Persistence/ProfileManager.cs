@@ -1166,7 +1166,7 @@ public sealed partial class ProfileManager : IDisposable
         }
     }
 
-    public string? ExportProfileJson(string profileId, Dictionary<string, Dictionary<string, JsonElement>>? appData = null, string? installDigest = null)
+    public string? ExportProfileJson(string profileId, Dictionary<string, Dictionary<string, JsonElement>>? appData = null, string? installDigest = null, DeviceWiring? deviceWiring = null)
     {
         var data = ExportProfile(profileId);
         if (data is null)
@@ -1180,7 +1180,7 @@ public sealed partial class ProfileManager : IDisposable
             name = _manifest.Profiles.FirstOrDefault(p => p.Id == profileId)?.Name ?? "Default";
         }
 
-        var wrapper = new ProfileExport { Name = name, Settings = data, AppData = appData, InstallDigest = installDigest };
+        var wrapper = new ProfileExport { Name = name, Settings = data, AppData = appData, InstallDigest = installDigest, DeviceWiring = deviceWiring };
         return JsonSerializer.Serialize(wrapper, PersistenceJsonContext.Default.ProfileExport);
     }
 

@@ -41,6 +41,7 @@ public partial class PersistedCopySiteTests
         "src/Migration/FanControl/FanControlImportMapper.cs:AutoCurveData",
         "src/Panel/PanelDeviceRegistry.cs:XeneonEdgeSettingsDto",
         "src/Panel/PanelDeviceRegistry.cs:PanelDeviceRecord",
+        "src/Persistence/DeviceWiringBackup.cs:DeviceWiring",
         "src/Persistence/PanelProfileData.cs:PanelDeviceRecord",
         "src/Panel/PanelLayoutDefaults.cs:PanelLayoutDto",
         "src/Panel/PanelLayoutDefaults.cs:PanelWidgetDto",
