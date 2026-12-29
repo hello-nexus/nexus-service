@@ -150,5 +150,6 @@ public static class HyteChainArtifacts
 
     // 5 decimals matches the packed catalog, so an authored artifact hashes
     // the same way a catalogued one does.
-    private static float Round(float value) => MathF.Round(value, 5);
+    // Scale then round: MathF.Round(value, 5) is exact and flips near-ties, changing registered hashes.
+    private static float Round(float value) => MathF.Round(value * 100000f) / 100000f;
 }
