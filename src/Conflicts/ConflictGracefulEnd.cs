@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using Nexus.Service.Lifecycle;
 using Nexus.Service.Platform;
 using Nexus.Service.Sensors;
 
@@ -71,7 +70,6 @@ public sealed class ConflictGracefulEnd
     private readonly Action<string, bool> _reclaimSmbus;
     private readonly Func<IDisposable> _enterSmbusKillGate;
     private readonly Action<ConflictAppDefinition, Action> _runUnderSmbusKillLock;
-    private readonly Func<bool> _stopping;
 
     public ConflictGracefulEnd(IAppSessionEnder? ender, Action<string>? log = null)
         : this(
@@ -103,10 +101,8 @@ public sealed class ConflictGracefulEnd
         Action? waitOutsideSmbus = null,
         Action<string, bool>? reclaimSmbus = null,
         Func<IDisposable>? enterSmbusKillGate = null,
-        Action<ConflictAppDefinition, Action>? runUnderSmbusKillLock = null,
-        Func<bool>? stopping = null)
+        Action<ConflictAppDefinition, Action>? runUnderSmbusKillLock = null)
     {
-        _stopping = stopping ?? (() => HostFaultTracker.Shared.Stopping || HostShutdown.IsOsShutdown);
         _findPids = findPids;
         _ageMs = ageMs;
         _send = send;
@@ -229,8 +225,7 @@ public sealed class ConflictGracefulEnd
     // back, so the kill never lands mid-transaction and an abandoned mutex is cleared before anything else takes it.
     private void Kill(ConflictAppDefinition def)
     {
-        // While the service stops, the shutdown SPD page reset needs the mutex, so the kill does not take it.
-        if (!def.UsesSmbus || _stopping())
+        if (!def.UsesSmbus)
         {
             _hardKill(def);
             return;

@@ -1,6 +1,5 @@
 using System;
 using System.Runtime.CompilerServices;
-using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -92,6 +91,8 @@ internal static partial class SmbusMutexReclaimer
     /// <see cref="WaitTimeout"/> for that hold to end, then kills without warning. If a foreign holder keeps the
     /// lock past <paramref name="waitTimeout"/>, logs a WARN and runs <paramref name="action"/> anyway. If the owner
     /// lookup fails and the wait times out while an in-process scope is active, logs at INFO naming that scope.
+    /// The mutex is held by a thread that does nothing else, so a stop takes it back through <paramref name="gate"/>
+    /// while the action is still running.
     /// </summary>
     public static void RunUnderLock(string appName, TimeSpan waitTimeout, Action action)
     {
@@ -109,7 +110,8 @@ internal static partial class SmbusMutexReclaimer
             ServiceLog.Info,
             SmbusHolderTracker.Shared,
             TryGetMutexOwnerPid,
-            Environment.ProcessId);
+            Environment.ProcessId,
+            SmbusKillGate.Shared);
     }
 
     internal static bool RunUnderLock(
@@ -121,13 +123,16 @@ internal static partial class SmbusMutexReclaimer
         Action<string>? infoLog = null,
         SmbusHolderTracker? tracker = null,
         Func<Mutex, int?>? getOwnerPid = null,
-        int? currentPid = null)
+        int? currentPid = null,
+        SmbusKillGate? gate = null)
     {
+        var killGate = gate ?? new SmbusKillGate();
         var holderTracker = tracker ?? SmbusHolderTracker.Shared;
         var ownerProbe = getOwnerPid ?? TryGetMutexOwnerPid;
         var selfPid = currentPid ?? Environment.ProcessId;
         var acquired = false;
-        ExceptionDispatchInfo? captured = null;
+        using var ready = new ManualResetEventSlim();
+        using var actionDone = new ManualResetEventSlim();
         bool TryTake(Mutex target, TimeSpan wait)
         {
             try
@@ -145,7 +150,7 @@ internal static partial class SmbusMutexReclaimer
             Mutex? mutex = null;
             try
             {
-                if (Mutex.TryOpenExisting(name, out mutex))
+                if (!killGate.IsStopping && Mutex.TryOpenExisting(name, out mutex))
                 {
                     acquired = TryTake(mutex, TimeSpan.Zero);
 
@@ -191,23 +196,17 @@ internal static partial class SmbusMutexReclaimer
                     $"[smbus] failed to acquire {name} before killing {appName}: {ex.GetType().Name}: {ex.Message}; killing anyway");
             }
 
+            var held = acquired && killGate.TryHoldMutex();
             try
             {
-                if (acquired)
+                if (held)
                 {
                     using (holderTracker.Enter("smbus-kill-lock"))
                     {
-                        action();
+                        ready.Set();
+                        WaitHandle.WaitAny(new[] { actionDone.WaitHandle, killGate.Stopping });
                     }
                 }
-                else
-                {
-                    action();
-                }
-            }
-            catch (Exception ex)
-            {
-                captured = ExceptionDispatchInfo.Capture(ex);
             }
             finally
             {
@@ -222,7 +221,12 @@ internal static partial class SmbusMutexReclaimer
                         (warnLog ?? ServiceLog.Warn)($"[smbus] mutex release failed after killing {appName}: {ex.Message}");
                     }
                 }
+                if (held)
+                {
+                    killGate.MutexReleased();
+                }
                 mutex?.Dispose();
+                ready.Set();
             }
         })
         {
@@ -230,8 +234,16 @@ internal static partial class SmbusMutexReclaimer
             Name = "smbus-kill-lock",
         };
         worker.Start();
-        worker.Join();
-        captured?.Throw();
+        ready.Wait();
+        try
+        {
+            action();
+        }
+        finally
+        {
+            actionDone.Set();
+            worker.Join();
+        }
         return acquired;
     }
 

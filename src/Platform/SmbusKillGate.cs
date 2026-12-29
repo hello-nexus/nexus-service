@@ -20,6 +20,10 @@ internal sealed class SmbusKillGate
     private readonly ManualResetEventSlim _idle = new(initialState: true);
     private TaskCompletionSource _idleTcs = CreateCompletedTcs();
     private int _activeKills;
+    private static readonly TimeSpan LockReleaseBound = TimeSpan.FromMilliseconds(250);
+    private readonly ManualResetEventSlim _stopping = new(initialState: false);
+    private readonly ManualResetEventSlim _unlocked = new(initialState: true);
+    private int _mutexHolds;
     private readonly object _startupLock = new();
     private IDisposable? _startupHold;
     private volatile bool _startupCheckPending;
@@ -95,6 +99,53 @@ internal sealed class SmbusKillGate
             _startupCheckPending = false;
         }
         ServiceLog.Info($"[smbus] startup conflict check: {(found ? "an SMBus app is running" : "none running")} ({Environment.TickCount64 - started} ms)");
+    }
+
+    /// <summary>Signalled once the service is stopping: no kill keeps or takes the SMBus mutex after that.</summary>
+    internal WaitHandle Stopping => _stopping.WaitHandle;
+
+    internal bool IsStopping => _stopping.IsSet;
+
+    /// <summary>Records a kill that holds the mutex; false when the service is stopping and it must let go at once.</summary>
+    internal bool TryHoldMutex()
+    {
+        lock (_lock)
+        {
+            if (_stopping.IsSet)
+            {
+                return false;
+            }
+            _mutexHolds++;
+            _unlocked.Reset();
+            return true;
+        }
+    }
+
+    internal void MutexReleased()
+    {
+        lock (_lock)
+        {
+            if (--_mutexHolds == 0)
+            {
+                _unlocked.Set();
+            }
+        }
+    }
+
+    /// <summary>
+    /// First step of a stop: tells every kill to let go of the mutex and returns once they have, which is at once since
+    /// their holding threads only wait. The kills themselves carry on without it, so the stop never waits for an app to exit.
+    /// </summary>
+    internal void ReleaseMutexForShutdown()
+    {
+        lock (_lock)
+        {
+            _stopping.Set();
+        }
+        if (!_unlocked.Wait(LockReleaseBound))
+        {
+            ServiceLog.Warn("[smbus] a conflict kill did not release the SMBus mutex before shutdown");
+        }
     }
 
     internal IDisposable Enter()

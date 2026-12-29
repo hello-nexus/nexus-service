@@ -430,6 +430,7 @@ public sealed class ConflictStartupShutdown : IHostedService
 #if WINDOWS
         Nexus.Service.Lifecycle.WindowsServiceHost.SessionLogon -= OnSessionLogon;
 #endif
+        _smbusKillGate.ReleaseMutexForShutdown();
         _smbusKillGate.ReleaseStartup();
         _stopping.Cancel();
         return Task.CompletedTask;

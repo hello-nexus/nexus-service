@@ -377,8 +377,7 @@ public class ConflictGracefulEndTests
 
     private static ConflictGracefulEnd Recording(
         List<string> events,
-        Action<ConflictAppDefinition>? kill = null,
-        bool stopping = false) => new(
+        Action<ConflictAppDefinition>? kill = null) => new(
             _ => Array.Empty<int>(),
             _ => 0,
             (_, _) => SessionEndOutcome.Delivered,
@@ -404,8 +403,7 @@ public class ConflictGracefulEndTests
                 events.Add("lock:enter");
                 try { run(); }
                 finally { events.Add("lock:exit"); }
-            },
-            stopping: () => stopping);
+            });
 
     [Fact]
     public void An_smbus_app_is_killed_under_the_lock_and_gate_then_the_mutex_is_reclaimed()
@@ -429,16 +427,6 @@ public class ConflictGracefulEndTests
         Assert.Equal(
             new[] { "pause", "wait", "gate:enter", "lock:enter", "lock:exit", "reclaim:after conflict kill (smbus)", "gate:exit", "unpause" },
             events);
-    }
-
-    [Fact]
-    public void A_stopping_service_does_not_take_the_smbus_lock_to_kill()
-    {
-        var events = new List<string>();
-
-        Recording(events, stopping: true).End(SmbusApp);
-
-        Assert.Equal(new[] { "kill:smbus" }, events);
     }
 
     [Fact]

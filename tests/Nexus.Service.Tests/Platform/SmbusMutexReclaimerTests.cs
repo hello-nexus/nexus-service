@@ -74,14 +74,14 @@ public class SmbusMutexReclaimerTests
     }
 
     [Fact]
-    public async Task RunUnderLock_acquires_mutex_on_dedicated_thread_holds_across_action_and_releases()
+    public async Task RunUnderLock_holds_the_mutex_on_its_own_thread_across_the_action_and_releases()
     {
         var name = UniqueName();
         using var keep = new Mutex(false, name);
         var callerTid = Environment.CurrentManagedThreadId;
         var warns = new List<string>();
         var actionRan = false;
-        var wasDedicatedThread = false;
+        var actionStayedOnCaller = false;
         var blockedOtherWhileRunning = false;
 
         var acquired = SmbusMutexReclaimer.RunUnderLock(
@@ -91,8 +91,7 @@ public class SmbusMutexReclaimerTests
             () =>
             {
                 actionRan = true;
-                wasDedicatedThread = Environment.CurrentManagedThreadId != callerTid
-                    && !Thread.CurrentThread.IsThreadPoolThread;
+                actionStayedOnCaller = Environment.CurrentManagedThreadId == callerTid;
                 var got = false;
                 var probe = new Thread(() =>
                 {
@@ -112,7 +111,7 @@ public class SmbusMutexReclaimerTests
 
         Assert.True(acquired);
         Assert.True(actionRan);
-        Assert.True(wasDedicatedThread);
+        Assert.True(actionStayedOnCaller);
         Assert.True(blockedOtherWhileRunning);
         Assert.Empty(warns);
 
@@ -572,6 +571,75 @@ public class SmbusMutexReclaimerTests
         scope.Dispose();
         Assert.False(gate.IsActive);
         await Task.WhenAll(syncWaiter, asyncWaiter).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    // Takes and releases the mutex on a fresh thread, so a recursive hold by the caller cannot pass it.
+    private static bool FreeForAnotherThread(string name)
+    {
+        var got = false;
+        var probe = new Thread(() =>
+        {
+            using var m = Mutex.OpenExisting(name);
+            got = m.WaitOne(0);
+            if (got)
+            {
+                m.ReleaseMutex();
+            }
+        });
+        probe.Start();
+        probe.Join();
+        return got;
+    }
+
+    [Fact]
+    public async Task A_stop_takes_the_mutex_back_from_a_kill_that_is_still_running()
+    {
+        var name = UniqueName();
+        using var keep = new Mutex(false, name);
+        var gate = new SmbusKillGate();
+        using var killRunning = new ManualResetEventSlim();
+        using var appExited = new ManualResetEventSlim();
+        var kill = Task.Factory.StartNew(
+            () => SmbusMutexReclaimer.RunUnderLock(
+                name,
+                "MSI Center",
+                TimeSpan.FromSeconds(1),
+                () =>
+                {
+                    killRunning.Set();
+                    Assert.True(appExited.Wait(TimeSpan.FromSeconds(10)));
+                },
+                gate: gate),
+            TaskCreationOptions.LongRunning);
+        Assert.True(killRunning.Wait(TimeSpan.FromSeconds(5)));
+        Assert.False(FreeForAnotherThread(name));
+
+        gate.ReleaseMutexForShutdown();
+
+        Assert.True(FreeForAnotherThread(name));
+        Assert.False(kill.IsCompleted);
+        appExited.Set();
+        Assert.True(await kill.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public void A_kill_started_while_stopping_runs_without_taking_the_mutex()
+    {
+        var name = UniqueName();
+        using var keep = new Mutex(false, name);
+        var gate = new SmbusKillGate();
+        gate.ReleaseMutexForShutdown();
+        var freeDuringKill = false;
+
+        var acquired = SmbusMutexReclaimer.RunUnderLock(
+            name,
+            "MSI Center",
+            TimeSpan.FromSeconds(1),
+            () => freeDuringKill = FreeForAnotherThread(name),
+            gate: gate);
+
+        Assert.False(acquired);
+        Assert.True(freeDuringKill);
     }
 
     [Theory]
