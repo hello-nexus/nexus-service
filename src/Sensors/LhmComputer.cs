@@ -204,7 +204,10 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                 {
                     // A mutex abandoned by an earlier OpenRGB child would otherwise be adopted by this process for good.
                     SmbusMutexReclaimer.Reclaim("before sensor open");
-                    _computer.Open();
+                    using (SmbusHolderTracker.Shared.Enter("lhm-open"))
+                    {
+                        _computer.Open();
+                    }
                     _opened = true;
                     LogMissingAmdTemperatureSensors();
                     SuperIoDeadChipWatch.Shared.Arm("startup");
@@ -797,6 +800,13 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                 if (hw.HardwareType == HardwareType.Psu)
                 {
                     lock (Nexus.Service.Peripherals.Corsair.Psu.CorsairPsuBus.Gate)
+                    {
+                        hw.Update();
+                    }
+                }
+                else if (isDimm)
+                {
+                    using (SmbusHolderTracker.Shared.Enter($"lhm-dimm:{item}"))
                     {
                         hw.Update();
                     }
