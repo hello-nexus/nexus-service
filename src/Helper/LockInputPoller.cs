@@ -31,24 +31,6 @@ public sealed class LockInputPoller : IDisposable
     /// <summary>Fast enough that the ramp is already running while the finger is still on the key.</summary>
     private const int PollPeriodMs = 250;
 
-    /// <summary>
-    /// The service only needs its idle window refreshed, so continuous typing
-    /// costs one envelope a second instead of one per poll.
-    /// </summary>
-    private const int EmitThrottleMs = 1000;
-
-    /// <summary>
-    /// Input in the first moment after arming is the tail of the gesture that
-    /// locked the machine - the key release of Win+L, the hand leaving the
-    /// mouse - and reporting it woke the lighting 165ms into its own fade-out
-    /// (measured on T1), which is what this window is sized against. It stays
-    /// well under the 1500ms lock ramp on purpose: a real touch during the tail
-    /// of that ramp is still honoured, because BeginBlackoutFade marks the hold
-    /// engaged as the ramp starts, so the release picks up from the dimmed
-    /// level rather than jumping to full.
-    /// </summary>
-    private const int ArmGraceMs = 500;
-
     [StructLayout(LayoutKind.Sequential)]
     private struct LASTINPUTINFO
     {
@@ -66,9 +48,7 @@ public sealed class LockInputPoller : IDisposable
     private JitteredPeriodicTimer? _timer;
 
     private volatile bool _armed;
-    private uint _lastSeenTick;
-    private long _lastEmitMs;
-    private long _armedAtMs;
+    private readonly LockInputFilter _filter = new();
 
     public LockInputPoller(HelperOutbound outbound) => _outbound = outbound;
 
@@ -87,8 +67,7 @@ public sealed class LockInputPoller : IDisposable
                 // lost to a helper reconnect would otherwise leave this armed,
                 // and the next lock would reuse a stale baseline and report the
                 // locking gesture as a wake.
-                if (TryQueryLastInputTick(out var tick)) _lastSeenTick = tick;
-                _armedAtMs = Environment.TickCount64;
+                _filter.Arm(TryQueryLastInputTick(out var tick) ? tick : null, Environment.TickCount64);
                 _armed = true;
                 // Only ticking while a lock blackout is up: the other helper
                 // pollers run at 2s or slower, and this one is four times a
@@ -112,16 +91,7 @@ public sealed class LockInputPoller : IDisposable
             // sentinel, then reporting the recovery back to a real tick, would
             // light an unattended locked machine twice over.
             if (!TryQueryLastInputTick(out var tick)) return;
-            if (tick == _lastSeenTick) return;
-            _lastSeenTick = tick;
-
-            var now = Environment.TickCount64;
-            // Still inside the grace window: the baseline has moved with the
-            // gesture above, so nothing that happened during it is reported
-            // once the window closes.
-            if (now - _armedAtMs < ArmGraceMs) return;
-            if (now - _lastEmitMs < EmitThrottleMs) return;
-            _lastEmitMs = now;
+            if (!_filter.ShouldReport(tick, Environment.TickCount64)) return;
 
             _ = _outbound.SendAsync(
                 type: LockLightingCommands.InputSeenType,
