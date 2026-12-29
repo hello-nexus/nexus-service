@@ -264,7 +264,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         st.Coarse = sample.Coarse;
         var v = sample.Value;
         // A charging peripheral's percent may not reflect the cell: it never breaches, and an open alert clears.
-        var direction = sample.Charging ? null : Breach(rule, v);
+        var direction = sample.Charging ? null : Breach(rule, v, sample.Coarse);
 
         if (st.Phase == SensorAlertStates.Ok && direction is not null)
         {
@@ -405,13 +405,15 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         return st.Phase;
     }
 
-    private static string? Breach(SensorAlertRule rule, double v)
+    // A coarse reading is the top of its step, so one sitting on the lower limit means at most that limit and breaches.
+    // The clear test needs no twin: the hysteresis is positive, so a reading on the limit never counts as back inside.
+    private static string? Breach(SensorAlertRule rule, double v, bool coarse)
     {
         if (rule.High is { } hi && v > hi)
         {
             return "above";
         }
-        if (rule.Low is { } lo && v < lo)
+        if (rule.Low is { } lo && (v < lo || (coarse && v <= lo)))
         {
             return "below";
         }

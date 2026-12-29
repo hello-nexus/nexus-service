@@ -235,6 +235,37 @@ public partial class SensorAlertEngineTests
         Assert.Equal(SensorAlertStates.Ok, st.Phase);
     }
 
+    [Theory]
+    [InlineData(20, true, true)]
+    [InlineData(20, false, false)]
+    [InlineData(55, true, false)]
+    public void Step_a_coarse_reading_on_the_lower_limit_counts_as_below_it(double value, bool coarse, bool raises)
+    {
+        var rule = TempRule(low: 20, high: null, raise: 0);
+        var st = Fresh();
+
+        var effect = SensorAlertEngine.Step(rule, new SensorSample(true, value, "%", Coarse: coarse), T0, st);
+
+        Assert.Equal(raises, effect.HasFlag(SensorAlertEffect.Raised));
+    }
+
+    [Fact]
+    public void Step_a_coarse_low_alert_stays_on_its_limit_and_clears_at_the_next_step()
+    {
+        var rule = TempRule(low: 20, high: null, raise: 0, clear: 5);
+        var st = Fresh();
+        var critical = new SensorSample(true, 20, "%", Coarse: true);
+        SensorAlertEngine.Step(rule, critical, T0, st);
+
+        SensorAlertEngine.Step(rule, critical, T0.AddSeconds(30), st);
+        Assert.Equal(SensorAlertStates.Active, st.Phase);
+
+        var low = new SensorSample(true, 55, "%", Coarse: true);
+        SensorAlertEngine.Step(rule, low, T0.AddSeconds(31), st);
+        var effect = SensorAlertEngine.Step(rule, low, T0.AddSeconds(37), st);
+        Assert.True(effect.HasFlag(SensorAlertEffect.Cleared));
+    }
+
     [Fact]
     public void Step_plugging_in_clears_an_open_low_alert_after_the_clear_delay()
     {
