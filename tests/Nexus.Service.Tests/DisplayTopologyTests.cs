@@ -124,6 +124,44 @@ public sealed class DisplayTopologyTests : IDisposable
     }
 
     [Fact]
+    public void Capability_sync_skips_a_record_awaiting_relink_and_syncs_it_once_applied()
+    {
+        static RawDisplayInfo Horizon(string id) => Shared(id, new() { Width = 1920, Height = 440 }, "IPA", "0100");
+        PanelDeviceRecord Promote(string displayId)
+        {
+            var (record, _) = _registry.AllocateForDisplay(displayId, null,
+                new PanelDeviceCapabilities { Surface = PanelSurfaces.Monitor, Family = KnownPanelDisplays.HorizonFamily },
+                new DisplayFingerprint { Manufacturer = "IPA", Product = "0100" });
+            return record;
+        }
+        var clock = 0L;
+        var registry = new PanelDeviceRegistry(_store) { ClockMs = () => clock };
+        var moving = Promote("reused");
+        var staying = Promote("steady");
+        var provider = new FakeProvider
+        {
+            Displays = new List<RawDisplayInfo> { Shared("reused", MeridianFacts), Horizon("moved"), Horizon("steady") },
+        };
+        using var service = new DisplayTopologyService(provider, registry);
+
+        service.GetTopology();
+
+        Assert.True(registry.RelinkPending(moving.Id));
+        Assert.Equal(KnownPanelDisplays.HorizonFamily, registry.Get(moving.Id)!.Capabilities!.Family);
+        Assert.Null(registry.Get(moving.Id)!.Capabilities!.CssWidth);
+        Assert.False(registry.RelinkPending(staying.Id));
+        Assert.NotNull(registry.Get(staying.Id)!.Capabilities!.CssWidth);
+
+        clock = PanelDeviceRegistry.WeakRelinkConfirmMs;
+        service.GetTopology();
+
+        var moved = registry.Get(moving.Id)!;
+        Assert.Equal("moved", moved.DisplayId);
+        Assert.Equal(KnownPanelDisplays.HorizonFamily, moved.Capabilities!.Family);
+        Assert.NotNull(moved.Capabilities.CssWidth);
+    }
+
+    [Fact]
     public void Y70_display_is_flagged_and_not_hostable()
     {
         var provider = new FakeProvider
