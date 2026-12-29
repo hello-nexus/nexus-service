@@ -7,6 +7,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Nexus.Service.Models.Conflicts;
 using Nexus.Service.Persistence;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Conflicts;
 
@@ -65,6 +66,7 @@ public sealed class ConflictStartupShutdown : IHostedService
     private readonly Func<long> _clockMs;
     private readonly Nexus.Service.Lifecycle.FeatureGates _gates;
     private readonly Func<WindowsDynamicLightingState?> _dynamicLightingOff;
+    private readonly SmbusKillGate _smbusKillGate;
     private readonly CancellationTokenSource _stopping = new();
 
     // id:pid pairs already ended (or tried) and still detected, so a kill that
@@ -95,8 +97,10 @@ public sealed class ConflictStartupShutdown : IHostedService
         Func<long>? clockMs = null,
         Nexus.Service.Lifecycle.FeatureGates? gates = null,
         Func<WindowsDynamicLightingState?>? dynamicLightingOff = null,
-        Func<ConflictAppDefinition, bool>? backOffRunning = null)
+        Func<ConflictAppDefinition, bool>? backOffRunning = null,
+        SmbusKillGate? smbusKillGate = null)
     {
+        _smbusKillGate = smbusKillGate ?? SmbusKillGate.Shared;
         _backOffRunning = backOffRunning ?? (def => ConflictKiller.AnyBackOffOnlyRunning(def, ConflictSignerGate.Default));
         _dynamicLightingOff = dynamicLightingOff ?? DefaultDynamicLightingOff;
         _gates = gates ?? Nexus.Service.Lifecycle.FeatureGates.AllEnabled;
@@ -137,6 +141,19 @@ public sealed class ConflictStartupShutdown : IHostedService
         && settings.FeaturesOnboardingCompleted
         && settings.LightingOnboardingCompleted;
 
+    /// <summary>True when the startup sweep is about to end a running app that uses the SMBus.</summary>
+    internal bool HasStartupSmbusTarget()
+    {
+        var settings = _store.Load();
+        var sweep = SweepAllowed(settings);
+        var excluded = new HashSet<string>(settings.Ui.ConflictAutoKillExclusions, StringComparer.OrdinalIgnoreCase);
+        return _watcher.GetConflicts().Any(detected =>
+            !detected.BackOffOnly
+            && ConflictWatcher.FindById(detected.Id) is { UsesSmbus: true } def
+            && (def.AlwaysEnded || (sweep && !excluded.Contains(detected.Id)))
+            && _watcher.CanAutoEnd(def));
+    }
+
     public Task StartAsync(CancellationToken cancellationToken)
     {
 #if WINDOWS
@@ -152,9 +169,13 @@ public sealed class ConflictStartupShutdown : IHostedService
             {
                 var sweep = _sweepWindow && SweepAllowed(_store.Load());
                 if (sweep) TurnOffWindowsDynamicLighting("start");
-                EndRunningApps(sweep);
+                EndRunningApps(sweep, onSmbusTargetsDone: _smbusKillGate.ReleaseStartup);
             }
             catch (Exception ex) { _log.LogWarning(ex, "Startup conflict shutdown swept nothing; enumeration failed."); }
+            finally
+            {
+                _smbusKillGate.ReleaseStartup();
+            }
             await WatchLaunchKillWindowAsync().ConfigureAwait(false);
         }, CancellationToken.None);
         _ = EndOnLaunchAsync();
@@ -226,14 +247,14 @@ public sealed class ConflictStartupShutdown : IHostedService
     }
 
     /// <summary>Ends every detected app not on the whitelist (only <see cref="ConflictAppDefinition.AlwaysEnded"/> ones without <paramref name="sweep"/>) and not already tried under its current pid, then raises <see cref="AppsTerminated"/> for the ones confirmed gone.</summary>
-    internal void EndRunningApps(bool sweep = true, bool throttleNotice = false)
+    internal void EndRunningApps(bool sweep = true, bool throttleNotice = false, Action? onSmbusTargetsDone = null)
     {
         // The targets are picked under the lock; the ends run outside it, so a graceful wait
         // does not hold up the other tick. A pid already in _attempted is never picked twice.
         List<ConflictAppDefinition> targets;
         lock (_attempted) targets = PickTargetsLocked(sweep, throttleNotice);
         if (targets.Count == 0) return;
-        EndTargets(targets, throttleNotice);
+        EndTargets(targets, throttleNotice, onSmbusTargetsDone);
     }
 
     private List<ConflictAppDefinition> PickTargetsLocked(bool sweep, bool throttleNotice)
@@ -278,20 +299,31 @@ public sealed class ConflictStartupShutdown : IHostedService
             try { AppSurvived?.Invoke(app); }
             catch (Exception ex) { _log.LogWarning(ex, "Conflict survivor notification failed."); }
         }
-        // Apps that end at once go first, so one that waits for a graceful close does not delay them.
-        return targets.OrderBy(d => d.GracefulProcessNames.Length > 0 ? 1 : 0).ToList();
+        // SMBus apps go first, so the sensor open waiting on them is released early; within each group, apps that
+        // end at once go before one that waits for a graceful close.
+        return targets
+            .OrderBy(d => d.UsesSmbus ? 0 : 1)
+            .ThenBy(d => d.GracefulProcessNames.Length > 0 ? 1 : 0)
+            .ToList();
     }
 
-    private void EndTargets(List<ConflictAppDefinition> targets, bool throttleNotice)
+    private void EndTargets(List<ConflictAppDefinition> targets, bool throttleNotice, Action? onSmbusTargetsDone)
     {
         foreach (var def in targets)
         {
+            if (!def.UsesSmbus)
+            {
+                onSmbusTargetsDone?.Invoke();
+                onSmbusTargetsDone = null;
+            }
             try { _kill(def); }
             catch (Exception ex)
             {
                 _log.LogWarning(ex, "Conflict shutdown failed for {App}; leaving it running.", def.DisplayName);
             }
         }
+
+        onSmbusTargetsDone?.Invoke();
 
         var killed = new List<string>();
         foreach (var def in targets)
@@ -394,6 +426,7 @@ public sealed class ConflictStartupShutdown : IHostedService
 #if WINDOWS
         Nexus.Service.Lifecycle.WindowsServiceHost.SessionLogon -= OnSessionLogon;
 #endif
+        _smbusKillGate.ReleaseStartup();
         _stopping.Cancel();
         return Task.CompletedTask;
     }

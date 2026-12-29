@@ -581,6 +581,14 @@ if (!testHost)
             .Load().StartupDelaySeconds);
 }
 
+// The sensor open and the OpenRGB spawn wait while the startup sweep ends an app that uses the SMBus. Only stores the
+// check here; it runs on the first of those background threads to reach the gate.
+if (!testHost && OperatingSystem.IsWindows())
+{
+    Nexus.Service.Platform.SmbusKillGate.Shared.ArmStartup(
+        () => app.Services.GetRequiredService<Nexus.Service.Conflicts.ConflictStartupShutdown>().HasStartupSmbusTarget());
+}
+
 // One-time default Stream Deck presets; a test host starts from an empty store.
 if (!testHost)
 {

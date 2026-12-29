@@ -7,7 +7,8 @@ namespace Nexus.Service.Platform;
 /// <summary>
 /// Coordinates SMBus-using conflict kills with OpenRGB daemon startup and rescan so OpenRGB never
 /// starts or rescans while a conflict app is being hard-killed under the SMBus mutex.
-/// Fast path when no conflict kill is active is a single volatile read with no wait or allocation.
+/// Fast path when no conflict kill is active takes no lock and does not wait.
+/// At boot <see cref="ArmStartup"/> also holds the sensor open back, only while an SMBus app is running and about to be ended.
 /// </summary>
 internal sealed class SmbusKillGate
 {
@@ -19,8 +20,64 @@ internal sealed class SmbusKillGate
     private readonly ManualResetEventSlim _idle = new(initialState: true);
     private TaskCompletionSource _idleTcs = CreateCompletedTcs();
     private int _activeKills;
+    private readonly object _startupLock = new();
+    // Non-null until the boot check has run or the startup sweep is done.
+    private Func<bool>? _startupTargetRunning;
+    private IDisposable? _startupHold;
 
-    internal bool IsActive => Volatile.Read(ref _activeKills) > 0;
+    internal bool IsActive
+    {
+        get
+        {
+            ResolveStartup();
+            return Volatile.Read(ref _activeKills) > 0;
+        }
+    }
+
+    /// <summary>
+    /// Arms the boot hold. <paramref name="targetRunning"/> runs once, on the first thread that reaches the gate and
+    /// never on the caller's; the gate is held until <see cref="ReleaseStartup"/> only when it answers true.
+    /// </summary>
+    internal void ArmStartup(Func<bool> targetRunning) => Volatile.Write(ref _startupTargetRunning, targetRunning);
+
+    /// <summary>The startup sweep has ended its SMBus apps, or has none. Idempotent.</summary>
+    internal void ReleaseStartup()
+    {
+        lock (_startupLock)
+        {
+            Volatile.Write(ref _startupTargetRunning, null);
+            _startupHold?.Dispose();
+            _startupHold = null;
+        }
+    }
+
+    private void ResolveStartup()
+    {
+        if (Volatile.Read(ref _startupTargetRunning) is null)
+        {
+            return;
+        }
+        lock (_startupLock)
+        {
+            if (_startupTargetRunning is not { } targetRunning)
+            {
+                return;
+            }
+            try
+            {
+                if (targetRunning())
+                {
+                    _startupHold = Enter();
+                }
+            }
+            catch (Exception ex)
+            {
+                ServiceLog.Warn($"[smbus] startup conflict check failed: {ex.GetType().Name}: {ex.Message}");
+            }
+            // Cleared only now, so a second caller waits on the lock instead of passing before the gate is held.
+            Volatile.Write(ref _startupTargetRunning, null);
+        }
+    }
 
     internal IDisposable Enter()
     {
@@ -38,7 +95,7 @@ internal sealed class SmbusKillGate
 
     internal void WaitIfActive(TimeSpan? timeout = null)
     {
-        if (Volatile.Read(ref _activeKills) == 0)
+        if (!IsActive)
         {
             return;
         }
@@ -47,7 +104,7 @@ internal sealed class SmbusKillGate
 
     internal Task WaitIfActiveAsync(TimeSpan? timeout = null, CancellationToken ct = default)
     {
-        if (Volatile.Read(ref _activeKills) == 0)
+        if (!IsActive)
         {
             return Task.CompletedTask;
         }

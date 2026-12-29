@@ -197,6 +197,12 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             // boot. Capped in the gate; no-op on unarmed hosts.
             await PawnIoBootGate.WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
 
+            // At boot an SMBus app that is about to be ended goes first; completes at once when none is running.
+            if (!_testHost)
+            {
+                await SmbusKillGate.Shared.WaitIfActiveAsync().ConfigureAwait(false);
+            }
+
             var sw = Stopwatch.StartNew();
             try
             {
