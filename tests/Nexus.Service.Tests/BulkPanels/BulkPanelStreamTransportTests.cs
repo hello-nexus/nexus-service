@@ -45,7 +45,8 @@ public class BulkPanelStreamTransportTests
         Assert.True(hub.Attach(pipe, null));
         var frame = new byte[hub.FrameBytes];
         transport.Write(frame);
-        transport.Write(frame);
+        // An explicit apply skips the re-read delay, so only the sent-attach guard holds the command back.
+        transport.ApplyBrightness();
 
         var command = Assert.Single(pipe.PipeWrites, w => w.Data[2] == 0x04).Data;
         Assert.Equal(0, command[3]);
@@ -77,7 +78,7 @@ public class BulkPanelStreamTransportTests
         var pipe = new RecordingPipe();
         using var hub = new BulkPanelHub(new ZMatricesPanelDriver(lmk100 ? ZMatricesModel.Lmk100 : ZMatricesModel.MaxE87));
         Assert.True(hub.Attach(pipe, null));
-        var transport = new BulkPanelStreamTransport(hub, "serial");
+        using var transport = new BulkPanelStreamTransport(hub, "serial");
         transport.BindBrightness(() => null);
 
         transport.ApplyBrightness();
@@ -99,6 +100,16 @@ public class BulkPanelStreamTransportTests
         hub.Detach();
 
         Assert.Equal(new[] { true, false }, seen);
+    }
+
+    [Fact]
+    public void A_throwing_connection_handler_does_not_replace_the_attach_result()
+    {
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver());
+        hub.ConnectionChanged += () => throw new InvalidOperationException("handler");
+
+        Assert.True(hub.Attach(new RecordingPipe(), null));
+        hub.Detach();
     }
 
     [Fact]

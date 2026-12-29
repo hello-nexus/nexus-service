@@ -721,16 +721,52 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
         var panelId = Assert.Single(_coordinator.LivePanelDeviceIds());
         _panelChanges.Clear();
 
-        discovery.Plug(false);
+        discovery.Detach(removed: false);
+
+        Assert.Equal(panelId, Assert.Single(_coordinator.LivePanelDeviceIds()));
+        _panelChanges.Clear();
+
+        discovery.Detach(removed: true);
 
         Assert.Empty(_coordinator.LivePanelDeviceIds());
         Assert.Equal(new[] { panelId }, _panelChanges);
         Assert.Single(_coordinator.GetAssignments().Assignments);
 
-        discovery.Plug(true);
+        discovery.Reattach();
 
         Assert.Equal(panelId, Assert.Single(_coordinator.LivePanelDeviceIds()));
         Assert.Equal(new[] { panelId, panelId }, _panelChanges);
+    }
+
+    [Theory]
+    [InlineData(false, 40)]
+    [InlineData(true, 0)]
+    public void A_reattached_panel_gets_its_backlight_without_a_frame(bool locked, int expected)
+    {
+        var discovery = new PluggableDiscovery(_discovery);
+        _coordinator = new StreamedPanelCoordinator(
+            new[] { discovery }, _store, _registry, _gate,
+            notifyOverlay: null, nowMs: () => _nowMs, lockState: _lock);
+        _coordinator.FadeRunner.AutoRun = false;
+        _discovery.UseBrightnessTransport = true;
+        _discovery.Devices.Add(Device(dimmable: true));
+        _coordinator.TickOnce();
+        var panelId = Assert.Single(_coordinator.LivePanelDeviceIds());
+        _registry.Patch(panelId, new PanelDevicePatch { LcdBrightness = 40 });
+        if (locked)
+        {
+            _lock.Set(true);
+            _nowMs += 60_000;
+            _coordinator.StepFades();
+        }
+        discovery.Detach(removed: false);
+        var transport = Assert.Single(_discovery.BrightnessTransports);
+        var calls = transport.ApplyCalls;
+
+        discovery.Reattach();
+
+        Assert.Equal(calls + 1, transport.ApplyCalls);
+        Assert.Equal(expected, transport.LastApplied);
     }
 
     private sealed class PluggableDiscovery : IConnectionAwareDiscovery
@@ -740,9 +776,17 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
         public string HandlerId => _inner.HandlerId;
         public bool IsConnected { get; private set; } = true;
         public event Action? ConnectionChanged;
-        public void Plug(bool connected)
+        public bool IsRemoved { get; private set; }
+        public void Detach(bool removed)
         {
-            IsConnected = connected;
+            IsConnected = false;
+            IsRemoved = removed;
+            ConnectionChanged?.Invoke();
+        }
+        public void Reattach()
+        {
+            IsConnected = true;
+            IsRemoved = false;
             ConnectionChanged?.Invoke();
         }
         public IReadOnlyList<StreamedPanelDeviceInfo> Discover() => _inner.Discover();

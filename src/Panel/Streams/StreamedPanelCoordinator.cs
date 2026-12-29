@@ -131,7 +131,7 @@ public sealed class StreamedPanelCoordinator : BackgroundService
         base.Dispose();
     }
 
-    private void OnConnectionChanged(IStreamedPanelDiscovery discovery)
+    private void OnConnectionChanged(IConnectionAwareDiscovery discovery)
     {
         List<string> panels;
         lock (_lock)
@@ -144,8 +144,22 @@ public sealed class StreamedPanelCoordinator : BackgroundService
         foreach (var id in panels)
         {
             _notifyPanelChanged?.Invoke(id);
+            // A static page sends no frames to carry the backlight to a re-attached panel.
+            if (discovery.IsConnected)
+            {
+                RestoreBacklight(id);
+            }
         }
         Wake();
+    }
+
+    private void RestoreBacklight(string panelDeviceId)
+    {
+        if (ApplyBrightness(panelDeviceId) && !IsLockSleeping(panelDeviceId) && ActiveFade(panelDeviceId) is null
+            && _registry.Get(panelDeviceId)?.LockRestoreBrightness is not null)
+        {
+            SetMarker(panelDeviceId, null);
+        }
     }
 
     /// <summary>
@@ -630,10 +644,11 @@ public sealed class StreamedPanelCoordinator : BackgroundService
     }
 
     /// <summary>
-    /// Panel record ids currently owned by a live stream session of a plugged-in device, or
-    /// whose glass their device holds (<see cref="IStreamedPanelDiscovery.ListedWhileWithheld"/>). GET /panel/devices
-    /// stamps these so the dashboard can list a streamed panel: it is backed by neither a
-    /// curated device nor a display, so nothing else marks it as present and editable.
+    /// Panel record ids currently owned by a live stream session of a device still on the
+    /// bus, or whose glass their device holds
+    /// (<see cref="IStreamedPanelDiscovery.ListedWhileWithheld"/>). GET /panel/devices stamps
+    /// these so the dashboard can list a streamed panel: it is backed by neither a curated
+    /// device nor a display, so nothing else marks it as present and editable.
     /// </summary>
     public HashSet<string> LivePanelDeviceIds()
     {
@@ -642,7 +657,7 @@ public sealed class StreamedPanelCoordinator : BackgroundService
         {
             foreach (var ds in _bySerial.Values)
             {
-                if (!ds.Session.Closed && ds.Discovery is not IConnectionAwareDiscovery { IsConnected: false })
+                if (!ds.Session.Closed && ds.Discovery is not IConnectionAwareDiscovery { IsRemoved: true })
                     ids.Add(ds.Session.PanelDeviceId);
             }
             ids.UnionWith(_heldByDevice.Values);

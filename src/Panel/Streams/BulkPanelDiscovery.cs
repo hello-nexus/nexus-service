@@ -30,6 +30,8 @@ public sealed class BulkPanelDiscovery : IStreamedPanelDiscovery, IConnectionAwa
 
     public bool IsConnected => _hub.IsConnected;
 
+    public bool IsRemoved => _hub.IsRemoved;
+
     public event Action? ConnectionChanged
     {
         add => _hub.ConnectionChanged += value;

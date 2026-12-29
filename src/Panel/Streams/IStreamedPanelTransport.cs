@@ -53,6 +53,9 @@ public interface IConnectionAwareDiscovery : IStreamedPanelDiscovery
 {
     bool IsConnected { get; }
 
+    /// <summary>The device left the bus; false across a reconnect the service makes itself.</summary>
+    bool IsRemoved { get; }
+
     event Action? ConnectionChanged;
 }
 
