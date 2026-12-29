@@ -65,6 +65,7 @@ internal static class MacAppBootstrap
 
         // Start web host on background thread - returns immediately.
         Nexus.Service.Lifecycle.HostFaultTracker.Shared.LatchOnStopping(app.Lifetime);
+        var stopping = app.Lifetime.ApplicationStopping;
         var webTask = app.RunAsync();
         MacAppWindow.ServicePort = servicePort;
         Nexus.Service.Lifecycle.MacStartupProvider.EnsureCurrentPlist();
@@ -197,6 +198,12 @@ internal static class MacAppBootstrap
         catch (OperationCanceledException)
         {
             // A stop that cancelled the host task is a clean exit.
+        }
+        catch (Exception ex) when (stopping.IsCancellationRequested)
+        {
+            // A BackgroundService that threw during teardown rethrows out of RunAsync().
+            // Let HostFaultTracker decide the exit code (0 on deliberate stop, 1 on worker fault).
+            Console.Error.WriteLine($"[mac-app] host stopped after a background service failed: {ex.Message}");
         }
         catch (Exception ex)
         {
