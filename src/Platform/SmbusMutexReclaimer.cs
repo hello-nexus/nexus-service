@@ -35,8 +35,9 @@ internal static partial class SmbusMutexReclaimer
         out uint returnLength);
 
     internal static readonly TimeSpan WaitTimeout = TimeSpan.FromMilliseconds(250);
+    internal static readonly TimeSpan StartupKillWait = TimeSpan.FromMilliseconds(1500);
     internal static readonly TimeSpan KillLockWait = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan JoinTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan JoinMargin = TimeSpan.FromMilliseconds(750);
 
     internal enum Outcome
     {
@@ -49,13 +50,13 @@ internal static partial class SmbusMutexReclaimer
     }
 
     /// <summary>Windows only: the mutex belongs to the Windows SMBus driver stack.</summary>
-    public static Outcome Reclaim(string reason, bool logSummary = false)
+    public static Outcome Reclaim(string reason, bool logSummary = false, TimeSpan? wait = null)
     {
         if (!OperatingSystem.IsWindows())
         {
             return Outcome.NotApplicable;
         }
-        var outcome = Reclaim(MutexName, WaitTimeout);
+        var outcome = Reclaim(MutexName, wait ?? WaitTimeout);
         LogOutcome(reason, outcome, logSummary, SmbusHolderTracker.Shared, ServiceLog.Info, ServiceLog.Warn);
         return outcome;
     }
@@ -281,7 +282,7 @@ internal static partial class SmbusMutexReclaimer
             Name = "smbus-mutex-reclaim",
         };
         worker.Start();
-        return worker.Join(JoinTimeout) ? outcome : Outcome.Failed;
+        return worker.Join(waitTimeout + JoinMargin) ? outcome : Outcome.Failed;
     }
 
     private static Outcome ReclaimOnThisThread(string name, TimeSpan waitTimeout)

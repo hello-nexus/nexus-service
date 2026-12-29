@@ -156,6 +156,38 @@ public class ConflictStartupSmbusOrderingTests
         }
     }
 
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("razer-synapse", false)]
+    [InlineData("msi-center", true)]
+    public async Task Only_a_boot_that_ended_an_smbus_app_waits_longer_to_reclaim(string? running, bool longer)
+    {
+        var detector = new FakeDetector
+        {
+            Conflicts = running is null ? Array.Empty<DetectedConflict>() : new[] { App(running) },
+        };
+        var gate = new SmbusKillGate();
+        var swept = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var shutdown = Shutdown(OnboardedStore(), detector, gate);
+        shutdown.AppsTerminated += _ => swept.TrySetResult();
+
+        shutdown.EndRunningApps(onSmbusTargetsDone: gate.ReleaseStartup);
+        if (running is not null) await swept.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(longer ? SmbusMutexReclaimer.StartupKillWait : SmbusMutexReclaimer.WaitTimeout, gate.ReclaimWait);
+    }
+
+    [Fact]
+    public void An_smbus_app_ended_after_boot_leaves_the_reclaim_wait_alone()
+    {
+        var detector = new FakeDetector { Conflicts = new[] { App("msi-center") } };
+        var gate = new SmbusKillGate();
+
+        Shutdown(OnboardedStore(), detector, gate).EndRunningApps();
+
+        Assert.Equal(SmbusMutexReclaimer.WaitTimeout, gate.ReclaimWait);
+    }
+
     [Fact]
     public async Task The_hold_is_released_before_an_app_that_does_not_use_the_smbus_is_ended()
     {

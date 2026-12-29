@@ -24,6 +24,12 @@ internal sealed class SmbusKillGate
     private IDisposable? _startupHold;
     private volatile bool _startupCheckPending;
     private volatile bool _heldAtStartup;
+    private volatile bool _endedAtStartup;
+
+    /// <summary>How long a reclaim before the sensor open or the daemon spawn waits for the mutex. Longer once the startup sweep has ended an SMBus app, whose services can still be letting go of the bus.</summary>
+    internal TimeSpan ReclaimWait => _endedAtStartup ? SmbusMutexReclaimer.StartupKillWait : SmbusMutexReclaimer.WaitTimeout;
+
+    internal void NoteStartupKill() => _endedAtStartup = true;
 
     internal bool IsActive => Volatile.Read(ref _activeKills) > 0;
 

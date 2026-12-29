@@ -724,7 +724,7 @@ public sealed class OpenRgbProcessManager : IDisposable
                 CleanupOrphans(_exePath, ResolveConfigDir());
                 _ = LogForeignPortHolder();
                 // A child that exited on its own can leave the mutex abandoned too, and no kill path ran for it.
-                SmbusMutexReclaimer.Reclaim("before OpenRGB spawn");
+                SmbusMutexReclaimer.Reclaim("before OpenRGB spawn", wait: KillGate.ReclaimWait);
             }
 
             lock (_lock)

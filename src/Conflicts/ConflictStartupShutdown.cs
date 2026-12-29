@@ -324,6 +324,8 @@ public sealed class ConflictStartupShutdown : IHostedService
             {
                 _log.LogWarning(ex, "Conflict shutdown failed for {App}; leaving it running.", def.DisplayName);
             }
+            // Noted before the release, so the waiters read the longer reclaim wait.
+            if (def.UsesSmbus && onSmbusTargetsDone is not null) _smbusKillGate.NoteStartupKill();
             if (i == lastSmbus) onSmbusTargetsDone?.Invoke();
         }
 
