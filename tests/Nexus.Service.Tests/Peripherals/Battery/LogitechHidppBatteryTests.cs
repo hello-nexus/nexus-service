@@ -292,6 +292,21 @@ public class LogitechHidppBatteryReaderTests
     }
 
     [Fact]
+    public void A_device_without_a_battery_never_makes_a_step_return_without_waiting_after_the_retry_window()
+    {
+        var rig = new Rig { UnifiedBattery = false, VoltageBattery = false };
+        rig.Reader.Step();
+        rig.Clock.Ms += (long)TimeSpan.FromHours(1).TotalMilliseconds;
+
+        for (var i = 0; i < 3; i++)
+        {
+            var before = rig.Clock.Ms;
+            var wait = rig.Reader.Step();
+            Assert.True(wait > TimeSpan.Zero || rig.Clock.Ms > before);
+        }
+    }
+
+    [Fact]
     public void Empty_slots_are_asked_once_at_open_then_only_every_half_hour()
     {
         var rig = new Rig();

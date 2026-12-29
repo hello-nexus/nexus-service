@@ -112,7 +112,7 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
             {
                 return TimeSpan.Zero;
             }
-            if (_nowMs() < slot.NextActionMs)
+            if (!HasWork(slot) || _nowMs() < slot.NextActionMs)
             {
                 continue;
             }
@@ -121,18 +121,21 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
             {
                 Discover(slot);
             }
-            else if (slot.HasBattery)
+            else
             {
                 Poll(slot);
             }
         }
         if (!worked && _device is not null)
         {
-            var next = _slots.Where(s => !s.Discovered || s.HasBattery).Select(s => s.NextActionMs).DefaultIfEmpty(_nowMs() + EventReadMs).Min();
+            var next = _slots.Where(HasWork).Select(s => s.NextActionMs).DefaultIfEmpty(_nowMs() + EventReadMs).Min();
             ReadEvents((int)Math.Clamp(next - _nowMs(), 1, EventReadMs));
         }
         return TimeSpan.Zero;
     }
+
+    // A discovered slot without a battery has nothing left to ask. Counting it as due would return from Step without any I/O, so the caller would spin.
+    private static bool HasWork(Slot slot) => !slot.Discovered || slot.Rediscover || slot.HasBattery;
 
     /// <summary>Closes the handle and drops this receiver's devices from the store (kill switch, shutdown).</summary>
     public void Shutdown()
