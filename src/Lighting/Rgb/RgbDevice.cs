@@ -178,7 +178,7 @@ public sealed class RgbDevice
     /// <summary>Id for a device without serial or location, assigned by <see cref="OpenRgbPinnedIds"/> before <see cref="StableId"/> is first read.</summary>
     public string? PinnedId { get; set; }
 
-    /// <summary>Set by <see cref="OpenRgbSmbusIds.Assign"/> once a settled detection moved this Linux i2c device's saved keys to its bus-less id.</summary>
+    /// <summary>True when this Linux i2c device's saved keys live under its bus-less id.</summary>
     public bool DropsBusNumber { get; set; }
 
     private string BuildStableId()

@@ -145,7 +145,7 @@ public static class SmbusIdMigration
                 break;
         }
     }
-
+    /// <summary>The bus-less ids <paramref name="numbered"/> shows saved under more than one bus number; every move leaves these numbered.</summary>
     /// <summary>The bus-less ids <paramref name="numbered"/> shows saved under more than one bus number.</summary>
     public static List<string> Ambiguous(Dictionary<string, HashSet<string>> numbered) =>
         numbered.Where(kv => kv.Value.Count > 1).Select(kv => kv.Key).Order(StringComparer.Ordinal).ToList();
@@ -165,6 +165,16 @@ public static class SmbusIdMigration
         return map.Without(Ambiguous(numbered));
     }
 
+    /// <summary>Removes the recorded Linux i2c id state from a serialized settings document: it names ids on purpose, so no move reads or rewrites it.</summary>
+    public static void DropState(JsonNode? settings)
+    {
+        if (settings?["devices"] is JsonObject devices)
+        {
+            devices.Remove("smbusBuslessIds");
+            devices.Remove("smbusSharedIds");
+        }
+    }
+
     /// <summary>Rewrites a settings or profile document in place, top-level section by section; true when anything changed. A document with sections that did not read is left alone.</summary>
     public static bool Apply(NexusSettings doc, SmbusIdMap map)
     {
@@ -177,6 +187,7 @@ public static class SmbusIdMigration
         {
             return false;
         }
+        DropState(node);
         map = Unambiguous(map, node);
         var changedSections = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (name, value) in node.ToList())
@@ -191,6 +202,8 @@ public static class SmbusIdMigration
             return false;
         }
         var migrated = node.Deserialize(info)!;
+        migrated.Devices.SmbusBuslessIds = doc.Devices.SmbusBuslessIds;
+        migrated.Devices.SmbusSharedIds = doc.Devices.SmbusSharedIds;
         foreach (var p in info.Properties)
         {
             if (changedSections.Contains(p.Name) && p.Get is { } get && p.Set is { } set)
@@ -226,8 +239,8 @@ public static class SmbusIdMigration
         return (outJson, outWiring);
     }
 
-    /// <summary>Migrates the 3D scene's bindings, keeping a copy of lighting-scene.json first; false when they needed it and the copy failed.</summary>
-    public static bool ApplyToScene(LightingSceneStore? scene, SmbusIdMap map)
+    /// <summary>Migrates the 3D scene's bindings, keeping a copy of lighting-scene.json first unless the caller kept one; false when they needed it and the copy failed.</summary>
+    public static bool ApplyToScene(LightingSceneStore? scene, SmbusIdMap map, bool backup = true)
     {
         if (scene is null || map.IsEmpty)
         {
@@ -241,15 +254,18 @@ public static class SmbusIdMigration
             {
                 return true;
             }
-            if (!TryKeepBackup(scene.DocPath))
+            if (backup && !TryKeepBackup(scene.DocPath))
             {
                 return false;
             }
             scene.Save(node.Deserialize(info)!);
-            ServiceLog.Info("[openrgb] moved 3D scene bindings from bus-numbered i2c device ids to bus-less ids");
+            ServiceLog.Info("[openrgb] moved 3D scene bindings to the current Linux i2c device ids");
             return true;
         }
     }
+
+    /// <summary><see cref="TryKeepBackup"/> unless the file already has a copy, for a read that heals a file each time it is read.</summary>
+    public static bool TryKeepFirstBackup(string path) => File.Exists(path + ".pre-smbus-ids") || TryKeepBackup(path);
 
     /// <summary>Copies <paramref name="path"/> next to itself before a rewrite; false (logged) when the copy failed, so the caller leaves the file alone.</summary>
     public static bool TryKeepBackup(string path)

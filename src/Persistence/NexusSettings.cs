@@ -2191,8 +2191,8 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
     /// <summary>"{device name}#{same-name ordinal}" -> the "openrgb-N" id a serial- and location-less OpenRGB device first had, kept for good so its settings stay put when the list reorders.</summary>
     public Dictionary<string, string> OpenRgbPinnedIds { get; set; } = new();
 
-    /// <summary>Bus-less Linux i2c ids a settled detection found on one device and whose saved keys moved to them; these devices drop the /dev/i2c bus number.</summary>
-    public List<string> SmbusBuslessIds { get; set; } = new();
+    /// <summary>Bus-less Linux i2c ids whose saved keys moved to them, each to the bus-numbered id they came from; outside <see cref="SmbusSharedIds"/> these devices drop the /dev/i2c bus number.</summary>
+    public Dictionary<string, string> SmbusBuslessIds { get; set; } = new();
 
     /// <summary>Bus-less Linux i2c ids ever seen on two devices, or saved under two bus numbers; these keep the bus-numbered id for good.</summary>
     public List<string> SmbusSharedIds { get; set; } = new();

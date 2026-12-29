@@ -298,7 +298,7 @@ public static class ProfileRoutes
             try
             {
                 // A file saved under bus-numbered Linux i2c ids takes the ids this PC's devices carry.
-                var smbusIds = bridge is null ? Nexus.Service.Lighting.Rgb.SmbusIdMap.Empty : Nexus.Service.Lighting.Rgb.SmbusIdSettlement.ImportMap(bridge.Devices, store.Load());
+                var smbusIds = Nexus.Service.Lighting.Rgb.SmbusIdSettlement.ImportMap(store.Load());
                 var (profileJson, fileWiring) = Nexus.Service.Lighting.Rgb.SmbusIdMigration.ApplyImport(parsed.ProfileJson, parsed.DeviceWiring, smbusIds);
                 var entry = pm.ImportProfileJson(profileJson, replace == true);
                 string? setupOutcome = null;

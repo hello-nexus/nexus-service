@@ -2175,12 +2175,18 @@ public sealed partial class ProfileManager : IDisposable
         try
         {
             ApplyProfileMigrations(data);
-            return data;
         }
         catch
         {
             return null;
         }
+        // A file the Linux i2c id move missed (unreadable then, restored since, or edited by an older build) moves here.
+        var smbusIds = Nexus.Service.Lighting.Rgb.SmbusIdMap.Heal(Nexus.Service.Lighting.Rgb.SmbusIdState.Of(_store.Load().Devices));
+        if (!smbusIds.IsEmpty && Nexus.Service.Lighting.Rgb.SmbusIdMigration.Apply(data!, smbusIds))
+        {
+            Nexus.Service.Lighting.Rgb.SmbusIdMigration.TryKeepFirstBackup(ProfileFilePath(profileId));
+        }
+        return data;
     }
 
     /// <summary>Profile files never pass through JsonConfigStore.Load, so a pre-pin file is folded into pins here (a no-op once migrated). Throws when a migration cannot run.</summary>
@@ -2277,65 +2283,41 @@ public sealed partial class ProfileManager : IDisposable
         }
     }
 
-    /// <summary>Adds the mappable bus-numbered i2c ids each readable profile file holds.</summary>
-    internal void CollectSmbusNumbered(Nexus.Service.Lighting.Rgb.SmbusIdMap map, Dictionary<string, HashSet<string>> into)
+    /// <summary>The lock profile reads and writes take; the Linux i2c id move holds it from reading the files to rewriting them.</summary>
+    internal object SyncRoot => _lock;
+
+    /// <summary>Every profile file holding ids <paramref name="map"/> moves, read whole; a file that does not read whole is left and heals when it is next read.</summary>
+    internal List<(string Path, NexusSettings Data)> ReadSmbusProfiles(Nexus.Service.Lighting.Rgb.SmbusIdMap map)
     {
         lock (_lock)
         {
+            var files = new List<(string Path, NexusSettings Data)>();
             foreach (var entry in _manifest.Profiles)
             {
                 if (ReadWholeForSmbusIds(entry.Id, map) is { } data)
                 {
-                    Nexus.Service.Lighting.Rgb.SmbusIdMigration.CollectNumbered(JsonSerializer.SerializeToNode(data, PersistenceJsonContext.Default.NexusSettings), map, into);
+                    files.Add((ProfileFilePath(entry.Id), data));
                 }
             }
+            return files;
         }
     }
 
-    /// <summary>Moves every profile file's bus-numbered i2c ids, keeping a copy of each file it rewrites; Failed when a file that needed it was not rewritten. Waits out a hold like the boot migrations.</summary>
-    internal (int Rewritten, bool Failed) MigrateSmbusIds(Nexus.Service.Lighting.Rgb.SmbusIdMap map)
+    /// <summary>Writes a profile file the Linux i2c id move rewrote; false (logged) when the write failed.</summary>
+    internal bool WriteSmbusProfile(string path, NexusSettings data)
     {
-        if (map.IsEmpty)
-        {
-            return (0, false);
-        }
         lock (_lock)
         {
-            if (_store.SavingStopped || SwapMarkerSet || _heldFor is not null)
+            try
             {
-                return (0, true);
+                WriteProfile(path, data);
+                return true;
             }
-            var rewritten = 0;
-            var failed = false;
-            foreach (var entry in _manifest.Profiles)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                var path = ProfileFilePath(entry.Id);
-                try
-                {
-                    if (ReadWholeForSmbusIds(entry.Id, map) is not { } data
-                        || !Nexus.Service.Lighting.Rgb.SmbusIdMigration.Apply(data, map))
-                    {
-                        continue;
-                    }
-                    if (!Nexus.Service.Lighting.Rgb.SmbusIdMigration.TryKeepBackup(path))
-                    {
-                        failed = true;
-                        continue;
-                    }
-                    WriteProfile(path, data);
-                    rewritten++;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    failed = true;
-                    ServiceLog.Warn($"[profiles] could not move i2c device ids in profile {entry.Id}: {ex.Message}");
-                }
+                ServiceLog.Warn($"[profiles] could not write {Path.GetFileName(path)} with moved i2c device ids ({ex.Message}); it heals when next read");
+                return false;
             }
-            if (rewritten > 0)
-            {
-                ServiceLog.Info($"[profiles] moved bus-numbered i2c device ids to bus-less ids in {rewritten} profile file(s)");
-            }
-            return (rewritten, failed);
         }
     }
 

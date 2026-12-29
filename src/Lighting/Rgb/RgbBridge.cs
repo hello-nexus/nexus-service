@@ -1448,25 +1448,20 @@ public sealed class RgbBridge : IDisposable
         });
     }
 
-    private bool _smbusIdsFailed;
+    private readonly SmbusIdSettlement.Session _smbusIds = new();
 
     /// <summary>Profile files the Linux i2c id move rewrites; it waits until this is set.</summary>
     public ProfileManager? Profiles { get; set; }
 
-    /// <summary>Linux i2c ids for this list; keys move only from a list read while no detection runs.</summary>
     private void SettleSmbusIds(IReadOnlyList<RgbDevice> devices)
     {
         try
         {
-            var settled = !_smbusIdsFailed && !DetectionInProgress();
-            if (SmbusIdSettlement.Apply(devices, _store, _sceneStore, Profiles, settled) == SmbusIdSettlement.Outcome.Failed)
-            {
-                _smbusIdsFailed = true;
-            }
+            SmbusIdSettlement.Apply(devices, _store, _sceneStore, Profiles, _smbusIds, DetectionInProgress());
         }
         catch (Exception ex)
         {
-            _smbusIdsFailed = true;
+            _smbusIds.Failed = true;
             ServiceLog.Warn($"[openrgb] Linux i2c id move failed: {ex.GetType().Name}: {ex.Message}");
         }
     }
