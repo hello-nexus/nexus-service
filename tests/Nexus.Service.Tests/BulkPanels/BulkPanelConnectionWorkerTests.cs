@@ -122,7 +122,7 @@ public class BulkPanelConnectionWorkerTests
         store.Update(s => s.Devices.NexusControlEnabled.Add(driver.HandlerId));
         var worker = new BulkPanelConnectionWorker(
             new NoHid(), new PipeFactory(), hub, new DeviceControlGate(store), new HardwarePresence(usb),
-            connectPollMs: 50, presencePollMs: 50);
+            connectPollMs: 50, presencePollMs: 50, rebootMissLimit: 1000);
 
         await worker.StartAsync(CancellationToken.None);
         try
@@ -138,6 +138,32 @@ public class BulkPanelConnectionWorkerTests
             driver.Disconnected = null;
             usb.Present = true;
             Assert.True(await Eventually(() => hub.IsConnected));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task A_rebooted_panel_that_never_returns_is_reported_removed()
+    {
+        var usb = new SwitchableUsb { Present = true };
+        var driver = new FakeDriver();
+        driver.Disconnected = () => usb.Present = false;
+        var hub = new BulkPanelHub(driver);
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.NexusControlEnabled.Add(driver.HandlerId));
+        var worker = new BulkPanelConnectionWorker(
+            new NoHid(), new PipeFactory(), hub, new DeviceControlGate(store), new HardwarePresence(usb),
+            connectPollMs: 50, presencePollMs: 50, rebootMissLimit: 3);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            Assert.True(await Eventually(() => hub.IsConnected));
+            driver.Reboot = true;
+            Assert.True(await Eventually(() => hub.IsRemoved));
         }
         finally
         {

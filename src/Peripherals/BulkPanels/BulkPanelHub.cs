@@ -59,20 +59,16 @@ public sealed class BulkPanelHub : IDisposable
     /// <summary>Raised outside the hub lock after <see cref="IsConnected"/> or <see cref="IsRemoved"/> flips.</summary>
     public event Action? ConnectionChanged;
 
-    private volatile bool _removed;
+    private int _removed;
 
     /// <summary>The device left enumeration; a detach the service makes for a reboot or reopen leaves this false.</summary>
-    public bool IsRemoved => _removed;
+    public bool IsRemoved => Volatile.Read(ref _removed) == 1;
 
     public void SetRemoved(bool removed)
     {
-        bool flipped;
-        lock (_lock)
-        {
-            flipped = _removed != removed;
-            _removed = removed;
-        }
-        if (flipped)
+        // No hub lock: a hung frame write holds it.
+        int value = removed ? 1 : 0;
+        if (Interlocked.Exchange(ref _removed, value) != value)
         {
             RaiseConnectionChanged();
         }
@@ -194,7 +190,7 @@ public sealed class BulkPanelHub : IDisposable
         else
         {
             Interlocked.Increment(ref _attachGeneration);
-            _removed = false;
+            Volatile.Write(ref _removed, 0);
         }
         return _attached;
     }

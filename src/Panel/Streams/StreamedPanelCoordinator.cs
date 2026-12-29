@@ -145,7 +145,7 @@ public sealed class StreamedPanelCoordinator : BackgroundService
         {
             _notifyPanelChanged?.Invoke(id);
             // A static page sends no frames to carry the backlight to a re-attached panel.
-            if (discovery.IsConnected)
+            if (discovery.IsConnected && !discovery.IsRemoved)
             {
                 RestoreBacklight(id);
             }
@@ -155,12 +155,26 @@ public sealed class StreamedPanelCoordinator : BackgroundService
 
     private void RestoreBacklight(string panelDeviceId)
     {
-        if (ApplyBrightness(panelDeviceId) && !IsLockSleeping(panelDeviceId) && ActiveFade(panelDeviceId) is null
-            && _registry.Get(panelDeviceId)?.LockRestoreBrightness is not null)
+        var epoch = _lockState?.Epoch ?? 0;
+        if (!ApplyBrightness(panelDeviceId) || ActiveFade(panelDeviceId) is not null
+            || _registry.Get(panelDeviceId)?.LockRestoreBrightness is null)
         {
-            SetMarker(panelDeviceId, null);
+            return;
+        }
+        TestHookBeforeMarkerClear?.Invoke();
+        // Runs off the lock path, so a lock that landed since the apply keeps the marker.
+        lock (_previewGate)
+        lock (_markerGate)
+        {
+            if ((_lockState?.Epoch ?? 0) == epoch && !IsLockSleeping(panelDeviceId))
+            {
+                SetMarker(panelDeviceId, null);
+            }
         }
     }
+
+    /// <summary>Test seam: runs between the reattach apply and its marker clear.</summary>
+    internal Action? TestHookBeforeMarkerClear { get; set; }
 
     /// <summary>
     /// True while the session lock holds this panel dark. Decided once per lock from the
@@ -374,7 +388,9 @@ public sealed class StreamedPanelCoordinator : BackgroundService
     // becomes a restore level.
     private int? CaptureRestoreLevel(string panelDeviceId)
     {
-        var record = _registry.Get(panelDeviceId);
+        PanelDeviceRecord? record;
+        // Waits out a marker clear in progress, so a marker about to go is not taken as kept.
+        lock (_markerGate) { record = _registry.Get(panelDeviceId); }
         if (record is null || record.LcdBrightness is not null || record.LockRestoreBrightness is not null)
         {
             return null;

@@ -769,6 +769,49 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
         Assert.Equal(expected, transport.LastApplied);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_reattach_keeps_the_restore_level_when_a_lock_lands_before_it_is_cleared(bool lockLands)
+    {
+        var discovery = new PluggableDiscovery(_discovery);
+        _coordinator = new StreamedPanelCoordinator(
+            new[] { discovery }, _store, _registry, _gate,
+            notifyOverlay: null, nowMs: () => _nowMs, lockState: _lock);
+        _coordinator.FadeRunner.AutoRun = false;
+        _discovery.UseBrightnessTransport = true;
+        _discovery.Devices.Add(Device(dimmable: true));
+        _coordinator.TickOnce();
+        var panelId = Assert.Single(_coordinator.LivePanelDeviceIds());
+        _registry.SetLockRestoreBrightness(panelId, 60);
+        discovery.Detach(removed: false);
+        if (lockLands)
+        {
+            _coordinator.TestHookBeforeMarkerClear = () => _lock.Set(true);
+        }
+
+        discovery.Reattach();
+
+        Assert.Equal(lockLands ? 60 : null, _registry.Get(panelId)!.LockRestoreBrightness);
+    }
+
+    [Fact]
+    public void A_removal_announced_before_the_detach_writes_nothing_to_the_panel()
+    {
+        var discovery = new PluggableDiscovery(_discovery);
+        _coordinator = new StreamedPanelCoordinator(
+            new[] { discovery }, _store, _registry, _gate, notifyOverlay: null, nowMs: () => _nowMs);
+        _discovery.UseBrightnessTransport = true;
+        _discovery.Devices.Add(Device(dimmable: true));
+        _coordinator.TickOnce();
+        var transport = Assert.Single(_discovery.BrightnessTransports);
+        var calls = transport.ApplyCalls;
+
+        discovery.Remove();
+
+        Assert.Equal(calls, transport.ApplyCalls);
+    }
+
     private sealed class PluggableDiscovery : IConnectionAwareDiscovery
     {
         private readonly FakeDiscovery _inner;
@@ -781,6 +824,11 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
         {
             IsConnected = false;
             IsRemoved = removed;
+            ConnectionChanged?.Invoke();
+        }
+        public void Remove()
+        {
+            IsRemoved = true;
             ConnectionChanged?.Invoke();
         }
         public void Reattach()

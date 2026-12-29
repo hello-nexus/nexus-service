@@ -21,6 +21,8 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
 {
     /// <summary>Missed presence scans in a row that end a session; one incomplete bus scan must not.</summary>
     private const int MissesToDetach = 2;
+    /// <summary>Missed scans a panel the service rebooted is allowed before it counts as removed.</summary>
+    private const int RebootMissLimit = 12;
 
     private readonly int _connectPollMs;
     private readonly int _presencePollMs;
@@ -33,13 +35,15 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
     private readonly Func<string, string?>? _holderLookup;
     private string? _loggedHolder;
     private int _misses;
-    // A rebooting panel leaves the bus on the service's own order, so its absence is not a removal until it attaches again.
-    private bool _rebooting;
+    private readonly int _rebootMissLimit;
+    // A rebooting panel leaves the bus on the service's own order: misses still forgiven for that.
+    private int _rebootMissesLeft;
 
     public BulkPanelConnectionWorker(
         IHidEnumerator hid, IBulkUsbPipeFactory pipes, BulkPanelHub hub, DeviceControlGate gate, HardwarePresence presence,
-        int connectPollMs = 5000, int presencePollMs = 2000, Func<string, string?>? holderLookup = null)
+        int connectPollMs = 5000, int presencePollMs = 2000, Func<string, string?>? holderLookup = null, int rebootMissLimit = RebootMissLimit)
     {
+        _rebootMissLimit = rebootMissLimit;
         _holderLookup = holderLookup;
         _connectPollMs = connectPollMs;
         _presencePollMs = presencePollMs;
@@ -92,7 +96,7 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                 }
 
                 sessionOpened = true;
-                _rebooting = false;
+                _rebootMissesLeft = 0;
                 _hub.SetOpenFailed(false);
                 ServiceLog.Info($"[{driver.HandlerId}] connected: {driver.Name}, {_hub.Width}x{_hub.Height}");
                 try
@@ -116,7 +120,7 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                         if (driver.RebootWanted)
                         {
                             ServiceLog.Info($"[{driver.HandlerId}] rebooting the panel");
-                            _rebooting = true;
+                            _rebootMissesLeft = _rebootMissLimit;
                             break;
                         }
                         if (driver.GeometryStale && _hub.Renegotiate())
@@ -152,11 +156,21 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
     {
         if (_presence.UsbPresent(_hub.Driver.VendorId, _hub.Driver.ProductIds))
         {
+            // Back after being gone: the reboot is over, whether or not it attaches.
+            if (_misses > 0)
+            {
+                _rebootMissesLeft = 0;
+            }
             _misses = 0;
             _hub.SetRemoved(false);
             return true;
         }
-        if (++_misses >= MissesToDetach && !_rebooting)
+        _misses++;
+        if (_rebootMissesLeft > 0)
+        {
+            _rebootMissesLeft--;
+        }
+        else if (_misses >= MissesToDetach)
         {
             _hub.SetRemoved(true);
         }
