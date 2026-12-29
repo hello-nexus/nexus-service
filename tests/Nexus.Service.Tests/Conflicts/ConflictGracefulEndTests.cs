@@ -494,6 +494,19 @@ public class ConflictGracefulEndTests
         Assert.Equal(usesSmbus, Assert.Single(ConflictAppCatalog.All, d => d.Id == id).UsesSmbus);
     }
 
+    // The MSI processes that left RAM dark, as the confirmed build marked them: renaming one or dropping the mark loses the lock, pause and reclaim.
+    [Theory]
+    [InlineData("msi-center", "MSI.CentralServer", "MSI Center")]
+    [InlineData("msi-led-keeper", "LedKeeper", "LEDKeeper2")]
+    [InlineData("msi-mystic-light", "Mystic_Light", "MysticLight", "MysticLight_x64")]
+    public void The_msi_lighting_processes_are_ended_as_smbus_users(string id, params string[] processes)
+    {
+        var def = Assert.Single(ConflictAppCatalog.All, d => d.Id == id);
+
+        Assert.True(def.UsesSmbus);
+        Assert.Equal(processes, def.ProcessNames);
+    }
+
     private sealed class ActionDisposable(Action onDispose) : IDisposable
     {
         public void Dispose() => onDispose();
