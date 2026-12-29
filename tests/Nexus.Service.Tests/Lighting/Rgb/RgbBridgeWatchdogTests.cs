@@ -1,6 +1,7 @@
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Lighting.Rgb;
+using Nexus.Service.Platform;
 using Nexus.Service.Sensors;
 using Nexus.Service.Tests.Common;
 
@@ -570,11 +571,28 @@ public class RgbBridgeWatchdogTests : IDisposable
         _walkMs = 10_000;
         _bridge.WalkWatch = new LhmWalkWatch(() => Volatile.Read(ref _walkMs), _deadlines.Create);
         _bridge.SelfRestartQuiesceWait = TimeSpan.Zero;
+        _bridge.SmbusKillActive = () => false;
         _bridge.SelfRestart = context =>
         {
             _selfRestarts.Add(context);
             return true;
         };
+    }
+
+    [Fact]
+    public async Task Self_restart_is_refused_while_our_own_conflict_kill_holds_the_mutex()
+    {
+        UseFakeClock();
+        await ActivateAndSettleAsync();
+        WireSelfRestart();
+        await ResumeAndWaitForBounceAsync(1);
+
+        _bridge.SmbusKillActive = () => true;
+        Assert.False(_bridge.MaybeSelfRestart("test"));
+        Assert.Empty(_selfRestarts);
+
+        _bridge.SmbusKillActive = () => false;
+        Assert.True(_bridge.MaybeSelfRestart("test"));
     }
 
     [Fact]
@@ -1265,5 +1283,27 @@ public class RgbBridgeWatchdogTests : IDisposable
 
         Assert.Equal(0, _bridge.ExpectedDevices);
         Assert.Empty(_deadlines.Created);
+    }
+
+    [Fact]
+    public async Task Rescan_waits_for_active_smbus_kill_gate_before_calling_controller_rescan()
+    {
+        await ActivateAndSettleAsync();
+        var gate = new SmbusKillGate();
+        var enteredGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _bridge.WaitForSmbusKillGateAsync = () =>
+        {
+            enteredGate.TrySetResult();
+            return gate.WaitIfActiveAsync(TimeSpan.FromSeconds(5));
+        };
+
+        var scope = gate.Enter();
+        _bridge.RecoverAfterConflictExit();
+
+        await enteredGate.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, _controller.Count("rescan"));
+
+        scope.Dispose();
+        Assert.True(await WaitUntilAsync(() => _controller.Count("rescan") == 1, TimeSpan.FromSeconds(5)));
     }
 }

@@ -586,7 +586,7 @@ public sealed class RgbBridge : IDisposable
             MarkDetectionActivity();
 
             _proc.ResetLoaderFailures();
-            _proc.Start();
+            StartDaemon();
 
             _ = Task.Run(EnsureConnectedAsync);
             _ = Task.Run(() => DeviceRefreshLoopAsync(refreshToken));
@@ -1393,6 +1393,17 @@ public sealed class RgbBridge : IDisposable
         {
             try
             {
+                var gate = WaitForSmbusKillGateAsync();
+                if (!gate.IsCompleted)
+                {
+                    await gate.ConfigureAwait(false);
+                    if (!IsActive || RefuseRestartDuringShutdown(reason))
+                    {
+                        return;
+                    }
+                    MarkDetectionActivity();
+                    Interlocked.Exchange(ref _redetectRequestedTicks, DateTime.UtcNow.Ticks);
+                }
                 if (detectorsChanged)
                 {
                     var detectors = _proc.RefreshDetectorOverrides();
@@ -1465,6 +1476,22 @@ public sealed class RgbBridge : IDisposable
         Volatile.Write(ref _detectionStartedSeen, 0);
         OpenRgbDetectorMap.EndHold();
         return true;
+    }
+
+    internal Func<bool> SmbusKillActive { get; set; } = () => SmbusKillGate.Shared.IsActive;
+
+    /// <summary>Waits for an SMBus app's kill to release the mutex before a rescan; replaceable in tests.</summary>
+    internal Func<Task> WaitForSmbusKillGateAsync { get; set; } = () => SmbusKillGate.Shared.WaitIfActiveAsync();
+
+    private void StartDaemon()
+    {
+        var held = SmbusKillActive();
+        _proc.Start();
+        // Time spent held back by a kill must not use up the detection quiet window.
+        if (held)
+        {
+            MarkDetectionActivity();
+        }
     }
 
     private void MarkDetectionActivity()
@@ -1640,7 +1667,7 @@ public sealed class RgbBridge : IDisposable
             catch { }
             await Task.Delay(500).ConfigureAwait(false);
             _proc.ResetLoaderFailures();
-            _proc.Start();
+            StartDaemon();
             // The one deadline that notices a daemon which never lists its devices; the commit or a finished pass disarms it.
             if (Volatile.Read(ref _expectedDevices) > 0)
             {
@@ -1843,7 +1870,8 @@ public sealed class RgbBridge : IDisposable
         // One wait: a released mutex goes to its first waiter, so a holder with gaps would let the daemon's detection in. A timeout means a continuous hold.
         var state = SmbusMutexWait(SelfRestartMutexWindow);
         var walkAtEnd = LhmWalkSummary(WalkWatch);
-        var held = state == "held";
+        // Our own conflict kill holds the mutex for as long as the app takes to die.
+        var held = state == "held" && !SmbusKillActive();
         MutexWaitSummary = $"smbus mutex wait {SelfRestartMutexWindow.TotalSeconds:F1}s: {state} (restart={held}); walk at start: {walkAtStart}; at end: {walkAtEnd}";
         if (Interlocked.Exchange(ref _heldDiagResume, resume) != resume)
         {
