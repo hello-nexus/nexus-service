@@ -123,6 +123,25 @@ public sealed class DisplayTopologyTests : IDisposable
         Assert.Equal(before.CssWidth, after.CssWidth);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_unreadable_edid_never_takes_a_meridians_family_away(bool noFacts)
+    {
+        var record = PromotedByHand("old", hosted: true);
+        var provider = new FakeProvider { Displays = new List<RawDisplayInfo> { Shared("old", MeridianFacts) } };
+        using var service = new DisplayTopologyService(provider, _registry);
+        service.GetTopology();
+        var before = _registry.Get(record.Id)!.Capabilities!;
+
+        provider.Displays = new List<RawDisplayInfo> { Shared("old", noFacts ? null : new DisplayNativeFacts(), width: 1280) };
+        service.GetTopology();
+
+        var after = _registry.Get(record.Id)!.Capabilities!;
+        Assert.Equal(KnownPanelDisplays.MeridianFamily, after.Family);
+        Assert.Equal((before.CssWidth, before.Touch, before.Dpi), (after.CssWidth, after.Touch, after.Dpi));
+    }
+
     [Fact]
     public void Capability_sync_skips_a_record_awaiting_relink_and_syncs_it_once_applied()
     {

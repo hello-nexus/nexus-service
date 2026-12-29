@@ -419,6 +419,8 @@ public sealed class DisplayTopologyService : IDisposable
                 // A record waiting to follow its monitor keeps its kind, or the move it waits for is no longer planned.
                 if (_panelRegistry.RelinkPending(record.Id)) continue;
                 if (record.Capabilities?.Surface is { } surface && surface != PanelSurfaces.Monitor) continue;
+                // A failed EDID read must not take a record's kind away.
+                if (KnownPanelDisplays.HasMeridianEdidId(info.Manufacturer, info.Model) && !KnownPanelDisplays.MeridianKindKnown(info.Native)) continue;
                 var caps = BuildPromotedCapabilities(
                     info.Manufacturer, info.Model, info.Name,
                     info.ResolutionWidth, info.ResolutionHeight,
