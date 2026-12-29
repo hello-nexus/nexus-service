@@ -38,8 +38,9 @@ internal static class FleetDeviceCollector
     /// Ordered by (vid, pid) so an enumeration that comes back in a different
     /// order does not look like a hardware change to the specs hash.
     /// </summary>
-    public static List<FleetEventDevice> Collect(IEnumerable<UsbDeviceEntry> usb)
+    public static List<FleetEventDevice> Collect(IEnumerable<UsbDeviceEntry> usb, Nexus.Service.Devices.Detection.IUsbDeviceStrings? strings = null)
     {
+        strings ??= Nexus.Service.Devices.Detection.EntryUsbDeviceStrings.Instance;
         var byId = new Dictionary<(int Vid, int Pid), FleetEventDevice>();
         foreach (var d in usb)
         {
@@ -57,7 +58,7 @@ internal static class FleetDeviceCollector
                 Vid = vid,
                 Pid = pid,
                 Name = Trim(d.Name),
-                Manufacturer = Trim(d.Manufacturer),
+                Manufacturer = Trim(strings.Read(d).Manufacturer),
             };
             // Composite devices enumerate one row per interface; the first row
             // carrying a real product string is the better label.
