@@ -106,12 +106,21 @@ public static class PanelRotation
         return Contains(SupportedFor(caps), rotation) ? rotation : 0;
     }
 
+    /// <summary>The rotation a record takes until the user picks one: the LMK100 glass is mounted upside down in its keyboard.</summary>
+    public static int DefaultFor(PanelDeviceCapabilities? caps) =>
+        string.Equals(caps?.Family, Peripherals.BulkPanels.ZMatricesModel.Lmk100.HandlerId, StringComparison.Ordinal)
+        && Contains(SupportedFor(caps), 180) ? 180 : 0;
+
     /// <summary>The rotation a stored record asks for, folding in legacy fields a pre-rotation build wrote.</summary>
     public static int Effective(PanelDeviceRecord record)
     {
         if (record.Rotation is { } stored)
         {
             return IsValid(stored) ? stored : 0;
+        }
+        if (record.Flip180 is null && record.Portrait is null)
+        {
+            return DefaultFor(record.Capabilities);
         }
         return FromLegacy(record.Flip180, record.Portrait, record.Capabilities);
     }

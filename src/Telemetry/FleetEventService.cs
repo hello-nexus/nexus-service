@@ -33,6 +33,7 @@ internal sealed class FleetEventService
     private readonly IReadOnlyList<ITelemetrySink> _sinks;
     private readonly SystemSpecsCollector _specs;
     private readonly IUsbEnumerator _usb;
+    private readonly Nexus.Service.Devices.Detection.IUsbDeviceStrings? _usbStrings;
     private readonly Func<bool> _ibuypowerSystem;
     private readonly Func<HardwareInventory> _inventorySource;
     private readonly Func<List<FleetEventOpenRgbController>?>? _openRgbSource;
@@ -71,7 +72,8 @@ internal sealed class FleetEventService
         SystemSpecsCollector specs,
         IUsbEnumerator usb,
         HardwareAppCatalog hardware,
-        Nexus.Service.Lighting.Rgb.RgbBridge? rgbBridge = null)
+        Nexus.Service.Lighting.Rgb.RgbBridge? rgbBridge = null,
+        Nexus.Service.Devices.Detection.IUsbDeviceStrings? usbStrings = null)
         : this(store, transport, telemetry, sinks, specs, usb,
             () => hardware.IsMatched(HardwareAppCatalog.IbuypowerAppId), TimeProvider.System,
             inventorySource: HardwareInventoryCollector.GetCached,
@@ -79,7 +81,8 @@ internal sealed class FleetEventService
                 ? null
                 : () => rgbBridge.IsConnected && !rgbBridge.IsRescanning
                     ? FleetOpenRgbCollector.Collect(rgbBridge.Devices)
-                    : null)
+                    : null,
+            usbStrings: usbStrings)
     {
     }
 
@@ -95,8 +98,10 @@ internal sealed class FleetEventService
         TimeSpan? usbSettle = null,
         Func<HardwareInventory>? inventorySource = null,
         Func<List<FleetEventOpenRgbController>?>? openRgbSource = null,
-        Func<string>? versionProvider = null)
+        Func<string>? versionProvider = null,
+        Nexus.Service.Devices.Detection.IUsbDeviceStrings? usbStrings = null)
     {
+        _usbStrings = usbStrings;
         _inventorySource = inventorySource ?? (() => HardwareInventory.Empty);
         _openRgbSource = openRgbSource;
         _versionProvider = versionProvider ?? (() => BuildInfo.Version);
@@ -285,7 +290,7 @@ internal sealed class FleetEventService
             });
         }
 
-        _bootDevices ??= FleetDeviceCollector.Collect(_usb.Enumerate());
+        _bootDevices ??= FleetDeviceCollector.Collect(_usb.Enumerate(), _usbStrings);
         var devices = _bootDevices;
         var y70Seen = _store.Load().Telemetry.FleetY70Seen;
         var ibuypowerSystem = _ibuypowerSystem();

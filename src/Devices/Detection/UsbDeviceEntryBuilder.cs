@@ -25,7 +25,8 @@ internal static class UsbDeviceEntryBuilder
     public static void Append(
         List<UsbDeviceEntry> result, HashSet<string> seen,
         string instanceId, string busReportedDesc, string deviceDescription,
-        string manufacturer, string className, string driverName, string locationInfo)
+        string manufacturer, string className, string driverName, string locationInfo,
+        string deviceInstanceId = "")
     {
         if (!instanceId.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase))
         {
@@ -57,6 +58,7 @@ internal static class UsbDeviceEntryBuilder
             Driver = driverName,
             HardwareId = $"USB\\{deviceKey}",
             InterfaceNodeSerial = interfaceNodeSerial,
+            DeviceInstanceId = deviceInstanceId,
         };
 
         var dedupeKey = $"{vid:X4}:{pid:X4}:{name}";
@@ -77,7 +79,7 @@ internal static class UsbDeviceEntryBuilder
         }
     }
 
-    private static bool IsInterfaceNode(string deviceKey) => deviceKey.Contains("&MI_", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsInterfaceNode(string deviceKey) => deviceKey.Contains("&MI_", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Instance ID format: `USB\VID_xxxx&amp;PID_yyyy[&amp;MI_zz]\SERIAL_OR_PARENT_ID`.

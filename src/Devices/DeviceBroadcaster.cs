@@ -74,7 +74,7 @@ public sealed class DeviceBroadcaster : BackgroundService
             // The fingerprint reads the simulated list too, so starting or stopping a sim broadcasts.
             Nexus.Service.Dev.DevSimEvents.Current?.ApplyDevices(curated);
 #endif
-            usb = _manager.GetUsbDevices();
+            usb = _manager.GetUsbDevices(withDeviceStrings: false);
         }
         catch
         {

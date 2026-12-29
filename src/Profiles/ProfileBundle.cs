@@ -34,6 +34,9 @@ public static class ProfileBundle
         /// <summary>Digest of the exporting machine's install id, when the file says.</summary>
         public string? InstallDigest { get; init; }
 
+        /// <summary>The exporting PC's lighting wiring, when the file carries it.</summary>
+        public DeviceWiring? DeviceWiring { get; init; }
+
         public static Parsed Fail(string error) => new() { Error = error };
     }
 
@@ -76,7 +79,7 @@ public static class ProfileBundle
             var export = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.ProfileExport);
             if (export?.Settings is not null)
             {
-                return new Parsed { Name = export.Name ?? "Imported", ProfileJson = json, AppData = Sanitize(export.AppData), InstallDigest = export.InstallDigest };
+                return new Parsed { Name = export.Name ?? "Imported", ProfileJson = json, AppData = Sanitize(export.AppData), InstallDigest = export.InstallDigest, DeviceWiring = export.DeviceWiring };
             }
             var bare = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings);
             return bare is null

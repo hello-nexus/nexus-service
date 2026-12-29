@@ -38,7 +38,8 @@ public sealed class WindowsUsbEnumerator : IUsbEnumerator
                 manufacturer: CfgMgr32.GetStringProperty(devInst, in CfgMgr32.DEVPKEY_Device_Manufacturer),
                 className: CfgMgr32.GetStringProperty(devInst, in CfgMgr32.DEVPKEY_Device_Class),
                 driverName: CfgMgr32.GetStringProperty(devInst, in CfgMgr32.DEVPKEY_Device_DriverInfPath),
-                locationInfo: CfgMgr32.GetStringProperty(devInst, in CfgMgr32.DEVPKEY_Device_LocationInfo));
+                locationInfo: CfgMgr32.GetStringProperty(devInst, in CfgMgr32.DEVPKEY_Device_LocationInfo),
+                deviceInstanceId: CfgMgr32.GetUsbDeviceNodeInstanceId(devInst, instanceId));
         }
         return result;
     }
