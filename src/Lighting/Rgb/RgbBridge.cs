@@ -160,7 +160,7 @@ public sealed class RgbBridge : IDisposable
     private long _detectionActivityTicks;
     // 1 between a STARTED seen on this session and its COMPLETE.
     private int _detectionStartedSeen;
-    // 1 from a spawn by this bridge until a detection pass finishes, or the first pass goes silent past the stall limit.
+    // 1 from a daemon spawn until a detection pass finishes, or the first pass goes silent past the stall limit.
     private int _initialDetectionPending;
     // Spawn or last PROGRESS of that first pass; UtcNow ticks, Interlocked.
     private long _initialActivityTicks;
@@ -404,6 +404,7 @@ public sealed class RgbBridge : IDisposable
         }
         _controller.DetectionStateChanged += OnDetectionStateChanged;
         _controller.DetectionProgress += OnDetectionProgress;
+        _proc.Spawning += ArmInitialDetection;
         _controller.WriteRejected += OnWriteRejected;
         LhmWalkWatch.Shared.Stalled += OnLhmWalkStalled;
         _store.OnChanged += OnStoreChangedRestoreOff;
@@ -1492,6 +1493,7 @@ public sealed class RgbBridge : IDisposable
     private void StartDaemon()
     {
         var held = SmbusKillActive();
+        // Also armed by the spawn itself; a missing daemon binary spawns nothing.
         ArmInitialDetection();
         _proc.Start();
         // Time spent held back by a kill must not use up the detection quiet window.
@@ -4160,6 +4162,7 @@ public sealed class RgbBridge : IDisposable
         _store.OnChanged -= OnStoreChangedRestoreOff;
         _controller.DetectionStateChanged -= OnDetectionStateChanged;
         _controller.DetectionProgress -= OnDetectionProgress;
+        _proc.Spawning -= ArmInitialDetection;
         _controller.WriteRejected -= OnWriteRejected;
         LhmWalkWatch.Shared.Stalled -= OnLhmWalkStalled;
         lock (_settleTimerLock)

@@ -135,6 +135,9 @@ public sealed class OpenRgbProcessManager : IDisposable
     /// <summary>Holds daemon spawn back while an app that uses the SMBus is being ended; replaceable in tests.</summary>
     internal SmbusKillGate KillGate { get; set; } = SmbusKillGate.Shared;
 
+    /// <summary>Raised just before each daemon spawn, the supervisor's respawn included, so a new daemon's first detection pass is known. Handlers must not block or lock.</summary>
+    internal event Action? Spawning;
+
     public bool IsRunning
     {
         get
@@ -735,6 +738,7 @@ public sealed class OpenRgbProcessManager : IDisposable
                 }
 
                 CleanupProcessLocked();
+                Spawning?.Invoke();
 
                 if (_testStartStrategy is not null)
                 {

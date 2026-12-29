@@ -1353,4 +1353,39 @@ public class RgbBridgeWatchdogTests : IDisposable
 
         Assert.True(await WaitUntilAsync(() => _controller.Count("rescan") == 1, TimeSpan.FromSeconds(5)));
     }
+
+    [Fact]
+    public async Task A_rescan_asked_for_during_a_respawned_daemons_first_pass_waits_for_it_to_finish()
+    {
+        var exe = Path.Combine(_tempDir, "openrgb-headless");
+        File.WriteAllText(exe, "");
+        var spawns = 0;
+        using var manager = new OpenRgbProcessManager(exe, store: null, gate: null, giveUpOnLoaderFailures: null,
+            testStartStrategy: new OpenRgbProcessManager.StartStrategy(
+                CleanupOrphans: () => { },
+                ReclaimBeforeSpawn: () => { },
+                Spawn: () => { Interlocked.Increment(ref spawns); return null; }));
+        var controller = new WedgeableController();
+        using var bridge = new RgbBridge(manager, controller, _engine,
+            new TestableConfigStore(Path.Combine(_tempDir, "respawn.json")), new StubUsbEnumerator());
+        var now = DateTime.UtcNow.Ticks;
+        bridge.NowTicks = () => Volatile.Read(ref now);
+        bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => controller.IsConnected, TimeSpan.FromSeconds(10)));
+        controller.CompleteDetection();
+
+        // The supervisor's respawn after the daemon exits calls Start on the manager, past the bridge.
+        var before = Volatile.Read(ref spawns);
+        manager.Start();
+        Assert.Equal(before + 1, Volatile.Read(ref spawns));
+        controller.RaiseProgress();
+        Interlocked.Add(ref now, TimeSpan.FromSeconds(15).Ticks);
+
+        bridge.RecoverAfterConflictExit();
+        Assert.True(bridge.IsRescanning);
+        Assert.Equal(0, controller.Count("rescan"));
+
+        controller.CompleteDetection();
+        Assert.True(await WaitUntilAsync(() => controller.Count("rescan") == 1, TimeSpan.FromSeconds(5)));
+    }
 }
