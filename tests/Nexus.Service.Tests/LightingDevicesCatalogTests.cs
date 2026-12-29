@@ -106,7 +106,7 @@ public class LightingDevicesCatalogTests
             d => d.Source == "nexus" && d.Vendor == "Corsair" && d.ProductId == pid && d.VendorId == "0x1B1C");
 
         Assert.Equal(model + " PSU", device.Model);
-        Assert.Equal("fan", device.Category);
+        Assert.Equal("psu", device.Category);
     }
 
     [Fact]
