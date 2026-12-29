@@ -42,9 +42,7 @@ public class ConflictStartupSmbusOrderingTests
         InMemoryConfigStore store,
         FakeDetector detector,
         SmbusKillGate gate,
-        Action<ConflictAppDefinition>? kill = null)
-    {
-        var shutdown = new ConflictStartupShutdown(
+        Action<ConflictAppDefinition>? kill = null) => new(
             store,
             detector,
             NullLogger<ConflictStartupShutdown>.Instance,
@@ -52,58 +50,75 @@ public class ConflictStartupSmbusOrderingTests
             _ => false,
             dynamicLightingOff: () => null,
             smbusKillGate: gate);
-        gate.ArmStartup(shutdown.HasStartupSmbusTarget);
-        return shutdown;
+
+    private static Dictionary<string, List<(int Pid, string? Path)>> Running(string? process)
+    {
+        var index = new Dictionary<string, List<(int Pid, string? Path)>>(StringComparer.OrdinalIgnoreCase);
+        if (process is not null) index[process] = new() { (100, null) };
+        return index;
     }
 
-    // With nothing on the SMBus to end, the sensor open and the daemon spawn pass at once, sweep or no sweep.
+    private static readonly ConflictSignerGate AnySigner = new(_ => null, _ => default, hasIdentitySource: false);
+
+    // With nothing on the SMBus to end, the gate is open again as soon as the check is done, sweep or no sweep.
     [Theory]
     [InlineData(null, true)]
-    [InlineData("logitech-ghub", true)]
-    [InlineData("razer-synapse", true)]
-    [InlineData("icue", true)]
-    [InlineData("msi-center", false)]
-    public void A_boot_with_no_smbus_app_to_end_never_waits(string? running, bool onboarded)
+    [InlineData("lghub", true)]
+    [InlineData("Razer Synapse 3", true)]
+    [InlineData("iCUE", true)]
+    [InlineData("MSI.CentralServer", false)]
+    public async Task A_boot_with_no_smbus_app_to_end_is_not_held(string? process, bool onboarded)
     {
         var store = onboarded ? OnboardedStore() : new InMemoryConfigStore();
         store.Update(s => s.Ui.ConflictAutoKillExclusions = new List<string> { "icue" });
-        var detector = new FakeDetector
-        {
-            Conflicts = running is null ? Array.Empty<DetectedConflict>() : new[] { App(running) },
-        };
         var gate = new SmbusKillGate();
-        Shutdown(store, detector, gate);
+
+        gate.ArmStartup(() => ConflictStartupShutdown.HasStartupSmbusTarget(store.Load(), Running(process), AnySigner));
+        await gate.StartupCheck.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.True(gate.WaitIfActiveAsync().IsCompletedSuccessfully);
         Assert.False(gate.IsActive);
         Assert.Equal(TimeSpan.Zero, gate.StartupExtraWait);
     }
 
-    [Fact]
-    public void Arming_runs_no_check_until_something_reaches_the_gate()
+    [Theory]
+    [InlineData("MSI.CentralServer")]
+    [InlineData("LEDKeeper2")]
+    public async Task A_running_msi_app_holds_the_boot_and_extends_the_wait_caps(string process)
     {
+        var store = OnboardedStore();
         var gate = new SmbusKillGate();
-        var checks = 0;
 
-        gate.ArmStartup(() => { checks++; return false; });
-        Assert.Equal(0, checks);
+        gate.ArmStartup(() => ConflictStartupShutdown.HasStartupSmbusTarget(store.Load(), Running(process), AnySigner));
+        await gate.StartupCheck.WaitAsync(TimeSpan.FromSeconds(5));
 
+        Assert.True(gate.IsActive);
+        gate.ReleaseStartup();
         Assert.False(gate.IsActive);
-        Assert.False(gate.IsActive);
-        Assert.Equal(1, checks);
+        Assert.Equal(SmbusKillGate.DefaultWaitBound, gate.StartupExtraWait);
     }
 
     [Fact]
-    public void A_gate_reached_after_the_sweep_is_done_runs_no_check()
+    public async Task The_check_starts_when_armed_and_a_finished_sweep_overrides_it()
     {
         var gate = new SmbusKillGate();
-        var checks = 0;
-        gate.ArmStartup(() => { checks++; return true; });
+        using var started = new ManualResetEventSlim();
+        using var answer = new ManualResetEventSlim();
 
+        gate.ArmStartup(() =>
+        {
+            started.Set();
+            Assert.True(answer.Wait(TimeSpan.FromSeconds(5)));
+            return true;
+        });
+
+        Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(gate.IsActive);
         gate.ReleaseStartup();
-
+        answer.Set();
+        await gate.StartupCheck.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(gate.IsActive);
-        Assert.Equal(0, checks);
+        Assert.Equal(TimeSpan.Zero, gate.StartupExtraWait);
     }
 
     [Fact]
@@ -118,6 +133,8 @@ public class ConflictStartupSmbusOrderingTests
             killStarted.Set();
             Assert.True(allowKillFinish.Wait(TimeSpan.FromSeconds(5)));
         });
+        gate.ArmStartup(() => true);
+        await gate.StartupCheck.WaitAsync(TimeSpan.FromSeconds(5));
 
         var sensorOpen = gate.WaitIfActiveAsync(TimeSpan.FromSeconds(10));
         Assert.False(sensorOpen.IsCompleted);
@@ -140,17 +157,6 @@ public class ConflictStartupSmbusOrderingTests
     }
 
     [Fact]
-    public void A_wait_cap_is_extended_only_when_the_boot_was_held()
-    {
-        var gate = new SmbusKillGate();
-        gate.ArmStartup(() => true);
-
-        Assert.Equal(SmbusKillGate.DefaultWaitBound, gate.StartupExtraWait);
-        gate.ReleaseStartup();
-        Assert.Equal(SmbusKillGate.DefaultWaitBound, gate.StartupExtraWait);
-    }
-
-    [Fact]
     public async Task The_hold_is_released_before_an_app_that_does_not_use_the_smbus_is_ended()
     {
         var detector = new FakeDetector { Conflicts = new[] { App("razer-synapse", 201), App("msi-center", 202) } };
@@ -167,6 +173,8 @@ public class ConflictStartupSmbusOrderingTests
                 Assert.True(allowOtherFinish.Wait(TimeSpan.FromSeconds(5)));
             }
         });
+        gate.ArmStartup(() => true);
+        await gate.StartupCheck.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(gate.IsActive);
 
         await shutdown.StartAsync(CancellationToken.None);

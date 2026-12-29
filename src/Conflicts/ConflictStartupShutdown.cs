@@ -141,17 +141,22 @@ public sealed class ConflictStartupShutdown : IHostedService
         && settings.FeaturesOnboardingCompleted
         && settings.LightingOnboardingCompleted;
 
-    /// <summary>True when the startup sweep is about to end a running app that uses the SMBus.</summary>
-    internal bool HasStartupSmbusTarget()
+    /// <summary>
+    /// True when a running app that uses the SMBus is one the startup sweep ends. Reads the process list itself rather
+    /// than the watcher, so the boot check never waits behind the watcher's scan.
+    /// </summary>
+    internal static bool HasStartupSmbusTarget(
+        NexusSettings settings,
+        IReadOnlyDictionary<string, List<(int Pid, string? Path)>> running,
+        ConflictSignerGate signers)
     {
-        var settings = _store.Load();
         var sweep = SweepAllowed(settings);
         var excluded = new HashSet<string>(settings.Ui.ConflictAutoKillExclusions, StringComparer.OrdinalIgnoreCase);
-        return _watcher.GetConflicts().Any(detected =>
-            !detected.BackOffOnly
-            && ConflictWatcher.FindById(detected.Id) is { UsesSmbus: true } def
-            && (def.AlwaysEnded || (sweep && !excluded.Contains(detected.Id)))
-            && _watcher.CanAutoEnd(def));
+        return ConflictAppCatalog.All.Any(def =>
+            def.UsesSmbus
+            && (def.AlwaysEnded || (sweep && !excluded.Contains(def.Id)))
+            && def.ProcessNames.Any(name =>
+                running.TryGetValue(name, out var hits) && hits.Any(hit => signers.Matches(def, hit.Pid, hit.Path))));
     }
 
     public Task StartAsync(CancellationToken cancellationToken)

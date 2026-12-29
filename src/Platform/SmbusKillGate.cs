@@ -8,7 +8,7 @@ namespace Nexus.Service.Platform;
 /// Coordinates SMBus-using conflict kills with OpenRGB daemon startup and rescan so OpenRGB never
 /// starts or rescans while a conflict app is being hard-killed under the SMBus mutex.
 /// Fast path when no conflict kill is active takes no lock and does not wait.
-/// At boot <see cref="ArmStartup"/> also holds the sensor open back, only while an SMBus app is running and about to be ended.
+/// At boot <see cref="ArmStartup"/> holds the gate while it checks for an SMBus app, and keeps it only if one is running.
 /// </summary>
 internal sealed class SmbusKillGate
 {
@@ -21,74 +21,74 @@ internal sealed class SmbusKillGate
     private TaskCompletionSource _idleTcs = CreateCompletedTcs();
     private int _activeKills;
     private readonly object _startupLock = new();
-    // Non-null until the boot check has run or the startup sweep is done.
-    private Func<bool>? _startupTargetRunning;
     private IDisposable? _startupHold;
+    private volatile bool _startupCheckPending;
     private volatile bool _heldAtStartup;
 
-    /// <summary>What a cap on waiting for the sensor open has to add: the hold's bound when the boot held it back, else nothing.</summary>
-    internal TimeSpan StartupExtraWait
-    {
-        get
-        {
-            ResolveStartup();
-            return _heldAtStartup ? DefaultWaitBound : TimeSpan.Zero;
-        }
-    }
+    internal bool IsActive => Volatile.Read(ref _activeKills) > 0;
 
-    internal bool IsActive
-    {
-        get
-        {
-            ResolveStartup();
-            return Volatile.Read(ref _activeKills) > 0;
-        }
-    }
+    /// <summary>The boot check started by <see cref="ArmStartup"/>; completed when none was armed.</summary>
+    internal Task StartupCheck { get; private set; } = Task.CompletedTask;
+
+    /// <summary>What a cap on waiting for the sensor open has to add: the hold's bound when the boot held it back or may still, else nothing.</summary>
+    internal TimeSpan StartupExtraWait => _heldAtStartup || _startupCheckPending ? DefaultWaitBound : TimeSpan.Zero;
 
     /// <summary>
-    /// Arms the boot hold. <paramref name="targetRunning"/> runs once, on the first thread that reaches the gate and
-    /// never on the caller's; the gate is held until <see cref="ReleaseStartup"/> only when it answers true.
+    /// Holds the gate and runs <paramref name="targetRunning"/> on a thread of its own at once, so it is normally done
+    /// before the sensor open and the daemon spawn get here. False opens the gate again; true keeps it held until
+    /// <see cref="ReleaseStartup"/>.
     /// </summary>
-    internal void ArmStartup(Func<bool> targetRunning) => Volatile.Write(ref _startupTargetRunning, targetRunning);
+    internal void ArmStartup(Func<bool> targetRunning)
+    {
+        lock (_startupLock)
+        {
+            _startupHold = Enter();
+            _startupCheckPending = true;
+        }
+        // Not a pool thread: a starved pool at boot would delay every waiter.
+        StartupCheck = Task.Factory.StartNew(
+            () => RunStartupCheck(targetRunning),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+    }
 
     /// <summary>The startup sweep has ended its SMBus apps, or has none. Idempotent.</summary>
     internal void ReleaseStartup()
     {
         lock (_startupLock)
         {
-            Volatile.Write(ref _startupTargetRunning, null);
             _startupHold?.Dispose();
             _startupHold = null;
         }
     }
 
-    private void ResolveStartup()
+    private void RunStartupCheck(Func<bool> targetRunning)
     {
-        if (Volatile.Read(ref _startupTargetRunning) is null)
+        var started = Environment.TickCount64;
+        var found = false;
+        try
         {
-            return;
+            found = targetRunning();
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[smbus] startup conflict check failed: {ex.GetType().Name}: {ex.Message}");
         }
         lock (_startupLock)
         {
-            if (_startupTargetRunning is not { } targetRunning)
+            if (found && _startupHold is not null)
             {
-                return;
+                _heldAtStartup = true;
             }
-            try
+            else
             {
-                if (targetRunning())
-                {
-                    _startupHold = Enter();
-                    _heldAtStartup = true;
-                }
+                _startupHold?.Dispose();
+                _startupHold = null;
             }
-            catch (Exception ex)
-            {
-                ServiceLog.Warn($"[smbus] startup conflict check failed: {ex.GetType().Name}: {ex.Message}");
-            }
-            // Cleared only now, so a second caller waits on the lock instead of passing before the gate is held.
-            Volatile.Write(ref _startupTargetRunning, null);
+            _startupCheckPending = false;
         }
+        ServiceLog.Info($"[smbus] startup conflict check: {(found ? "an SMBus app is running" : "none running")} ({Environment.TickCount64 - started} ms)");
     }
 
     internal IDisposable Enter()

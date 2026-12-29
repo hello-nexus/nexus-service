@@ -558,7 +558,7 @@ public sealed class ConflictWatcher : BackgroundService, IConflictDetector
     /// Windows executable names. macOS returns an empty index - the catalog is
     /// Windows-only (see the #if MACOS arm).
     /// </summary>
-    private static Dictionary<string, List<(int Pid, string? Path)>> BuildProcessNameIndex()
+    internal static Dictionary<string, List<(int Pid, string? Path)>> BuildProcessNameIndex()
     {
         var index = new Dictionary<string, List<(int Pid, string? Path)>>(StringComparer.OrdinalIgnoreCase);
 
