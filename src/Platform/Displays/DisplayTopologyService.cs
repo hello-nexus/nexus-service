@@ -400,8 +400,8 @@ public sealed class DisplayTopologyService : IDisposable
     public event Action? PrimaryDisplayChanged;
 
     /// <summary>
-    /// Re-derives promote-time capabilities for every enabled display-bound
-    /// record from the current OS facts. Promote stamps them once and the
+    /// Re-derives promote-time capabilities for every hosted display-bound
+    /// record, and for one with no family on a display that is a Meridian, from the current OS facts. Promote stamps them once and the
     /// kiosk never self-reports, so rotation, scaling changes, and newly
     /// curated KnownPanelDisplays facts (dpi/family) would otherwise stay
     /// stale forever. Writes only when something differs. Best-effort: a
@@ -415,7 +415,7 @@ public sealed class DisplayTopologyService : IDisposable
             foreach (var info in raw)
             {
                 var record = _panelRegistry.FindByDisplayId(info.Id);
-                if (record is null || !PanelHosting.IsOn(record)) continue;
+                if (record is null || (!PanelHosting.IsOn(record) && !IsUnfamiliedMeridian(record, info))) continue;
                 // A record waiting to follow its monitor keeps its kind, or the move it waits for is no longer planned.
                 if (_panelRegistry.RelinkPending(record.Id)) continue;
                 if (record.Capabilities?.Surface is { } surface && surface != PanelSurfaces.Monitor) continue;
@@ -439,6 +439,12 @@ public sealed class DisplayTopologyService : IDisposable
             Console.Error.WriteLine($"[displays] promoted capability sync failed: {ex.Message}");
         }
     }
+
+    // A Meridian promoted before it had a family needs it to be backfilled and relinked, hosted or not.
+    private static bool IsUnfamiliedMeridian(PanelDeviceRecord record, RawDisplayInfo info) =>
+        record.Capabilities?.Family is null
+        && KnownPanelDisplays.HasMeridianEdidId(info.Manufacturer, info.Model)
+        && KnownPanelDisplays.IsMeridianPanel(info.Native);
 
     /// <summary>
     /// Viewport + identity hints for a promoted-monitor record, derived from
