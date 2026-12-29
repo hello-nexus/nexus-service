@@ -107,6 +107,65 @@ public class ZMatricesTouchTests
         Assert.False(ZMatricesTouchParser.TryMapToFrame(new ZMatricesTouchReport(0, TouchPhase.Move, 480, 0, 480, 1280), 1280, 440, out _, out _));
     }
 
+    // Captured off an LMK100 (REV 1003) tapped at each corner as its user sees it: the v2 layout with version byte 03.
+    private static readonly byte[] Lmk100TopLeftDown = Convert.FromHexString("AE5A0302000401E00500005004D30597");
+    private static readonly byte[] Lmk100TopLeftUp = Convert.FromHexString("AE5A030100BE01E00500005004D3042F");
+    private static readonly byte[] Lmk100TopRightDown = Convert.FromHexString("AE5A030200BF01E00500002C002605A1");
+    private static readonly byte[] Lmk100BottomRightDown = Convert.FromHexString("AE5A0302001A01E0050001B60032058B");
+    private static readonly byte[] Lmk100BottomLeftDown = Convert.FromHexString("AE5A0302004601E0050001CC04C90552");
+
+    [Fact]
+    public void An_lmk100_v3_report_parses_like_v2_and_keeps_its_up_position()
+    {
+        var parser = new ZMatricesTouchParser();
+        var reports = new List<ZMatricesTouchReport>();
+
+        parser.Feed(Lmk100TopLeftDown, reports);
+        parser.Feed(Lmk100TopLeftUp, reports);
+
+        Assert.Equal(new[]
+        {
+            new ZMatricesTouchReport(0, TouchPhase.Down, 80, 1235, 480, 1280),
+            new ZMatricesTouchReport(0, TouchPhase.Up, 80, 1235, 480, 1280),
+        }, reports);
+    }
+
+    [Fact]
+    public void Lmk100_corner_taps_land_in_the_matching_corners_through_its_half_turn_default()
+    {
+        var parser = new ZMatricesTouchParser();
+        var output = new List<PanelTouchReport>();
+
+        foreach (var packet in new[] { Lmk100TopLeftDown, Lmk100TopRightDown, Lmk100BottomRightDown, Lmk100BottomLeftDown })
+        {
+            parser.Decode(packet, 1280, 440, output);
+        }
+
+        Assert.All(output, r => Assert.True(r.Mapped));
+        var onContent = output.ConvertAll(r => Nexus.Service.Peripherals.PixelFormats.BgraOrientation.MapToSource(
+            r.X, r.Y, 1280, 440, Nexus.Service.Panel.PanelRotation.DefaultFor(new() { Family = ZMatricesModel.Lmk100.HandlerId, Surface = "lcd-wide", CssWidth = 1280, CssHeight = 440 }), mirror: false));
+        Assert.Equal(new[] { (44, 73), (1241, 40), (1229, 401), (54, 421) }, onContent);
+    }
+
+    [Fact]
+    public void An_unknown_v2_family_version_is_dropped()
+    {
+        var parser = new ZMatricesTouchParser();
+        var reports = new List<ZMatricesTouchReport>();
+        var packet = (byte[])Lmk100TopLeftDown.Clone();
+        packet[2] = 0x04;
+        byte xor = 0;
+        for (int i = 0; i < 15; i++)
+        {
+            xor ^= packet[i];
+        }
+        packet[15] = xor;
+
+        parser.Feed(packet, reports);
+
+        Assert.Empty(reports);
+    }
+
     [Fact]
     public void Contacts_follow_down_move_up()
     {
