@@ -1,6 +1,5 @@
 #if WINDOWS
 using System;
-using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Nexus.Service.Devices.Detection.Native;
 
@@ -8,10 +7,9 @@ namespace Nexus.Service.Devices.Detection;
 
 /// <summary>
 /// Reads a device's iManufacturer through its parent hub's node connection, as
-/// USBView does: no handle is opened on the device, but the hub does send it one
-/// GET_DESCRIPTOR(STRING) request (plus the LANGID list when en-US fails), once per
-/// arrival and never for a zero iManufacturer. The device descriptor comes from
-/// the hub's cache and the serial from PnP, so neither costs a request.
+/// USBView does: no handle on the device, but the hub sends it GET_DESCRIPTOR
+/// requests (at most three per attempt, none for a zero iManufacturer). The
+/// device descriptor comes from the hub's cache and the serial from PnP.
 /// </summary>
 internal sealed partial class WindowsUsbDeviceStrings : IUsbDeviceStrings
 {
@@ -29,24 +27,10 @@ internal sealed partial class WindowsUsbDeviceStrings : IUsbDeviceStrings
     // A string descriptor's bLength is one byte.
     private const int MaxStringDescriptorLength = 255;
 
-    // Bounds memory across replugs; a refill costs one read per present device.
-    private const int MaxCached = 256;
-
-    // A failed read (device busy right after arrival) is retried a few times, spaced out.
-    private const int MaxAttempts = 3;
-    private const long RetryAfterMs = 30_000;
-
-    private readonly object _lock = new();
-    private readonly Dictionary<string, Cached> _cache = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>Null Manufacturer = the read failed; "" = the device has no string.</summary>
-    private sealed record HubRead(string? Manufacturer, bool SerialIsUnique);
-
-    /// <summary>One read per device; callers for the same device wait on it, other devices do not.</summary>
-    private sealed record Cached(long Arrival, int Attempt, long StartedMs, Lazy<HubRead> Value)
-    {
-        public bool Failed => Value.IsValueCreated && Value.Value.Manufacturer is null;
-    }
+    private readonly UsbDeviceStringCache _cache = new(
+        (id, vid, pid) => new UsbHubRead(ReadManufacturerFromHub(id, vid, pid), SerialIsUnique(id)),
+        id => CfgMgr32.TryGetLastArrival(id, out var arrival) ? arrival : 0,
+        () => Environment.TickCount64);
 
     [LibraryImport("kernel32.dll", EntryPoint = "CreateFileW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     private static partial nint CreateFile(string fileName, uint access, uint share, nint security, uint disposition, uint flags, nint template);
@@ -60,40 +44,7 @@ internal sealed partial class WindowsUsbDeviceStrings : IUsbDeviceStrings
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool CloseHandle(nint handle);
 
-    public UsbDeviceLabels Read(UsbDeviceEntry entry)
-    {
-        var id = entry.DeviceInstanceId;
-        if (id.Length == 0) return UsbDeviceLabelRules.Resolve(entry, null, false);
-        CfgMgr32.TryGetLastArrival(id, out var arrival);
-        var now = Environment.TickCount64;
-        Lazy<HubRead> pending;
-        lock (_lock)
-        {
-            if (!_cache.TryGetValue(id, out var cached) || cached.Arrival != arrival)
-            {
-                if (_cache.Count >= MaxCached) _cache.Clear();
-                cached = Start(id, entry.VendorId, entry.ProductId, arrival, 1, now);
-                _cache[id] = cached;
-            }
-            else if (cached.Failed && cached.Attempt < MaxAttempts && now - cached.StartedMs >= RetryAfterMs)
-            {
-                cached = Start(id, entry.VendorId, entry.ProductId, arrival, cached.Attempt + 1, now);
-                _cache[id] = cached;
-            }
-            pending = cached.Value;
-        }
-        var read = pending.Value;
-        return UsbDeviceLabelRules.Resolve(entry, read.Manufacturer, read.SerialIsUnique);
-    }
-
-    private static Cached Start(string id, int vid, int pid, long arrival, int attempt, long now)
-        => new(arrival, attempt, now, new Lazy<HubRead>(
-            () =>
-            {
-                try { return new HubRead(ReadManufacturerFromHub(id, vid, pid), SerialIsUnique(id)); }
-                catch (Exception) { return new HubRead(null, false); }
-            },
-            System.Threading.LazyThreadSafetyMode.ExecutionAndPublication));
+    public UsbDeviceLabels Read(UsbDeviceEntry entry) => _cache.Read(entry);
 
     private static bool SerialIsUnique(string instanceId)
         => CfgMgr32.LocateDevNode(instanceId, out var devInst) == CfgMgr32.CR_SUCCESS
@@ -109,7 +60,7 @@ internal sealed partial class WindowsUsbDeviceStrings : IUsbDeviceStrings
         if (hub == -1 || hub == 0) return null;
         try
         {
-            var info = new byte[UsbDescriptorParser.ConnectionInfoExSize];
+            var info = new byte[UsbDescriptorParser.ConnectionInfoExBufferSize];
             BitConverter.TryWriteBytes(info.AsSpan(0, 4), port);
             fixed (byte* p = info)
             {

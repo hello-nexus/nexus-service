@@ -102,7 +102,10 @@ public sealed class DeviceManager
     /// device node, which holds the real serial. Display only; handlers match
     /// on the raw enumerator list.
     /// </summary>
-    public List<UsbDeviceDetail> GetUsbDevices()
+    public List<UsbDeviceDetail> GetUsbDevices() => GetUsbDevices(withDeviceStrings: true);
+
+    /// <summary>False skips the device string reads and leaves Manufacturer and Serial empty, for pollers that need only ids and names.</summary>
+    public List<UsbDeviceDetail> GetUsbDevices(bool withDeviceStrings)
     {
         var rows = new List<UsbDeviceEntry>();
         var index = new Dictionary<string, int>(System.StringComparer.OrdinalIgnoreCase);
@@ -125,14 +128,14 @@ public sealed class DeviceManager
         var result = new List<UsbDeviceDetail>(rows.Count);
         foreach (var e in rows)
         {
-            var labels = _usbStrings.Read(e);
+            var labels = withDeviceStrings ? _usbStrings.Read(e) : default;
             result.Add(new UsbDeviceDetail
             {
                 VendorId = $"0x{e.VendorId:X4}",
                 ProductId = $"0x{e.ProductId:X4}",
                 Name = e.Name,
-                Manufacturer = labels.Manufacturer,
-                Serial = labels.Serial,
+                Manufacturer = labels.Manufacturer ?? "",
+                Serial = labels.Serial ?? "",
                 Location = e.Location,
                 Class = e.Class,
                 Speed = e.Speed,

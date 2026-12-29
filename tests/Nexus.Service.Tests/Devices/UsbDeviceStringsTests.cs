@@ -200,4 +200,102 @@ public class UsbDeviceStringsTests
         var device = Assert.Single(FleetDeviceCollector.Collect(new[] { entry }, new FakeStrings()));
         Assert.Equal(("IBP LMK100", "maker:X"), (device.Name, device.Manufacturer));
     }
+
+    private sealed class CacheHarness
+    {
+        public long Arrival = 1;
+        public long Now;
+        public int Reads;
+        public Func<UsbHubRead> Next = () => new UsbHubRead("iBUYPOWER", true);
+        public readonly UsbDeviceStringCache Cache;
+
+        public CacheHarness()
+        {
+            Cache = new UsbDeviceStringCache(
+                (_, _, _) => { System.Threading.Interlocked.Increment(ref Reads); return Next(); },
+                _ => Arrival,
+                () => Now);
+        }
+    }
+
+    private static readonly UsbDeviceEntry CachedEntry = WinEntry(instanceId: @"USB\VID_3402&PID_0C07\SN1");
+
+    [Fact]
+    public void Cache_reads_a_device_once_per_arrival()
+    {
+        var h = new CacheHarness();
+        Assert.Equal(new UsbDeviceLabels("iBUYPOWER", "SN1"), h.Cache.Read(CachedEntry));
+        h.Cache.Read(CachedEntry);
+        Assert.Equal(1, h.Reads);
+        h.Arrival = 2;
+        h.Cache.Read(CachedEntry);
+        Assert.Equal(2, h.Reads);
+    }
+
+    [Fact]
+    public void Cache_retries_a_failed_read_spaced_out_and_bounded()
+    {
+        var h = new CacheHarness { Next = () => new UsbHubRead(null, false) };
+        Assert.Equal("", h.Cache.Read(CachedEntry).Manufacturer);
+        h.Now = UsbDeviceStringCache.RetryAfterMs - 1;
+        h.Cache.Read(CachedEntry);
+        Assert.Equal(1, h.Reads);
+        for (var i = 1; i <= UsbDeviceStringCache.MaxAttempts + 2; i++)
+        {
+            h.Now = i * UsbDeviceStringCache.RetryAfterMs;
+            h.Cache.Read(CachedEntry);
+        }
+        Assert.Equal(UsbDeviceStringCache.MaxAttempts, h.Reads);
+    }
+
+    [Fact]
+    public void Cache_keeps_a_successful_read_and_a_known_empty_string()
+    {
+        var h = new CacheHarness { Next = () => new UsbHubRead("", false) };
+        h.Cache.Read(CachedEntry);
+        h.Now = 10 * UsbDeviceStringCache.RetryAfterMs;
+        h.Cache.Read(CachedEntry);
+        Assert.Equal(1, h.Reads);
+    }
+
+    [Fact]
+    public void Cache_treats_a_throwing_read_as_failed()
+    {
+        var h = new CacheHarness { Next = () => throw new InvalidOperationException("hub gone") };
+        Assert.Equal(new UsbDeviceLabels("", ""), h.Cache.Read(CachedEntry));
+        h.Next = () => new UsbHubRead("iBUYPOWER", true);
+        h.Now = UsbDeviceStringCache.RetryAfterMs;
+        Assert.Equal("iBUYPOWER", h.Cache.Read(CachedEntry).Manufacturer);
+    }
+
+    [Fact]
+    public void Cache_never_reads_an_entry_without_a_device_instance_id()
+    {
+        var h = new CacheHarness();
+        h.Cache.Read(new UsbDeviceEntry { Manufacturer = "x", Driver = "usb.inf" });
+        Assert.Equal(0, h.Reads);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task Concurrent_callers_for_one_device_share_one_read()
+    {
+        var h = new CacheHarness();
+        using var gate = new System.Threading.ManualResetEventSlim();
+        h.Next = () => { gate.Wait(TimeSpan.FromSeconds(5)); return new UsbHubRead("iBUYPOWER", true); };
+        var callers = Enumerable.Range(0, 4).Select(_ => System.Threading.Tasks.Task.Run(() => h.Cache.Read(CachedEntry))).ToArray();
+        gate.Set();
+        var results = await System.Threading.Tasks.Task.WhenAll(callers).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.All(results, r => Assert.Equal("iBUYPOWER", r.Manufacturer));
+        Assert.Equal(1, h.Reads);
+    }
+
+    [Fact]
+    public void Pollers_get_rows_without_device_string_reads()
+    {
+        var strings = new FakeStrings();
+        var rows = Manager(strings, Node(@"USB\VID_046D&PID_C08B\AAA", @"USB\VID_046D&PID_C08B\AAA", "G502", "USB"))
+            .GetUsbDevices(withDeviceStrings: false);
+        Assert.Equal(("G502", "", ""), (Assert.Single(rows).Name, rows[0].Manufacturer, rows[0].Serial));
+        Assert.Empty(strings.Asked);
+    }
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 
 namespace Nexus.Service.Devices.Detection;
@@ -70,8 +71,11 @@ internal static class UsbDeviceLabelRules
 /// <summary>Parsers for the usbioctl.h hub node-connection buffers (all byte-packed).</summary>
 internal static class UsbDescriptorParser
 {
-    /// <summary>USB_NODE_CONNECTION_INFORMATION_EX without its PipeList.</summary>
+    /// <summary>USB_NODE_CONNECTION_INFORMATION_EX up to its PipeList.</summary>
     public const int ConnectionInfoExSize = 35;
+
+    /// <summary>Output buffer as USBView sizes it: sizeof(USB_NODE_CONNECTION_INFORMATION_EX), PipeList[1] included, plus 30 more USB_PIPE_INFO (11 bytes each).</summary>
+    public const int ConnectionInfoExBufferSize = ConnectionInfoExSize + 31 * 11;
 
     /// <summary>USB_DESCRIPTOR_REQUEST header: ConnectionIndex (4) + setup packet (8).</summary>
     public const int DescriptorRequestHeaderSize = 12;
@@ -135,5 +139,81 @@ internal static class UsbDescriptorParser
             if (first == 0) first = lang;
         }
         return first != 0 ? first : LangIdEnglishUs;
+    }
+}
+
+/// <summary>A hub read's result: Manufacturer null = the read failed, "" = the device has no string.</summary>
+internal readonly record struct UsbHubRead(string? Manufacturer, bool SerialIsUnique);
+
+/// <summary>
+/// One hub read per device arrival. Callers for the same device wait on its read;
+/// other devices do not. A failed read is retried, spaced out, a bounded number of times.
+/// </summary>
+internal sealed class UsbDeviceStringCache : IUsbDeviceStrings
+{
+    internal const int MaxAttempts = 3;
+    internal const long RetryAfterMs = 30_000;
+
+    // Bounds memory across replugs; a refill costs one read per present device.
+    internal const int MaxCached = 256;
+
+    private readonly Func<string, int, int, UsbHubRead> _read;
+    private readonly Func<string, long> _arrival;
+    private readonly Func<long> _nowMs;
+    private readonly object _lock = new();
+    private readonly Dictionary<string, Cached> _cache = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed record Cached(long Arrival, int Attempt, long StartedMs, Lazy<UsbHubRead> Value)
+    {
+        public bool Failed => Value.IsValueCreated && Value.Value.Manufacturer is null;
+    }
+
+    /// <param name="read">Reads (device instance id, vid, pid) from the hub.</param>
+    /// <param name="arrival">The device's last-arrival stamp; it changes on every re-enumeration.</param>
+    public UsbDeviceStringCache(Func<string, int, int, UsbHubRead> read, Func<string, long> arrival, Func<long> nowMs)
+    {
+        _read = read;
+        _arrival = arrival;
+        _nowMs = nowMs;
+    }
+
+    public UsbDeviceLabels Read(UsbDeviceEntry entry)
+    {
+        var id = entry.DeviceInstanceId;
+        if (id.Length == 0) return UsbDeviceLabelRules.Resolve(entry, null, false);
+        var arrival = _arrival(id);
+        var now = _nowMs();
+        Lazy<UsbHubRead> pending;
+        lock (_lock)
+        {
+            if (!_cache.TryGetValue(id, out var cached) || cached.Arrival != arrival)
+            {
+                if (_cache.Count >= MaxCached) _cache.Clear();
+                cached = Start(entry, arrival, 1, now);
+                _cache[id] = cached;
+            }
+            else if (cached.Failed && cached.Attempt < MaxAttempts && now - cached.StartedMs >= RetryAfterMs)
+            {
+                cached = Start(entry, arrival, cached.Attempt + 1, now);
+                _cache[id] = cached;
+            }
+            pending = cached.Value;
+        }
+        var result = pending.Value;
+        return UsbDeviceLabelRules.Resolve(entry, result.Manufacturer, result.SerialIsUnique);
+    }
+
+    private Cached Start(UsbDeviceEntry entry, long arrival, int attempt, long now)
+    {
+        var id = entry.DeviceInstanceId;
+        var vid = entry.VendorId;
+        var pid = entry.ProductId;
+        return new Cached(arrival, attempt, now, new Lazy<UsbHubRead>(
+            () =>
+            {
+                try { return _read(id, vid, pid); }
+                catch (Exception) { return new UsbHubRead(null, false); }
+            },
+            System.Threading.LazyThreadSafetyMode.ExecutionAndPublication));
     }
 }
