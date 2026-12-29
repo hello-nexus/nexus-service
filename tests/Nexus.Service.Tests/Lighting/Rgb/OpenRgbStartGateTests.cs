@@ -228,10 +228,12 @@ public class OpenRgbStartGateTests : IDisposable
             KillGate = gate,
         };
 
+        var blocking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gate.Blocking = () => blocking.TrySetResult();
         var scope = gate.Enter();
         var startTask = Task.Run(() => manager.Start());
 
-        Assert.NotSame(startTask, await Task.WhenAny(startTask, Task.Delay(50)));
+        await blocking.Task.WaitAsync(TimeSpan.FromSeconds(5));
         lock (eventsLock)
         {
             Assert.Empty(events);

@@ -559,13 +559,16 @@ public class SmbusMutexReclaimerTests
         Assert.False(gate.IsActive);
         Assert.True(gate.WaitIfActiveAsync().IsCompletedSuccessfully);
 
+        var blocking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gate.Blocking = () => blocking.TrySetResult();
         var scope = gate.Enter();
         Assert.True(gate.IsActive);
 
         var syncWaiter = Task.Run(() => gate.WaitIfActive(TimeSpan.FromSeconds(5)));
         var asyncWaiter = gate.WaitIfActiveAsync(TimeSpan.FromSeconds(5));
 
-        Assert.NotSame(syncWaiter, await Task.WhenAny(syncWaiter, Task.Delay(50)));
+        await blocking.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(syncWaiter.IsCompleted);
         Assert.False(asyncWaiter.IsCompleted);
 
         scope.Dispose();

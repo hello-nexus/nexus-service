@@ -37,6 +37,9 @@ internal sealed class SmbusKillGate
 
     internal bool IsActive => Volatile.Read(ref _activeKills) > 0;
 
+    /// <summary>Test hook: raised by a caller that has found the gate held and is about to block in <see cref="WaitIfActive"/>.</summary>
+    internal Action? Blocking { get; set; }
+
     /// <summary>The boot check started by <see cref="ArmStartup"/>; completed when none was armed.</summary>
     internal Task StartupCheck { get; private set; } = Task.CompletedTask;
 
@@ -168,6 +171,7 @@ internal sealed class SmbusKillGate
         {
             return;
         }
+        Blocking?.Invoke();
         _idle.Wait(timeout ?? DefaultWaitBound);
     }
 
