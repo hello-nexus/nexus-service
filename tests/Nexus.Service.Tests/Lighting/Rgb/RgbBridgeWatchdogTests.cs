@@ -1388,4 +1388,72 @@ public class RgbBridgeWatchdogTests : IDisposable
         controller.CompleteDetection();
         Assert.True(await WaitUntilAsync(() => controller.Count("rescan") == 1, TimeSpan.FromSeconds(5)));
     }
+
+    private (OpenRgbProcessManager Manager, WedgeableController Controller, RgbBridge Bridge) GatedBridge(SmbusKillGate gate)
+    {
+        var exe = Path.Combine(_tempDir, "openrgb-headless");
+        File.WriteAllText(exe, "");
+        var manager = new OpenRgbProcessManager(exe, store: null, gate: null, giveUpOnLoaderFailures: null,
+            testStartStrategy: new OpenRgbProcessManager.StartStrategy(
+                CleanupOrphans: () => { },
+                ReclaimBeforeSpawn: () => { },
+                Spawn: () => null))
+        {
+            KillGate = gate,
+        };
+        var controller = new WedgeableController();
+        var bridge = new RgbBridge(manager, controller, _engine,
+            new TestableConfigStore(Path.Combine(_tempDir, "gated.json")), new StubUsbEnumerator());
+        var now = DateTime.UtcNow.Ticks;
+        bridge.NowTicks = () => now;
+        bridge.SmbusKillActive = () => gate.IsActive;
+        return (manager, controller, bridge);
+    }
+
+    [Fact]
+    public async Task A_spawn_refused_by_a_stop_leaves_no_detection_for_the_lights_off_to_wait_on()
+    {
+        var gate = new SmbusKillGate();
+        var (manager, _, bridge) = GatedBridge(gate);
+        using var disposeManager = manager;
+        using var disposeBridge = bridge;
+        var blocking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gate.Blocking = () => blocking.TrySetResult();
+        using var kill = gate.Enter();
+        bridge.Activate();
+        await blocking.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(bridge.IsRescanning);
+
+        gate.BeginShutdown();
+
+        Assert.True(await WaitUntilAsync(() => !bridge.IsRescanning, TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task A_rescan_released_by_a_stop_is_dropped_with_its_detection_state()
+    {
+        var gate = new SmbusKillGate();
+        var (manager, controller, bridge) = GatedBridge(gate);
+        using var disposeManager = manager;
+        using var disposeBridge = bridge;
+        bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => controller.IsConnected, TimeSpan.FromSeconds(10)));
+        controller.CompleteDetection();
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bridge.WaitForSmbusKillGateAsync = () =>
+        {
+            var wait = gate.WaitIfActiveAsync(TimeSpan.FromSeconds(30));
+            asked.TrySetResult();
+            return wait;
+        };
+        using var kill = gate.Enter();
+        bridge.RecoverAfterConflictExit();
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(bridge.IsRescanning);
+
+        gate.BeginShutdown();
+
+        Assert.True(await WaitUntilAsync(() => !bridge.IsRescanning, TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, controller.Count("rescan"));
+    }
 }

@@ -84,7 +84,7 @@ public sealed class ConflictStartupShutdown : IHostedService
     public ConflictStartupShutdown(
         IConfigStore store, IConflictDetector watcher, ILogger<ConflictStartupShutdown> log,
         Nexus.Service.Lifecycle.FeatureGates? gates = null, ConflictGracefulEnd? gracefulEnd = null)
-        : this(store, watcher, log, (gracefulEnd ?? new ConflictGracefulEnd(null)).End, ConflictKiller.AnyProcessRunning, null, gates, null)
+        : this(store, watcher, log, (gracefulEnd ?? new ConflictGracefulEnd(null)).End, ConflictKiller.AnyProcessRunning, null, gates, null, smbusKillGate: SmbusKillGate.Shared)
     {
     }
 
@@ -100,7 +100,8 @@ public sealed class ConflictStartupShutdown : IHostedService
         Func<ConflictAppDefinition, bool>? backOffRunning = null,
         SmbusKillGate? smbusKillGate = null)
     {
-        _smbusKillGate = smbusKillGate ?? SmbusKillGate.Shared;
+        // A gate of its own unless one is given: stopping latches it, and only the service's instance may latch the shared one.
+        _smbusKillGate = smbusKillGate ?? new SmbusKillGate();
         _backOffRunning = backOffRunning ?? (def => ConflictKiller.AnyBackOffOnlyRunning(def, ConflictSignerGate.Default));
         _dynamicLightingOff = dynamicLightingOff ?? DefaultDynamicLightingOff;
         _gates = gates ?? Nexus.Service.Lifecycle.FeatureGates.AllEnabled;

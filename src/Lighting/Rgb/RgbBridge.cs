@@ -1400,12 +1400,20 @@ public sealed class RgbBridge : IDisposable
         {
             try
             {
+                // Read before the wait: a kill that ends meanwhile must still count as having held this rescan.
+                var held = SmbusKillActive();
                 var gate = WaitForSmbusKillGateAsync();
-                if (!gate.IsCompleted)
+                if (held || !gate.IsCompleted)
                 {
                     await gate.ConfigureAwait(false);
-                    if (!IsActive || SmbusKillGate.Shared.IsStopping || RefuseRestartDuringShutdown(reason))
+                    // The OS shutdown check comes first: it also drops the state the lights-off would wait on.
+                    if (!IsActive || RefuseRestartDuringShutdown(reason))
                     {
+                        return;
+                    }
+                    if (_proc.KillGate.IsStopping)
+                    {
+                        DropPendingDetection();
                         return;
                     }
                     MarkDetectionActivity();
@@ -1476,13 +1484,18 @@ public sealed class RgbBridge : IDisposable
             return false;
         }
         ServiceLog.Info($"[rgb-bridge] {reason} skipped: OS shutting down");
-        // A rescan already requested cannot be retried by the bounce it falls back to,
-        // and no COMPLETE will clear these, so the lights-off must not wait on them.
+        DropPendingDetection();
+        return true;
+    }
+
+    // A rescan or spawn that will not happen gets no COMPLETE to clear these, so the lights-off must not wait on them.
+    // A rescan already requested cannot be retried by the bounce it falls back to either.
+    private void DropPendingDetection()
+    {
         Interlocked.Exchange(ref _redetectRequestedTicks, 0);
         Interlocked.Exchange(ref _detectionActivityTicks, 0);
         Volatile.Write(ref _detectionStartedSeen, 0);
         OpenRgbDetectorMap.EndHold();
-        return true;
     }
 
     internal Func<bool> SmbusKillActive { get; set; } = () => SmbusKillGate.Shared.IsActive;
@@ -1496,9 +1509,18 @@ public sealed class RgbBridge : IDisposable
         // Also armed by the spawn itself; a missing daemon binary spawns nothing.
         ArmInitialDetection();
         _proc.Start();
-        // Time spent held back by a kill must not use up the detection quiet window.
-        if (held)
+        if (!held)
         {
+            return;
+        }
+        // A stop that ended the hold also refused the spawn.
+        if (_proc.KillGate.IsStopping)
+        {
+            DropPendingDetection();
+        }
+        else
+        {
+            // Time spent held back by a kill must not use up the detection quiet window.
             MarkDetectionActivity();
         }
     }
