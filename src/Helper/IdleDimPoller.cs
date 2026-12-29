@@ -68,7 +68,7 @@ public sealed class IdleDimPoller : IDisposable
                 var lii = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf<LASTINPUTINFO>() };
                 // A failed call must not read as "idle for ever".
                 if (!GetLastInputInfo(ref lii)) return;
-                // dwTime counts sleep, as SystemUptime does, and Environment.TickCount no longer does. Both wrap together.
+                // dwTime and SystemUptime both count sleep and wrap together.
                 var idleMs = unchecked((uint)Nexus.Service.Lifecycle.SystemUptime.BootElapsedMs - lii.dwTime);
                 idle = idleMs / 1000 >= (uint)_thresholdSeconds;
                 if (_reported == idle) return;

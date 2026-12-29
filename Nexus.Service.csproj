@@ -22,8 +22,8 @@
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ApplicationIcon>icon.ico</ApplicationIcon>
     <PublishAot>true</PublishAot>
-    <!-- .NET 11 skips the full Build target on an AOT publish. Opting out keeps the Build-hooked targets
-         below (web bundle, firmware check) running on publish. -->
+    <!-- An optimized publish skips the full Build target, and with it the Build-hooked targets below
+         (web bundle, firmware check, Linux update key pin). Off is the SDK 11 default; pinned so it stays off. -->
     <UseOptimizedPublish>false</UseOptimizedPublish>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DebugType>none</DebugType>

@@ -4,10 +4,10 @@ using System.Runtime.InteropServices;
 namespace Nexus.Service.Lifecycle;
 
 /// <summary>
-/// Milliseconds since the OS booted, including time spent asleep. Environment.TickCount64
-/// stopped counting sleep on Windows in .NET 11, so anything that derives a boot time from
-/// it (reboot detection, the once-per-boot id) must read this instead or a resume would
-/// read as a new boot. Other platforms keep the runtime value.
+/// Milliseconds since the OS booted. On Windows this is GetTickCount64, which counts sleep
+/// (Environment.TickCount64 does not), so a boot time derived from it (reboot detection, the
+/// once-per-boot id) survives a resume, and it matches the OS tick in GetLastInputInfo.
+/// Elsewhere it is Environment.TickCount64; use Common.BootClock for sleep-inclusive time there.
 /// </summary>
 internal static partial class SystemUptime
 {

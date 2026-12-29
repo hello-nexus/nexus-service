@@ -92,6 +92,6 @@ public static class GenericChainArtifacts
 
     // 5 decimals matches what the packed catalog carries, so a generated
     // artifact hashes the same way a catalogued one does.
-    // Scale then round: MathF.Round(value, 5) is exact and flips near-ties, changing registered hashes.
+    // Scale then round: the digits overload rounds exactly and flips near-ties, changing registered hashes.
     private static float Round(float value) => MathF.Round(value * 100000f) / 100000f;
 }

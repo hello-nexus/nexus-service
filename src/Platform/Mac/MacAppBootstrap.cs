@@ -201,7 +201,7 @@ internal static class MacAppBootstrap
         }
         catch (Exception ex) when (stopping.IsCancellationRequested)
         {
-            // Since .NET 11 a BackgroundService that threw during teardown rethrows out of RunAsync().
+            // A BackgroundService that threw during teardown rethrows out of RunAsync().
             // Let HostFaultTracker decide the exit code (0 on deliberate stop, 1 on worker fault).
             Console.Error.WriteLine($"[mac-app] host stopped after a background service failed: {ex.Message}");
         }
