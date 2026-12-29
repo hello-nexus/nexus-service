@@ -22,6 +22,9 @@ internal sealed class HostFaultTracker
 
     public int ExitCode => _faulted ? 1 : 0;
 
+    /// <summary>True once a deliberate stop has begun tearing the service down.</summary>
+    public bool Stopping => _stopping;
+
     /// <summary>
     /// Freezes the verdict. A service that throws while a deliberate stop tears it down logs the same
     /// entry as a real fault; a real fault logs it before StopApplication, so it is already recorded.

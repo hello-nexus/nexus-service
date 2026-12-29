@@ -160,10 +160,11 @@ public sealed class RgbBridge : IDisposable
     private long _detectionActivityTicks;
     // 1 between a STARTED seen on this session and its COMPLETE.
     private int _detectionStartedSeen;
-    // 1 from a daemon spawn until a detection pass finishes.
+    // 1 from a spawn by this bridge until a detection pass finishes, or the first pass goes silent past the stall limit.
     private int _initialDetectionPending;
-    // Last PROGRESS of that first pass, 0 when none; UtcNow ticks, Interlocked.
-    private long _initialProgressTicks;
+    // Spawn or last PROGRESS of that first pass; UtcNow ticks, Interlocked.
+    private long _initialActivityTicks;
+    private int _initialProgressSeen;
     // When the outstanding re-detect was requested; 0 when none or once COMPLETE arrives. UtcNow ticks, Interlocked.
     private long _redetectRequestedTicks;
     // Addresses of the committed list, compared against the cheap poll. Guarded by _lock.
@@ -569,7 +570,7 @@ public sealed class RgbBridge : IDisposable
             if (Nexus.Service.Lifecycle.PawnIoBootGate.IsArmed)
             {
                 await Nexus.Service.Lifecycle.PawnIoBootGate
-                    .WaitForLhmOpenAsync(LhmEnumerationWait).ConfigureAwait(false);
+                    .WaitForLhmOpenAsync(LhmEnumerationWait + SmbusKillGate.Shared.StartupExtraWait).ConfigureAwait(false);
             }
 
             lock (_lock)
@@ -587,7 +588,6 @@ public sealed class RgbBridge : IDisposable
             // The list starts empty, so detection streams devices straight in;
             // this only drives the scanning spinner.
             Volatile.Write(ref _detectionStartedSeen, 0);
-            ArmInitialDetection();
             MarkDetectionActivity();
 
             _proc.ResetLoaderFailures();
@@ -1492,6 +1492,7 @@ public sealed class RgbBridge : IDisposable
     private void StartDaemon()
     {
         var held = SmbusKillActive();
+        ArmInitialDetection();
         _proc.Start();
         // Time spent held back by a kill must not use up the detection quiet window.
         if (held)
@@ -1502,8 +1503,24 @@ public sealed class RgbBridge : IDisposable
 
     private void ArmInitialDetection()
     {
-        Interlocked.Exchange(ref _initialProgressTicks, 0);
+        Interlocked.Exchange(ref _initialActivityTicks, NowTicks());
+        Volatile.Write(ref _initialProgressSeen, 0);
         Volatile.Write(ref _initialDetectionPending, 1);
+    }
+
+    // A missed COMPLETE must not leave the first pass open for a later hotplug's PROGRESS to extend.
+    private bool FirstPassStillRunning()
+    {
+        if (Volatile.Read(ref _initialDetectionPending) == 0)
+        {
+            return false;
+        }
+        if (NowTicks() - Interlocked.Read(ref _initialActivityTicks) < DetectionStallLimit.Ticks)
+        {
+            return true;
+        }
+        Volatile.Write(ref _initialDetectionPending, 0);
+        return false;
     }
 
     /// <summary>
@@ -1513,8 +1530,7 @@ public sealed class RgbBridge : IDisposable
     /// </summary>
     private void HoldUnfinishedFirstPass()
     {
-        var last = Interlocked.Read(ref _initialProgressTicks);
-        if (Volatile.Read(ref _initialDetectionPending) != 0 && last != 0 && NowTicks() - last < DetectionStallLimit.Ticks)
+        if (FirstPassStillRunning() && Volatile.Read(ref _initialProgressSeen) != 0)
         {
             Volatile.Write(ref _detectionStartedSeen, 1);
             MarkDetectionActivity();
@@ -1552,9 +1568,10 @@ public sealed class RgbBridge : IDisposable
     /// </summary>
     private void OnDetectionProgress()
     {
-        if (Volatile.Read(ref _initialDetectionPending) != 0)
+        if (FirstPassStillRunning())
         {
-            Interlocked.Exchange(ref _initialProgressTicks, NowTicks());
+            Interlocked.Exchange(ref _initialActivityTicks, NowTicks());
+            Volatile.Write(ref _initialProgressSeen, 1);
         }
         if (DetectionInProgress())
         {
@@ -1685,7 +1702,6 @@ public sealed class RgbBridge : IDisposable
         Interlocked.Increment(ref _bounceCount);
         ServiceLog.Info($"[rgb-bridge] bouncing subprocess ({reason})");
         Volatile.Write(ref _detectionStartedSeen, 0);
-        ArmInitialDetection();
         MarkDetectionActivity();
         Interlocked.Exchange(ref _redetectRequestedTicks, 0);
         Interlocked.Exchange(ref _daemonFailures, 0);

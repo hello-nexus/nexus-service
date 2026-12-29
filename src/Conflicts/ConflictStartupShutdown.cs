@@ -299,31 +299,28 @@ public sealed class ConflictStartupShutdown : IHostedService
             try { AppSurvived?.Invoke(app); }
             catch (Exception ex) { _log.LogWarning(ex, "Conflict survivor notification failed."); }
         }
-        // SMBus apps go first, so the sensor open waiting on them is released early; within each group, apps that
-        // end at once go before one that waits for a graceful close.
+        // Apps that end at once go first, so one that waits for a graceful close does not delay them; among those,
+        // SMBus apps lead, so the sensor open waiting on them is released early.
         return targets
-            .OrderBy(d => d.UsesSmbus ? 0 : 1)
-            .ThenBy(d => d.GracefulProcessNames.Length > 0 ? 1 : 0)
+            .OrderBy(d => d.GracefulProcessNames.Length > 0 ? 1 : 0)
+            .ThenBy(d => d.UsesSmbus ? 0 : 1)
             .ToList();
     }
 
     private void EndTargets(List<ConflictAppDefinition> targets, bool throttleNotice, Action? onSmbusTargetsDone)
     {
-        foreach (var def in targets)
+        var lastSmbus = targets.FindLastIndex(d => d.UsesSmbus);
+        if (lastSmbus < 0) onSmbusTargetsDone?.Invoke();
+        for (var i = 0; i < targets.Count; i++)
         {
-            if (!def.UsesSmbus)
-            {
-                onSmbusTargetsDone?.Invoke();
-                onSmbusTargetsDone = null;
-            }
+            var def = targets[i];
             try { _kill(def); }
             catch (Exception ex)
             {
                 _log.LogWarning(ex, "Conflict shutdown failed for {App}; leaving it running.", def.DisplayName);
             }
+            if (i == lastSmbus) onSmbusTargetsDone?.Invoke();
         }
-
-        onSmbusTargetsDone?.Invoke();
 
         var killed = new List<string>();
         foreach (var def in targets)

@@ -1338,4 +1338,19 @@ public class RgbBridgeWatchdogTests : IDisposable
 
         Assert.False(_bridge.IsRescanning);
     }
+
+    [Fact]
+    public async Task Progress_long_after_a_silent_first_pass_does_not_hold_a_rescan()
+    {
+        UseFakeClock();
+        _bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => _controller.IsConnected, TimeSpan.FromSeconds(10)));
+
+        // COMPLETE was missed; a hotplug detector reports progress much later.
+        Advance(TimeSpan.FromSeconds(90));
+        _controller.RaiseProgress();
+        _bridge.RecoverAfterConflictExit();
+
+        Assert.True(await WaitUntilAsync(() => _controller.Count("rescan") == 1, TimeSpan.FromSeconds(5)));
+    }
 }

@@ -24,6 +24,17 @@ internal sealed class SmbusKillGate
     // Non-null until the boot check has run or the startup sweep is done.
     private Func<bool>? _startupTargetRunning;
     private IDisposable? _startupHold;
+    private volatile bool _heldAtStartup;
+
+    /// <summary>What a cap on waiting for the sensor open has to add: the hold's bound when the boot held it back, else nothing.</summary>
+    internal TimeSpan StartupExtraWait
+    {
+        get
+        {
+            ResolveStartup();
+            return _heldAtStartup ? DefaultWaitBound : TimeSpan.Zero;
+        }
+    }
 
     internal bool IsActive
     {
@@ -68,6 +79,7 @@ internal sealed class SmbusKillGate
                 if (targetRunning())
                 {
                     _startupHold = Enter();
+                    _heldAtStartup = true;
                 }
             }
             catch (Exception ex)

@@ -76,6 +76,7 @@ public class ConflictStartupSmbusOrderingTests
 
         Assert.True(gate.WaitIfActiveAsync().IsCompletedSuccessfully);
         Assert.False(gate.IsActive);
+        Assert.Equal(TimeSpan.Zero, gate.StartupExtraWait);
     }
 
     [Fact]
@@ -136,6 +137,17 @@ public class ConflictStartupSmbusOrderingTests
             allowKillFinish.Set();
             await shutdown.StopAsync(CancellationToken.None);
         }
+    }
+
+    [Fact]
+    public void A_wait_cap_is_extended_only_when_the_boot_was_held()
+    {
+        var gate = new SmbusKillGate();
+        gate.ArmStartup(() => true);
+
+        Assert.Equal(SmbusKillGate.DefaultWaitBound, gate.StartupExtraWait);
+        gate.ReleaseStartup();
+        Assert.Equal(SmbusKillGate.DefaultWaitBound, gate.StartupExtraWait);
     }
 
     [Fact]
