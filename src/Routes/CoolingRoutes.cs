@@ -7,6 +7,7 @@ using Nexus.Service.Lifecycle;
 using Nexus.Service.Models;
 using Nexus.Service.Models.Cooling;
 using Nexus.Service.Persistence;
+using Nexus.Service.Profiles;
 using Nexus.Service.Sockets;
 
 namespace Nexus.Service.Routes;
@@ -498,22 +499,22 @@ public static class CoolingRoutes
             {
                 return Results.BadRequest(new CreateCoolingPresetResponse { Error = true, Msg = $"Preset cap of {CoolingPresets.Cap} reached" });
             }
-            // With no preset active, fresh would discard the only copy of the live configuration.
-            var fresh = body.Fresh && cooling.Presets.Exists(p => p.Id == cooling.ActivePresetId);
-            var id = Guid.NewGuid().ToString("n");
-            var created = fresh ? CoolingPresets.CreateFresh(id, name) : CoolingPresets.Capture(id, name, store);
+            var fresh = PresetListRules.StartsFresh(body.Fresh, cooling.Presets.Exists(p => p.Id == cooling.ActivePresetId));
+            Nexus.Service.Persistence.CoolingPreset created = null!;
             store.Update(s =>
             {
-                if (fresh && s.Cooling.Presets.Find(p => p.Id == s.Cooling.ActivePresetId) is { } outgoing)
+                if (!fresh)
+                {
+                    created = CoolingPresets.SaveLive(s.Cooling, name);
+                    return;
+                }
+                created = CoolingPresets.CreateFresh(Guid.NewGuid().ToString("n"), name);
+                if (s.Cooling.Presets.Find(p => p.Id == s.Cooling.ActivePresetId) is { } outgoing)
                 {
                     CoolingPresets.CaptureInto(outgoing, s.Cooling);
                 }
-                s.Cooling.Presets.Add(created);
                 // Fresh leaves the active id to Activate, which sets it once the defaults are applied.
-                if (!fresh)
-                {
-                    s.Cooling.ActivePresetId = created.Id;
-                }
+                s.Cooling.Presets.Add(created);
             });
             if (fresh)
             {
@@ -550,16 +551,31 @@ public static class CoolingRoutes
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
 
-        app.MapDelete("/cooling/presets/{id}", (string id, IConfigStore store) =>
+        app.MapDelete("/cooling/presets/{id}", (string id, IFanControlProvider f, IConfigStore store, MultiplexHub hub, FeatureGates gates) =>
         {
-            string? activeId = null;
+            // Cooling off cannot drive the neighbor, and leaving the deleted configuration live and unowned would resurrect it on the next save.
+            var current = store.Load().Cooling;
+            if (!gates.Cooling && current.ActivePresetId == id && current.Presets.Count > 1 && current.Presets.Exists(p => p.Id == id))
+            {
+                return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Cooling });
+            }
+            string? next = null;
             store.Update(s =>
             {
-                s.Cooling.Presets.RemoveAll(p => p.Id == id);
-                if (s.Cooling.ActivePresetId == id) s.Cooling.ActivePresetId = null;
-                activeId = s.Cooling.ActivePresetId;
+                var index = s.Cooling.Presets.FindIndex(p => p.Id == id);
+                if (index < 0) return;
+                s.Cooling.Presets.RemoveAt(index);
+                if (s.Cooling.ActivePresetId != id) return;
+                s.Cooling.ActivePresetId = null;
+                var nextIndex = PresetListRules.NextAfterDelete(index, s.Cooling.Presets.Count);
+                next = nextIndex >= 0 ? s.Cooling.Presets[nextIndex].Id : null;
             });
-            return Results.Ok(new DeleteCoolingPresetResponse { ActiveId = activeId });
+            // Re-read: cooling can be turned off between the check above and here.
+            if (next is not null && gates.Cooling && CoolingPresets.Activate(next, store, f))
+            {
+                PanelTopics.BroadcastCooling(hub);
+            }
+            return Results.Ok(new DeleteCoolingPresetResponse { ActiveId = store.Load().Cooling.ActivePresetId });
         }).AllowPanel();
 
         app.MapPost("/cooling/presets/{id}/activate", (string id, IFanControlProvider f, IConfigStore store, MultiplexHub hub, FeatureGates gates) =>
@@ -597,10 +613,11 @@ public static class CoolingRoutes
 
         app.MapPost("/cooling/presets/import", async (HttpContext ctx, IFanControlProvider f, IConfigStore store, MultiplexHub hub, FeatureGates gates) =>
         {
-            if (store.Load().Cooling.Presets.Count >= CoolingPresets.Cap)
+            if (!CoolingPresetsFit(store.Load().Cooling))
             {
                 return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
             }
+            var liveName = ctx.Request.Query["liveName"].ToString();
             using var body = await Nexus.Service.Profiles.PresetPackage.ReadRequestBodyAsync(ctx);
             if (body is null)
             {
@@ -616,7 +633,7 @@ public static class CoolingRoutes
             Nexus.Service.Persistence.CoolingPreset? created = null;
             store.Update(s =>
             {
-                if (s.Cooling.Presets.Count >= CoolingPresets.Cap)
+                if (!CoolingPresetsFit(s.Cooling))
                 {
                     capped = true;
                     return;
@@ -624,6 +641,10 @@ public static class CoolingRoutes
                 if (s.Cooling.Presets.Find(p => p.Id == s.Cooling.ActivePresetId) is { } outgoing)
                 {
                     CoolingPresets.CaptureInto(outgoing, s.Cooling);
+                }
+                else
+                {
+                    PresetListRules.SaveLiveIfNone(false, liveName, s.Cooling.Presets.ConvertAll(p => p.Name), name => CoolingPresets.SaveLive(s.Cooling, name));
                 }
                 if (read.Manifest!.CoolingCurves is not null)
                 {
@@ -693,6 +714,10 @@ public static class CoolingRoutes
             };
         }).AllowPanel();
     }
+
+    /// <summary>Room for one more preset, plus the live configuration's own when no preset is active.</summary>
+    private static bool CoolingPresetsFit(CoolingSettings cooling) =>
+        PresetListRules.Fits(cooling.Presets.Count, cooling.Presets.Exists(p => p.Id == cooling.ActivePresetId), CoolingPresets.Cap);
 
     private static CoolingPresetDto ToPresetDto(Nexus.Service.Persistence.CoolingPreset p) => new()
     {

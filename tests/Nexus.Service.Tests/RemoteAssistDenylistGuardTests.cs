@@ -527,6 +527,7 @@ public sealed class RemoteAssistDenylistGuardTests : IClassFixture<NexusAppFacto
     [InlineData("/conflicts/autostart/disable")]
     [InlineData("/conflicts/dynamic-lighting")]
     [InlineData("/clipboard/history/{id}/copy")]
+    [InlineData("/clipboard/text")]
     [InlineData("/keeb/macro/{index}")]
     [InlineData("/panel/phone/pair-broadcast")]
     [InlineData("/diagnostics/events/open-viewer")]
