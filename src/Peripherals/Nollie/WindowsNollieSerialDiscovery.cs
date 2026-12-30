@@ -28,30 +28,23 @@ internal static class WindowsNollieSerialDiscovery
         return result;
     }
 
-    /// <summary>The port a serial-class driver published for this devnode, or "".</summary>
+    /// <summary>The port a serial-class driver published for this devnode, or "" when it has none; a registry failure throws.</summary>
     private static string PortName(string instanceId)
     {
-        try
-        {
-            using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{instanceId}\Device Parameters");
-            return key?.GetValue("PortName") as string ?? "";
-        }
-        catch
-        {
-            return "";
-        }
+        using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{instanceId}\Device Parameters");
+        return key?.GetValue("PortName") as string ?? "";
     }
 
+    /// <summary>"" when the hub driver generated the id tail; throws when a present devnode cannot be located.</summary>
     private static string SerialOf(string instanceId)
     {
-        if (CfgMgr32.LocateDevNode(instanceId, out var devInst) != CfgMgr32.CR_SUCCESS) return "";
+        if (CfgMgr32.LocateDevNode(instanceId, out var devInst) != CfgMgr32.CR_SUCCESS)
+            throw new InvalidOperationException($"CM_Locate_DevNode failed for {instanceId}");
         var deviceId = CfgMgr32.GetUsbDeviceNodeInstanceId(devInst, instanceId);
-        if (CfgMgr32.LocateDevNode(deviceId, out var deviceInst) != CfgMgr32.CR_SUCCESS
-            || !CfgMgr32.TryGetUInt32Property(deviceInst, in CfgMgr32.DEVPKEY_Device_Capabilities, out var caps)
-            || (caps & CfgMgr32.CM_DEVCAP_UNIQUEID) == 0)
-        {
-            return "";
-        }
+        if (CfgMgr32.LocateDevNode(deviceId, out var deviceInst) != CfgMgr32.CR_SUCCESS)
+            throw new InvalidOperationException($"CM_Locate_DevNode failed for {deviceId}");
+        if (!CfgMgr32.TryGetUInt32Property(deviceInst, in CfgMgr32.DEVPKEY_Device_Capabilities, out var caps)) return "";
+        if ((caps & CfgMgr32.CM_DEVCAP_UNIQUEID) == 0) return "";
         var slash = deviceId.LastIndexOf('\\');
         return slash >= 0 && slash < deviceId.Length - 1 ? deviceId[(slash + 1)..] : "";
     }

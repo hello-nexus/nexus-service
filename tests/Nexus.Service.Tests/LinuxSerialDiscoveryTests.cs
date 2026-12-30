@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using Nexus.Service.Peripherals.Hyte;
 using Xunit;
@@ -102,5 +103,49 @@ public class LinuxSerialDiscoveryTests
         var m = Assert.Single(LinuxSerialDiscovery.FindIn(Dev(t), SysTty(t), 0x3402, 0x0400));
         Assert.Equal("Q60SERIAL", m.Serial);
         Assert.Equal(0x0400, m.ProductId);
+    }
+
+    [NonWindowsFact]
+    public void Strict_FindIn_throws_on_a_missing_dev_root_where_the_lenient_one_returns_empty()
+    {
+        using var t = new TempDir();
+        Assert.Empty(LinuxSerialDiscovery.FindIn(Dev(t), SysTty(t), 0x3A59, 0x2A08));
+        Assert.Throws<DirectoryNotFoundException>(() => LinuxSerialDiscovery.FindIn(Dev(t), SysTty(t), 0x3A59, strict: true, 0x2A08));
+    }
+
+    [NonWindowsFact]
+    public void Strict_FindIn_throws_on_an_unreadable_id_where_the_lenient_one_drops_the_port()
+    {
+        using var t = new TempDir();
+        AddDevice(t, "ttyACM0", "1-1", "3a59", "2a08", "CDAB");
+        var idVendor = t.At("sys/devices/usb1/1-1/idVendor");
+        File.SetUnixFileMode(idVendor, UnixFileMode.None);
+        try
+        {
+            // Root reads a mode-000 file, so the failure cannot be staged.
+            if (CanRead(idVendor)) return;
+            Assert.Empty(LinuxSerialDiscovery.FindIn(Dev(t), SysTty(t), 0x3A59, 0x2A08));
+            Assert.Throws<UnauthorizedAccessException>(() => LinuxSerialDiscovery.FindIn(Dev(t), SysTty(t), 0x3A59, strict: true, 0x2A08));
+        }
+        finally
+        {
+            File.SetUnixFileMode(idVendor, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+    }
+
+    [NonWindowsFact]
+    public void Strict_FindIn_skips_a_node_with_no_sysfs_entry_and_still_finds_the_board()
+    {
+        using var t = new TempDir();
+        t.Write("dev/ttyACM1", "");
+        AddDevice(t, "ttyACM0", "1-1", "3a59", "2a08", "CDAB");
+        var m = Assert.Single(LinuxSerialDiscovery.FindIn(Dev(t), SysTty(t), 0x3A59, strict: true, 0x2A08));
+        Assert.Equal("CDAB", m.Serial);
+    }
+
+    private static bool CanRead(string path)
+    {
+        try { File.ReadAllText(path); return true; }
+        catch (UnauthorizedAccessException) { return false; }
     }
 }

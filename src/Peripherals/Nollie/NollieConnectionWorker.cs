@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
@@ -240,6 +241,12 @@ public sealed class NollieConnectionWorker : BackgroundService
         var seenVidPid = new HashSet<(int, int)>();
         var ids = new HashSet<(int, int)>();
         foreach (var entry in present) ids.Add((entry.VendorId, entry.ProductId));
+        // A board that left starts its no-port count and warning over on its return.
+        foreach (var key in _noPortPolls.Keys)
+        {
+            if (!ids.Contains(key)) _noPortPolls.Remove(key);
+        }
+        _warnedNoPort.RemoveWhere(k => !ids.Contains(k));
         // Attached boards stay in the lookup: an enumerator that failed reads as
         // an empty bus, which must not detach them.
         foreach (var controller in _hub.Controllers)
@@ -371,6 +378,11 @@ public sealed class NollieConnectionWorker : BackgroundService
         {
             serialPaths.Add(found.PortName);
             if (_hub.HasPath(found.PortName)) continue;
+            if (_hub.IsClosing(found.PortName))
+            {
+                settled = false;
+                continue;
+            }
 
             var serial = SavedSerialCasing(HidSerialCasing(spec, found.Serial));
             INollieLink? link;
@@ -407,8 +419,12 @@ public sealed class NollieConnectionWorker : BackgroundService
     {
         if (serial.Length == 0) return serial;
         var id = NollieController.BuildDeviceId(serial, "");
+        var settings = _store.Load();
         string? match = null;
-        foreach (var key in _store.Load().Devices.ZoneLedCounts.Keys)
+        foreach (var key in settings.Devices.ZoneLedCounts.Keys
+                     .Concat(settings.Devices.PortChains.Keys)
+                     .Concat(settings.Devices.ZonePartitions.Keys)
+                     .Concat(settings.Lighting.DeviceLayouts.Keys))
         {
             var colon = key.IndexOf(':');
             if (colon != id.Length) continue;

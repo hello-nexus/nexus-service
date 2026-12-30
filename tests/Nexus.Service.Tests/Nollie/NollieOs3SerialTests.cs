@@ -212,28 +212,37 @@ public class NollieOs3SerialTests : IDisposable
 
     // ── Controller ──
 
-    /// <summary>Records writes from the sender thread; <see cref="Block"/> holds every write until <see cref="Release"/> or Dispose.</summary>
+    /// <summary>Records writes. <see cref="Block"/> holds a write until <see cref="Release"/> or Dispose; <see cref="HoldDispose"/> holds Dispose until <see cref="ReleaseDispose"/>.</summary>
     private sealed class FakeLink : INollieLink
     {
         private readonly object _lock = new();
         private readonly List<byte[]> _writes = new();
         private readonly ManualResetEventSlim _open = new(true);
+        private readonly ManualResetEventSlim _disposeOpen = new(true);
 
         public FakeLink(string path, string? serial) { Path = path; Serial = serial; }
         public string Path { get; }
         public string? Serial { get; }
         public volatile bool WriteResult = true;
-        public volatile bool Disposed;
-        public TimeSpan DisposeTakes = TimeSpan.Zero;
+        public Exception? WriteThrows;
+        public Action? DuringWrite;
+        public ManualResetEventSlim WriteEntered { get; } = new();
+        public ManualResetEventSlim DisposedEvent { get; } = new();
+        public bool Disposed => DisposedEvent.IsSet;
 
         public byte[][] Writes { get { lock (_lock) return _writes.ToArray(); } }
         public void ClearWrites() { lock (_lock) _writes.Clear(); }
         public void Block() => _open.Reset();
         public void Release() => _open.Set();
+        public void HoldDispose() => _disposeOpen.Reset();
+        public void ReleaseDispose() => _disposeOpen.Set();
 
         public bool Write(ReadOnlySpan<byte> data)
         {
             var copy = data.ToArray();
+            WriteEntered.Set();
+            if (WriteThrows is { } ex) throw ex;
+            DuringWrite?.Invoke();
             _open.Wait();
             lock (_lock) _writes.Add(copy);
             return WriteResult;
@@ -241,35 +250,27 @@ public class NollieOs3SerialTests : IDisposable
 
         public void Dispose()
         {
-            Thread.Sleep(DisposeTakes);
-            Disposed = true;
+            _disposeOpen.Wait();
+            DisposedEvent.Set();
             _open.Set();
-        }
-
-        public byte[][] WaitForWrites(int count)
-        {
-            var sw = Stopwatch.StartNew();
-            while (sw.Elapsed < TimeSpan.FromSeconds(5))
-            {
-                var writes = Writes;
-                if (writes.Length >= count) return writes;
-                Thread.Sleep(1);
-            }
-            return Writes;
         }
     }
 
-    private static void Settle() => Thread.Sleep(50);
+    /// <summary>Bounds a wait on a signal, so a regression fails the test rather than hanging it.</summary>
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
     private long _ticks = 1;
     private readonly List<TimeSpan> _sleeps = new();
 
-    private NollieController Serial(FakeLink link, NollieDevice spec)
+    /// <summary>A serial controller on the fake clock whose sends run only through <see cref="Send"/>, on the test thread.</summary>
+    private NollieController Serial(FakeLink link, NollieDevice spec, bool thread = false)
         => new(link, spec, () => Interlocked.Read(ref _ticks), s =>
         {
             lock (_sleeps) _sleeps.Add(s);
             Interlocked.Add(ref _ticks, (long)(s.TotalSeconds * Stopwatch.Frequency) + 1);
-        });
+        }, serialThread: thread);
+
+    private static bool Send(NollieController c) => c.SerialSender!.SendPending();
 
     [Fact]
     public void Channels_are_buffered_and_the_latch_sends_one_frame()
@@ -278,20 +279,21 @@ public class NollieOs3SerialTests : IDisposable
         using var c = Serial(link, Os3Eight);
         Assert.True(c.SendChannel(0, Rgb(26, 1)));
         Assert.True(c.SendChannel(3, Rgb(78, 50)));
-        Settle();
+        Assert.False(Send(c));
         Assert.Empty(link.Writes);
 
         Interlocked.Add(ref _ticks, Stopwatch.Frequency * 3);
         Assert.True(c.SendLatch());
+        Assert.True(Send(c));
+        Assert.False(Send(c));
 
         var frame = new byte[NollieProtocol.SerialFrameBytes(Os3Eight)];
         NollieProtocol.WriteSerialChannel(frame, Os3Eight, 0, Rgb(26, 1));
         NollieProtocol.WriteSerialChannel(frame, Os3Eight, 3, Rgb(78, 50));
         var expected = ReferenceBlockFrame(Os3Eight, frame, 0);
         // First frame goes out twice, the second after the board's wire time.
-        var writes = link.WaitForWrites(2);
-        Settle();
-        Assert.Equal(2, link.Writes.Length);
+        var writes = link.Writes;
+        Assert.Equal(2, writes.Length);
         Assert.All(writes, w => Assert.Equal(expected, w));
         TimeSpan sleep;
         lock (_sleeps) sleep = Assert.Single(_sleeps);
@@ -305,15 +307,14 @@ public class NollieOs3SerialTests : IDisposable
         using var c = Serial(link, Os3Eight);
         c.SendChannel(0, Rgb(3, 1));
         c.SendLatch();
-        link.WaitForWrites(2);
-        Settle();
+        Assert.True(Send(c));
+        Assert.Equal(2, link.Writes.Length);
         link.ClearWrites();
 
         Interlocked.Add(ref _ticks, Stopwatch.Frequency / 30);
         c.SendChannel(1, Rgb(3, 1));
         c.SendLatch();
-        link.WaitForWrites(1);
-        Settle();
+        Assert.True(Send(c));
         var single = Assert.Single(link.Writes);
         // The buffer was blanked: channel 0 not sent this tick is dark.
         Assert.All(single[1..64], b => Assert.Equal(0, b));
@@ -324,9 +325,25 @@ public class NollieOs3SerialTests : IDisposable
         Interlocked.Add(ref _ticks, Stopwatch.Frequency * 2 + Stopwatch.Frequency / 10);
         c.SendChannel(0, Rgb(3, 1));
         c.SendLatch();
-        link.WaitForWrites(2);
-        Settle();
+        Assert.True(Send(c));
         Assert.Equal(2, link.Writes.Length);
+    }
+
+    [Fact]
+    public void A_frame_posted_while_one_waits_replaces_it()
+    {
+        var link = new FakeLink("COM6", CustomerSerial);
+        using var c = Serial(link, Os3Eight);
+        c.SendChannel(0, Rgb(3, 1));
+        c.SendLatch();
+        c.SendChannel(0, Rgb(3, 200));
+        c.SendLatch();
+        Assert.True(Send(c));
+        Assert.False(Send(c));
+        var frame = new byte[NollieProtocol.SerialFrameBytes(Os3Eight)];
+        NollieProtocol.WriteSerialChannel(frame, Os3Eight, 0, Rgb(3, 200));
+        var expected = ReferenceBlockFrame(Os3Eight, frame, 0);
+        Assert.All(link.Writes, w => Assert.Equal(expected, w));
     }
 
     [Fact]
@@ -336,8 +353,9 @@ public class NollieOs3SerialTests : IDisposable
         using var c = Serial(link, Os3One);
         c.SendChannel(0, Rgb(40, 2));
         c.SendLatch();
-        var writes = link.WaitForWrites(2);
-        Assert.NotEmpty(writes);
+        Assert.True(Send(c));
+        var writes = link.Writes;
+        Assert.Equal(2, writes.Length);
         Assert.All(writes, w => Assert.Equal(3 * 64, w.Length));
     }
 
@@ -349,7 +367,7 @@ public class NollieOs3SerialTests : IDisposable
         Assert.False(c.SendStandalone(false, false, 1, 2, 3));
         Assert.False(c.Release(false, false, 1, 2, 3));
         Assert.False(c.SendLedCounts(new[] { 1, 2, 3, 4, 5, 6, 7, 8 }));
-        Settle();
+        Assert.False(Send(c));
         Assert.Empty(link.Writes);
         Assert.False(c.IsReleased);
     }
@@ -361,46 +379,100 @@ public class NollieOs3SerialTests : IDisposable
         using var c = Serial(link, Os3Eight);
         c.SendChannel(0, Rgb(3, 1));
         Assert.True(c.SendLatch());
-        link.WaitForWrites(2);
-        var sw = Stopwatch.StartNew();
-        while (c.ConsecutiveWriteFailures < 2 && sw.Elapsed < TimeSpan.FromSeconds(5)) Thread.Sleep(1);
+        Assert.True(Send(c));
         Assert.Equal(2, c.ConsecutiveWriteFailures);
+    }
+
+    [Fact]
+    public void A_write_that_throws_counts_as_a_failure_and_the_sender_keeps_going()
+    {
+        var link = new FakeLink("COM-throws", CustomerSerial) { WriteThrows = new InvalidOperationException("port gone") };
+        using var c = Serial(link, Os3Eight);
+        var warnings = new List<string>();
+        void Collect(string line) { if (line.Contains("COM-throws", StringComparison.Ordinal)) lock (warnings) warnings.Add(line); }
+        Nexus.Service.Platform.ServiceLog.LineWritten += Collect;
+        try
+        {
+            for (var i = 1; i <= 2; i++)
+            {
+                c.SendChannel(0, Rgb(3, 1));
+                c.SendLatch();
+                Assert.True(Send(c));
+                Assert.Equal(i, c.ConsecutiveWriteFailures);
+            }
+            link.WriteThrows = null;
+            c.SendChannel(0, Rgb(3, 1));
+            c.SendLatch();
+            Assert.True(Send(c));
+            Assert.Equal(0, c.ConsecutiveWriteFailures);
+            Assert.NotEmpty(link.Writes);
+        }
+        finally
+        {
+            Nexus.Service.Platform.ServiceLog.LineWritten -= Collect;
+        }
+        lock (warnings) Assert.Single(warnings);
+    }
+
+    [Fact]
+    public void A_write_that_finishes_after_the_detach_reports_nothing()
+    {
+        var link = new FakeLink("COM6", CustomerSerial) { WriteResult = false };
+        using var hub = new NollieHub();
+        var c = Serial(link, Os3Eight);
+        hub.Attach(c);
+        link.DuringWrite = () => hub.Detach(c.DeviceId);
+        c.SendChannel(0, Rgb(3, 1));
+        c.SendLatch();
+        Assert.True(Send(c));
+        Assert.Single(link.Writes);
+        Assert.Equal(0, c.ConsecutiveWriteFailures);
     }
 
     /// <summary>A board that stops reading blocks only its own sender: the frame writer, other Nollies and the detach go on.</summary>
     [Fact]
     public void A_stalled_serial_board_delays_neither_other_controllers_nor_its_detach()
     {
-        var link = new FakeLink("COM6", CustomerSerial) { DisposeTakes = TimeSpan.FromSeconds(2) };
+        var link = new FakeLink("COM6", CustomerSerial);
         link.Block();
+        link.HoldDispose();
         var hidSpec = NollieProtocol.Lookup(0x16D5, 0x2A08)!;
         var hid = new NollieLightingDeviceProviderTests.FakeHidDevice(0x16D5, 0x2A08, "hid-path", "OLD");
         using var hub = new NollieHub();
-        var stalled = Serial(link, Os3Eight);
+        var stalled = Serial(link, Os3Eight, thread: true);
         hub.Attach(stalled);
         hub.Attach(new NollieController(hid, hidSpec));
 
-        var sw = Stopwatch.StartNew();
-        for (var tick = 0; tick < 10; tick++)
-        {
-            foreach (var c in hub.Controllers)
-            {
-                Assert.True(c.SendChannel(0, Rgb(21, tick)));
-                Assert.True(c.SendLatch());
-            }
-        }
-        Assert.True(sw.ElapsedMilliseconds < 500, $"ten ticks took {sw.ElapsedMilliseconds} ms");
-        Assert.Equal(20, hid.Writes.Count);
+        stalled.SendChannel(0, Rgb(21, 0));
+        stalled.SendLatch();
+        Assert.True(link.WriteEntered.Wait(Bound));
 
-        sw.Restart();
-        hub.Detach(stalled.DeviceId);
-        Assert.True(sw.ElapsedMilliseconds < 500, $"detach took {sw.ElapsedMilliseconds} ms");
+        var ticks = System.Threading.Tasks.Task.Run(() =>
+        {
+            for (var tick = 0; tick < 10; tick++)
+            {
+                foreach (var c in hub.Controllers)
+                {
+                    Assert.True(c.SendChannel(0, Rgb(21, tick)));
+                    Assert.True(c.SendLatch());
+                }
+            }
+        });
+        Assert.True(ticks.Wait(Bound));
+        Assert.Equal(20, hid.Writes.Count);
+        Assert.Empty(link.Writes);
+
+        var detach = System.Threading.Tasks.Task.Run(() => hub.Detach(stalled.DeviceId));
+        Assert.True(detach.Wait(Bound));
         Assert.False(stalled.IsAttached);
         Assert.False(stalled.SendLatch());
+        Assert.False(link.Disposed);
+        Assert.True(hub.IsClosing("COM6"));
 
-        sw.Restart();
-        while (!link.Disposed && sw.Elapsed < TimeSpan.FromSeconds(10)) Thread.Sleep(10);
+        link.ReleaseDispose();
+        Assert.True(stalled.Closed.Wait(Bound));
         Assert.True(link.Disposed);
+        Assert.False(hub.IsClosing("COM6"));
     }
 
     [Fact]
@@ -640,10 +712,57 @@ public class NollieOs3SerialTests : IDisposable
         _ports.Present.Clear();
         worker.Tick();
         Assert.Empty(_hub.Controllers);
-        var link = _ports.Links["COM6"];
-        var sw = Stopwatch.StartNew();
-        while (!link.Disposed && sw.Elapsed < TimeSpan.FromSeconds(5)) Thread.Sleep(1);
-        Assert.True(link.Disposed);
+        Assert.True(_ports.Links["COM6"].DisposedEvent.Wait(Bound));
+    }
+
+    [Fact]
+    public void A_board_detached_for_failed_writes_is_not_reopened_until_its_port_has_closed()
+    {
+        PlugOs3Eight();
+        var link = new FakeLink("COM6", CustomerSerial) { WriteResult = false };
+        var c = Serial(link, Os3Eight);
+        _hub.Attach(c);
+        var worker = Worker();
+        worker.Tick();
+        Assert.Empty(_ports.Links);
+
+        for (var i = 0; i < 2; i++)
+        {
+            c.SendChannel(0, Rgb(3, 1));
+            c.SendLatch();
+            Assert.True(Send(c));
+        }
+        Assert.Equal(3, c.ConsecutiveWriteFailures);
+        link.HoldDispose();
+        worker.Tick();
+        Assert.Empty(_hub.Controllers);
+
+        worker.Tick();
+        Assert.Empty(_ports.Links);
+        Assert.Empty(_hub.Controllers);
+
+        link.ReleaseDispose();
+        Assert.True(c.Closed.Wait(Bound));
+        worker.Tick();
+        Assert.Equal("COM6", Assert.Single(_hub.Controllers).Path);
+        Assert.True(_ports.Links.ContainsKey("COM6"));
+    }
+
+    [Fact]
+    public void A_board_that_leaves_and_returns_without_a_port_starts_its_settle_count_over()
+    {
+        PlugOs3Eight();
+        var entries = _bus.Entries.ToList();
+        _ports.Present.Clear();
+        var worker = Worker();
+        for (var i = 0; i < NollieConnectionWorker.NoPortSettleReconciles + 2; i++) worker.Tick();
+        Assert.Equal(NollieConnectionWorker.NoPortSettleReconciles, _ports.FindCalls.Count);
+
+        _bus.Entries.Clear();
+        worker.Tick();
+        _bus.Entries.AddRange(entries);
+        for (var i = 0; i < NollieConnectionWorker.NoPortSettleReconciles + 2; i++) worker.Tick();
+        Assert.Equal(2 * NollieConnectionWorker.NoPortSettleReconciles, _ports.FindCalls.Count);
     }
 
     [Fact]
@@ -789,6 +908,31 @@ public class NollieOs3SerialTests : IDisposable
         Assert.All(counts.Keys, k => Assert.StartsWith(id + ":", k, StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("layout")]
+    [InlineData("chain")]
+    [InlineData("partition")]
+    public void A_saved_id_found_only_in_layouts_chains_or_partitions_sets_the_casing(string kind)
+    {
+        const string savedSerial = "cdab66f246be795c";
+        var key = $"nollie-s-{savedSerial}:ch0";
+        _store.Update(s =>
+        {
+            switch (kind)
+            {
+                case "layout": s.Lighting.DeviceLayouts[key] = new DeviceLayout(); break;
+                case "chain": s.Devices.PortChains[key] = new List<ChainEntry>(); break;
+                default: s.Devices.ZonePartitions[key] = new List<ZoneDef>(); break;
+            }
+        });
+        _bus.Entries.Add(new UsbDeviceEntry { VendorId = 0x3A59, ProductId = 0x2A08, Serial = CustomerSerial });
+        _ports.Present.Add((0x3A59, 0x2A08, new NollieSerialPortInfo("COM6", CustomerSerial)));
+
+        Worker().Tick();
+
+        Assert.Equal($"nollie-s-{savedSerial}", Assert.Single(_hub.Controllers).DeviceId);
+    }
+
     [Fact]
     public void Opening_a_port_that_is_not_there_returns_null()
     {
@@ -801,11 +945,9 @@ public class NollieOs3SerialTests : IDisposable
     {
         var id = $"nollie-s-{CustomerSerial}";
         _store.Update(s => s.Devices.ZoneLedCounts[$"{id}:ch0"] = 26);
-        PlugOs3Eight();
-        Worker().Tick();
-        var link = _ports.Links["COM6"];
-        link.WaitForWrites(0);
-        link.ClearWrites();
+        var link = new FakeLink("COM6", CustomerSerial);
+        var c = Serial(link, Os3Eight);
+        _hub.Attach(c);
 
         var provider = new NollieLightingDeviceProvider(_hub, _store, new Np50IdentifyTracker());
         var engine = new LightingEngine();
@@ -819,14 +961,14 @@ public class NollieOs3SerialTests : IDisposable
         var writer = new NollieLightingFrameWriter(engine, _hub, _store, new Np50IdentifyTracker());
 
         // First frame twice, then one per tick.
-        writer.Tick();
-        link.WaitForWrites(2);
-        writer.Tick();
-        link.WaitForWrites(3);
-        writer.Tick();
-        var writes = link.WaitForWrites(4);
-        Settle();
-        Assert.Equal(4, link.Writes.Length);
+        for (var tick = 0; tick < 3; tick++)
+        {
+            Interlocked.Add(ref _ticks, Stopwatch.Frequency / 30);
+            writer.Tick();
+            Assert.True(Send(c));
+        }
+        var writes = link.Writes;
+        Assert.Equal(4, writes.Length);
         var last = writes[^1];
         Assert.Equal(49 * 64, last.Length);
         Assert.Equal(new byte[] { 0, 20, 10, 30 }, last[..4]);

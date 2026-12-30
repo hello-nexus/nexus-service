@@ -32,7 +32,7 @@ public sealed class NollieSerialPorts : INollieSerialPorts
         var result = new List<NollieSerialPortInfo>();
         // Compile-time: a published binary carries only its own OS's discovery.
 #if LINUX
-            foreach (var m in Hyte.LinuxSerialDiscovery.Find(vendorId, productId))
+            foreach (var m in Hyte.LinuxSerialDiscovery.FindOrThrow(vendorId, productId))
                 result.Add(new NollieSerialPortInfo(m.PortName, m.Serial));
 #elif MACOS
             foreach (var (port, serial) in Nexus.Service.Devices.Detection.MacUsbEnumerator.FindSerialPorts(vendorId, productId))

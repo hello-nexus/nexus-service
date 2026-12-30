@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 using Nexus.Service.Peripherals.Hid;
 
 namespace Nexus.Service.Peripherals.Nollie;
@@ -20,6 +21,7 @@ public sealed class NollieController : IDisposable
     private readonly byte[] _serialFrame = Array.Empty<byte>();
     private int _serialFirstChannelLeds;
     private readonly NollieSerialSender? _serialSender;
+    private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public NollieController(IHidDevice device, NollieDevice spec)
         : this(new HidNollieLink(device), spec)
@@ -27,7 +29,8 @@ public sealed class NollieController : IDisposable
     }
 
     /// <param name="clock">Stopwatch ticks; tests pass their own with <paramref name="sleep"/>.</param>
-    public NollieController(INollieLink device, NollieDevice spec, Func<long>? clock = null, Action<TimeSpan>? sleep = null)
+    /// <param name="serialThread">False leaves serial sends to <see cref="SerialSender"/>.SendPending, for tests that step them.</param>
+    public NollieController(INollieLink device, NollieDevice spec, Func<long>? clock = null, Action<TimeSpan>? sleep = null, bool serialThread = true)
     {
         _device = device;
         Spec = spec;
@@ -42,7 +45,7 @@ public sealed class NollieController : IDisposable
             case NollieTransport.Serial:
                 _report = new byte[NollieProtocol.SerialPacketCapacity(spec)];
                 _serialFrame = new byte[NollieProtocol.SerialFrameBytes(spec)];
-                _serialSender = new NollieSerialSender(device, spec, clock ?? Stopwatch.GetTimestamp, sleep ?? Thread.Sleep, NoteSerialWrite);
+                _serialSender = new NollieSerialSender(device, spec, clock ?? Stopwatch.GetTimestamp, sleep ?? Thread.Sleep, NoteWrite, serialThread);
                 break;
             default:
                 _report = new byte[NollieProtocol.ChunkedReportSize];
@@ -51,6 +54,11 @@ public sealed class NollieController : IDisposable
     }
 
     public NollieDevice Spec { get; }
+
+    internal NollieSerialSender? SerialSender => _serialSender;
+
+    /// <summary>Completes once the link is closed, which for a serial port is on the thread pool after <see cref="Dispose"/>.</summary>
+    internal Task Closed => _closed.Task;
     public string Serial { get; }
     public string Path { get; }
 
@@ -161,12 +169,6 @@ public sealed class NollieController : IDisposable
         return true;
     }
 
-    private void NoteSerialWrite(bool ok)
-    {
-        if (Volatile.Read(ref _disposed)) return;
-        NoteWrite(ok);
-    }
-
     /// <summary>
     /// Tells the firmware what to run on its own: a colour to hold, or its
     /// built-in effect. False when this firmware takes none.
@@ -251,11 +253,16 @@ public sealed class NollieController : IDisposable
             {
                 // Closed off the caller's thread: the sender may still be inside a write on this port.
                 _serialSender.Dispose();
-                ThreadPool.QueueUserWorkItem(static l => l.Dispose(), link, preferLocal: false);
+                ThreadPool.QueueUserWorkItem(static s =>
+                {
+                    try { s.link.Dispose(); }
+                    finally { s.closed.TrySetResult(); }
+                }, (link, closed: _closed), preferLocal: false);
             }
             else
             {
-                _device?.Dispose();
+                try { _device?.Dispose(); }
+                finally { _closed.TrySetResult(); }
             }
             _device = null;
         }
@@ -268,6 +275,7 @@ public sealed class NollieHub : IDisposable
     private readonly object _lock = new();
     private readonly Dictionary<string, NollieController> _controllers = new(StringComparer.Ordinal);
     private NollieController[] _snapshot = Array.Empty<NollieController>();
+    private readonly List<NollieController> _closing = new();
     private bool _disposed;
 
     public bool IsConnected
@@ -291,6 +299,20 @@ public sealed class NollieHub : IDisposable
         }
     }
 
+    /// <summary>True while a detached controller on this path has not finished closing its port, which a reopen would fail on.</summary>
+    public bool IsClosing(string path)
+    {
+        lock (_lock)
+        {
+            _closing.RemoveAll(static c => c.Closed.IsCompleted);
+            foreach (var c in _closing)
+            {
+                if (string.Equals(c.Path, path, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+    }
+
     /// <summary>
     /// Adds a controller. An id already held by a DIFFERENT path means two
     /// units share a serial, so the newcomer falls back to its path-derived id
@@ -304,14 +326,14 @@ public sealed class NollieHub : IDisposable
             {
                 if (string.Equals(existing.Path, controller.Path, StringComparison.OrdinalIgnoreCase))
                 {
-                    existing.Dispose();
+                    Close(existing);
                 }
                 else
                 {
                     controller.UsePathDerivedId();
                     if (_controllers.TryGetValue(controller.DeviceId, out var samePath))
                     {
-                        samePath.Dispose();
+                        Close(samePath);
                     }
                 }
             }
@@ -327,8 +349,8 @@ public sealed class NollieHub : IDisposable
         {
             if (_controllers.Remove(deviceId, out var controller))
             {
+                Close(controller);
                 Nexus.Service.Lighting.LightingWriteHealth.Shared.Forget(deviceId, deviceLeft);
-                controller.Dispose();
                 Resnapshot();
             }
         }
@@ -340,8 +362,8 @@ public sealed class NollieHub : IDisposable
         {
             foreach (var c in _controllers.Values)
             {
+                Close(c);
                 Nexus.Service.Lighting.LightingWriteHealth.Shared.Forget(c.DeviceId, deviceLeft);
-                c.Dispose();
             }
             _controllers.Clear();
             Resnapshot();
@@ -354,6 +376,13 @@ public sealed class NollieHub : IDisposable
         {
             return _controllers.TryGetValue(deviceId, out var c) ? c : null;
         }
+    }
+
+    /// <summary>Disposes before any Forget, so no write outcome lands after the key is dropped. Caller holds _lock.</summary>
+    private void Close(NollieController controller)
+    {
+        controller.Dispose();
+        if (!controller.Closed.IsCompleted) _closing.Add(controller);
     }
 
     // Caller holds _lock.
@@ -373,8 +402,8 @@ public sealed class NollieHub : IDisposable
             _disposed = true;
             foreach (var c in _controllers.Values)
             {
-                Nexus.Service.Lighting.LightingWriteHealth.Shared.Forget(c.DeviceId, deviceLeft: false);
                 c.Dispose();
+                Nexus.Service.Lighting.LightingWriteHealth.Shared.Forget(c.DeviceId, deviceLeft: false);
             }
             _controllers.Clear();
             Volatile.Write(ref _snapshot, Array.Empty<NollieController>());

@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Threading;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Peripherals.Nollie;
 
@@ -24,6 +25,7 @@ internal sealed class NollieSerialSender : IDisposable
     private int _pendingFirstChannelLeds;
     private bool _hasPending;
     private volatile bool _stopped;
+    private bool _failureLogged;
 
     // Sender thread only.
     private bool _frameSent;
@@ -31,8 +33,9 @@ internal sealed class NollieSerialSender : IDisposable
     private long _nextFrameAt;
 
     /// <param name="clock">Stopwatch ticks.</param>
-    /// <param name="onWrite">Outcome of every port write, on the sender thread; never called after <see cref="Dispose"/>.</param>
-    public NollieSerialSender(INollieLink link, NollieDevice spec, Func<long> clock, Action<TimeSpan> sleep, Action<bool> onWrite)
+    /// <param name="onWrite">Outcome of every port write, on the sender thread; never called once <see cref="Dispose"/> has returned.</param>
+    /// <param name="startThread">False leaves sending to <see cref="SendPending"/> on the caller's thread.</param>
+    public NollieSerialSender(INollieLink link, NollieDevice spec, Func<long> clock, Action<TimeSpan> sleep, Action<bool> onWrite, bool startThread = true)
     {
         _link = link;
         _spec = spec;
@@ -41,7 +44,7 @@ internal sealed class NollieSerialSender : IDisposable
         _onWrite = onWrite;
         _pending = new byte[NollieProtocol.SerialPacketCapacity(spec)];
         _sending = new byte[_pending.Length];
-        new Thread(Run) { IsBackground = true, Name = $"nollie-serial {link.Path}" }.Start();
+        if (startThread) new Thread(Run) { IsBackground = true, Name = $"nollie-serial {link.Path}" }.Start();
     }
 
     /// <summary>Queues a packed frame; returns at once.</summary>
@@ -58,22 +61,60 @@ internal sealed class NollieSerialSender : IDisposable
         }
     }
 
+    /// <summary>Sends the waiting frame on the caller's thread; false when none waits.</summary>
+    internal bool SendPending()
+    {
+        if (!TryTake(wait: false, out var length, out var firstChannelLeds)) return false;
+        SendGuarded(length, firstChannelLeds);
+        return true;
+    }
+
     private void Run()
     {
-        while (true)
+        while (TryTake(wait: true, out var length, out var firstChannelLeds))
+            SendGuarded(length, firstChannelLeds);
+    }
+
+    private bool TryTake(bool wait, out int length, out int firstChannelLeds)
+    {
+        lock (_gate)
         {
-            int length;
-            int firstChannelLeds;
-            lock (_gate)
-            {
-                while (!_hasPending && !_stopped) Monitor.Wait(_gate);
-                if (_stopped) return;
-                (_pending, _sending) = (_sending, _pending);
-                length = _pendingLength;
-                firstChannelLeds = _pendingFirstChannelLeds;
-                _hasPending = false;
-            }
+            while (wait && !_hasPending && !_stopped) Monitor.Wait(_gate);
+            length = _pendingLength;
+            firstChannelLeds = _pendingFirstChannelLeds;
+            if (_stopped || !_hasPending) return false;
+            (_pending, _sending) = (_sending, _pending);
+            _hasPending = false;
+            return true;
+        }
+    }
+
+    /// <summary>A throw counts as a failed write, so the thread keeps running and the board still reaches its detach.</summary>
+    private void SendGuarded(int length, int firstChannelLeds)
+    {
+        try
+        {
             Send(length, firstChannelLeds);
+        }
+        catch (Exception ex)
+        {
+            if (!_failureLogged)
+            {
+                _failureLogged = true;
+                ServiceLog.Warn($"[nollie] {_link.Path} send failed ({ex.GetType().Name}: {ex.Message})");
+            }
+            // A throw from the report itself must not end the thread either.
+            try { Report(false); }
+            catch { }
+        }
+    }
+
+    /// <summary>Under the gate, so a <see cref="Dispose"/> that returned has seen the last report.</summary>
+    private void Report(bool ok)
+    {
+        lock (_gate)
+        {
+            if (!_stopped) _onWrite(ok);
         }
     }
 
@@ -91,9 +132,7 @@ internal sealed class NollieSerialSender : IDisposable
             var wait = _nextFrameAt - _clock();
             if (wait > 0) _sleep(TimeSpan.FromSeconds((double)wait / Stopwatch.Frequency));
             _nextFrameAt = _clock() + wireTicks;
-            var ok = _link.Write(_sending.AsSpan(0, length));
-            if (_stopped) return;
-            _onWrite(ok);
+            Report(_link.Write(_sending.AsSpan(0, length)));
         }
         _lastFrameAt = _clock();
         _frameSent = true;
