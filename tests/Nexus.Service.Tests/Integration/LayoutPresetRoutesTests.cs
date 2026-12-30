@@ -347,6 +347,168 @@ public sealed class LayoutPresetRoutesTests : IClassFixture<StubDeviceHostFactor
         Assert.Equal(secondId, stored.Lighting.ActiveLayoutPresetId);
     }
 
+    // ---- No preset active: save the live setup first ----
+
+    private async Task<string> CreateWithLayout(string name, string device)
+    {
+        Store.Update(s =>
+        {
+            s.Lighting.DeviceLayouts.Clear();
+            s.Lighting.DeviceLayouts[device] = new DeviceLayout { X = 1, Y = 2, W = 30, H = 20 };
+        });
+        var res = await _client.PostAsync("/devices/lighting-devices/layout-presets", Json("{\"name\":\"" + name + "\"}"));
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        return Store.Load().Lighting.ActiveLayoutPresetId!;
+    }
+
+    private async Task<byte[]> ExportThenDelete(string name)
+    {
+        var id = await CreateWithLayout(name, "dev-src");
+        var bytes = await _client.GetByteArrayAsync($"/devices/lighting-devices/layout-presets/{id}/export");
+        Assert.Equal(HttpStatusCode.OK, (await _client.DeleteAsync($"/devices/lighting-devices/layout-presets/{id}")).StatusCode);
+        Assert.Null(Store.Load().Lighting.ActiveLayoutPresetId);
+        return bytes;
+    }
+
+    [Fact]
+    public async Task Import_with_no_preset_active_saves_the_live_setup_first()
+    {
+        var file = await ExportThenDelete("Src");
+        Store.Update(s =>
+        {
+            s.Lighting.DeviceLayouts.Clear();
+            s.Lighting.DeviceLayouts["dev-live"] = new DeviceLayout { X = 7, Y = 8, W = 40, H = 30 };
+        });
+
+        var res = await _client.PostAsync("/devices/lighting-devices/layout-presets/import?liveName=Mine", new ByteArrayContent(file));
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var lighting = Store.Load().Lighting;
+        Assert.Equal(2, lighting.LayoutPresets.Count);
+        var live = Assert.Single(lighting.LayoutPresets, p => p.Name == "Mine");
+        Assert.True(live.Layouts.ContainsKey("dev-live"));
+        var imported = Assert.Single(lighting.LayoutPresets, p => p.Name == "Src");
+        Assert.Equal(imported.Id, lighting.ActiveLayoutPresetId);
+    }
+
+    [Fact]
+    public async Task Import_with_no_preset_active_and_no_name_saves_Preset_N()
+    {
+        var file = await ExportThenDelete("Src");
+
+        var res = await _client.PostAsync("/devices/lighting-devices/layout-presets/import", new ByteArrayContent(file));
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Contains(Store.Load().Lighting.LayoutPresets, p => p.Name == "Preset 1");
+    }
+
+    [Fact]
+    public async Task Import_with_a_preset_active_saves_nothing_extra()
+    {
+        var file = await ExportThenDelete("Src");
+        await CreateWithLayout("Kept", "dev-kept");
+
+        var res = await _client.PostAsync("/devices/lighting-devices/layout-presets/import?liveName=Mine", new ByteArrayContent(file));
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal(new[] { "Kept", "Src" }, Store.Load().Lighting.LayoutPresets.Select(p => p.Name));
+    }
+
+    [Fact]
+    public async Task Import_with_no_preset_active_is_refused_when_the_live_save_would_pass_the_cap()
+    {
+        var file = await ExportThenDelete("Src");
+        Store.Update(s =>
+        {
+            for (var i = 0; i < 9; i++)
+            {
+                s.Lighting.LayoutPresets.Add(new LayoutPreset { Id = "p" + i, Name = "P" + i });
+            }
+            s.Lighting.ActiveLayoutPresetId = null;
+            s.Lighting.DeviceLayouts["dev-live"] = new DeviceLayout { X = 7, Y = 8, W = 40, H = 30 };
+        });
+
+        var res = await _client.PostAsync("/devices/lighting-devices/layout-presets/import", new ByteArrayContent(file));
+
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        var lighting = Store.Load().Lighting;
+        Assert.Equal(9, lighting.LayoutPresets.Count);
+        Assert.True(lighting.DeviceLayouts.ContainsKey("dev-live"));
+    }
+
+    [Fact]
+    public async Task Create_with_no_preset_active_saves_the_live_setup_under_the_typed_name()
+    {
+        Store.Update(s => s.Lighting.DeviceLayouts["dev-live"] = new DeviceLayout { X = 7, Y = 8, W = 40, H = 30 });
+
+        var res = await _client.PostAsync("/devices/lighting-devices/layout-presets", Json("""{"name":"Renamed","fresh":true}"""));
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var preset = Assert.Single(Store.Load().Lighting.LayoutPresets);
+        Assert.Equal("Renamed", preset.Name);
+        Assert.True(preset.Layouts.ContainsKey("dev-live"));
+        Assert.Equal(preset.Id, Store.Load().Lighting.ActiveLayoutPresetId);
+    }
+
+    // ---- DELETE the active preset loads a neighbor ----
+
+    private async Task<(string A, string B, string C)> ThreePresets()
+    {
+        var a = await CreateWithLayout("A", "dev-a");
+        var b = await CreateWithLayout("B", "dev-b");
+        var c = await CreateWithLayout("C", "dev-c");
+        return (a, b, c);
+    }
+
+    private async Task Activate(string id) =>
+        Assert.Equal(HttpStatusCode.OK, (await _client.PostAsync($"/devices/lighting-devices/layout-presets/{id}/activate", null)).StatusCode);
+
+    [Fact]
+    public async Task Delete_active_middle_preset_loads_the_next_one()
+    {
+        var (_, b, c) = await ThreePresets();
+        await Activate(b);
+
+        var res = await _client.DeleteAsync($"/devices/lighting-devices/layout-presets/{b}");
+
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Equal(c, doc.RootElement.GetProperty("activeId").GetString());
+        var lighting = Store.Load().Lighting;
+        Assert.Equal(c, lighting.ActiveLayoutPresetId);
+        Assert.True(lighting.DeviceLayouts.ContainsKey("dev-c"));
+        Assert.False(lighting.DeviceLayouts.ContainsKey("dev-b"));
+    }
+
+    [Fact]
+    public async Task Delete_active_last_preset_loads_the_previous_one()
+    {
+        var (_, b, c) = await ThreePresets();
+
+        var res = await _client.DeleteAsync($"/devices/lighting-devices/layout-presets/{c}");
+
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Equal(b, doc.RootElement.GetProperty("activeId").GetString());
+        Assert.True(Store.Load().Lighting.DeviceLayouts.ContainsKey("dev-b"));
+    }
+
+    [Fact]
+    public async Task Delete_active_preset_with_lighting_off_is_refused_while_others_remain()
+    {
+        Store.Update(s =>
+        {
+            s.Features.Lighting = false;
+            s.Lighting.LayoutPresets.Add(new LayoutPreset { Id = "a", Name = "A" });
+            s.Lighting.LayoutPresets.Add(new LayoutPreset { Id = "b", Name = "B" });
+            s.Lighting.ActiveLayoutPresetId = "a";
+        });
+
+        var res = await _client.DeleteAsync("/devices/lighting-devices/layout-presets/a");
+
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        Assert.Equal(2, Store.Load().Lighting.LayoutPresets.Count);
+        Assert.Equal("a", Store.Load().Lighting.ActiveLayoutPresetId);
+    }
+
     // ---- PUT /active ----
 
     [Fact]

@@ -247,10 +247,12 @@ public static class DeckRoutes
                     return;
                 }
 
-                s.StreamDeck.Presets.RemoveAll(p => p.Id == id);
-                if (inUse && s.StreamDeck.Presets.Count > 0)
+                var index = s.StreamDeck.Presets.IndexOf(preset);
+                s.StreamDeck.Presets.RemoveAt(index);
+                var nextIndex = Nexus.Service.Profiles.PresetListRules.NextAfterDelete(index, s.StreamDeck.Presets.Count);
+                if (inUse && nextIndex >= 0)
                 {
-                    var fallbackId = s.StreamDeck.Presets[0].Id;
+                    var fallbackId = s.StreamDeck.Presets[nextIndex].Id;
                     foreach (var (instanceId, instance) in s.StreamDeck.Instances)
                     {
                         if (instance.ActivePresetId == id)
@@ -379,7 +381,7 @@ public static class DeckRoutes
         }).LocalhostOnly();
 
         app.MapPost("/deck/presets/import", async (
-            HttpContext ctx, IConfigStore store, MultiplexHub hub, DeckImageStore images, DeckPresetCatalog catalog, ListedAppIds listed) =>
+            HttpContext ctx, TokenService tokens, IConfigStore store, MultiplexHub hub, DeckImageStore images, DeckPresetCatalog catalog, ListedAppIds listed) =>
         {
             var bodySize = ctx.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
             if (bodySize is { IsReadOnly: false })
@@ -418,10 +420,10 @@ public static class DeckRoutes
                 return RemoteAssistRequest.RefuseOsAction();
             }
 
-            var allowPrivileged = ctx.Request.Query["allowPrivileged"] == "1";
-            if (!allowPrivileged && DeckLayoutPolicy.PrivilegedActions(manifest.Deck, listed.Snapshot()).Any())
+            var isListed = listed.Snapshot();
+            if (DeckImportPrivilege.Check(ctx, tokens, DeckLayoutPolicy.PrivilegedActions(manifest.Deck, isListed), out var dropPrivileged) is { } refusal)
             {
-                return Results.Json(ApiResponse.Fail("deck_action_requires_desktop"), AppJsonContext.Default.ApiResponse, statusCode: 403);
+                return refusal;
             }
 
             var trimmedName = manifest.Name.Trim();
@@ -464,6 +466,10 @@ public static class DeckRoutes
                 var deck = DeckConfigNavigation.DeepCopyConfig(manifest.Deck);
                 DeckPlatformKeys.ApplyHost(deck, OperatingSystem.IsMacOS());
                 DeckPanelPageTargets.ClearDuplicates(deck);
+                if (dropPrivileged)
+                {
+                    DeckLayoutPolicy.StripPrivileged(deck, isListed);
+                }
                 created = new DeckPreset
                 {
                     Id = DeckModesMigration.NewPresetId(),
@@ -668,7 +674,7 @@ public static class DeckRoutes
         });
     }
 
-    private static void BroadcastPresetsChanged(MultiplexHub hub, IConfigStore store)
+    internal static void BroadcastPresetsChanged(MultiplexHub hub, IConfigStore store)
     {
         var presets = store.Load().StreamDeck.Presets.Select(ToSummary).ToList();
         PanelTopics.BroadcastDeck(hub, new DeckChangedFrame { Kind = "presets", Presets = presets });
