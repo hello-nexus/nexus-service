@@ -148,6 +148,30 @@ public class ZMatricesTouchTests
     }
 
     [Fact]
+    public void Lmk100_taps_on_firmware_1_0_3_land_where_they_were_tapped_at_rotation_0()
+    {
+        // Captured off an LMK100 on firmware 1.0.3 streamed at rotation 0: top-left, top-right, bottom-right, bottom-left, center.
+        var taps = new[]
+        {
+            "AE5A030200BE01E00500018B00340110", "AE5A030200D401E0050001B804C601BF", "AE5A030200EF01E00500002F04CB011F",
+            "AE5A0302000E01E00500003C00170135", "AE5A0302002701E0050000E0026901BC",
+        };
+        var parser = new ZMatricesTouchParser();
+        var output = new List<PanelTouchReport>();
+
+        foreach (var tap in taps)
+        {
+            parser.Decode(Convert.FromHexString(tap), 1280, 440, output);
+        }
+
+        Assert.Equal(taps.Length, output.Count);
+        Assert.All(output, r => Assert.True(r.Mapped));
+        var onContent = output.ConvertAll(r => Nexus.Service.Peripherals.PixelFormats.BgraOrientation.MapToSource(
+            r.X, r.Y, 1280, 440, Nexus.Service.Panel.PanelRotation.DefaultFor(new() { Family = ZMatricesModel.Lmk100.HandlerId, Surface = "lcd-wide", CssWidth = 1280, CssHeight = 440 }), mirror: false));
+        Assert.Equal(new[] { (52, 77), (1222, 36), (1227, 396), (23, 384), (617, 234) }, onContent);
+    }
+
+    [Fact]
     public void An_unknown_v2_family_version_is_dropped()
     {
         var parser = new ZMatricesTouchParser();

@@ -55,7 +55,11 @@ public sealed class ZMatricesPanelDriver : IBulkPanelDriver
 
     public bool NeedsHidChannel => false;
 
-    /// <summary>The glass returns to its own animation 10-16 s after the last frame.</summary>
+    /// <summary>
+    /// The glass returns to its own animation 10-16 s after the last frame. LMK100 firmware 1.0.3 turns the
+    /// backlight off 5 s after the last shown picture and applies a new level only while pictures show,
+    /// so this resend is what lights it after a wake from 0.
+    /// </summary>
     public int KeepaliveMs => 1000;
 
     public bool SupportsBrightness => true;
