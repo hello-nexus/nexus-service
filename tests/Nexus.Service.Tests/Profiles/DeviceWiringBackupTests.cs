@@ -196,6 +196,116 @@ public class DeviceWiringBackupTests
         Assert.Equal("Lancool 217", live.Devices.AppliedMappings[WiringFixture.Lancool + ":lancool217"].Name);
     }
 
+    private static DeviceWiring FileWithHeaderAndKeyboard()
+    {
+        var wired = WiringFixture.Wired();
+        WiringFixture.AddKeyboardWiring(wired.Devices);
+        wired.Devices.LedGroups[WiringFixture.Keyboard] = [new MappingGroup { Name = "From file" }];
+        return CaptureOf(wired);
+    }
+
+    [Fact]
+    public void Only_unwired_fills_a_seeded_header_and_keeps_a_device_with_any_wiring()
+    {
+        foreach (var header in WiringFixture.Headers())
+        {
+            Nexus.Service.Lighting.Zones.ZoneSeedCounts.Note(header.DeviceId, 60);
+        }
+        var live = WiringFixture.PriorState();
+        WiringFixture.AddKeyboardWiring(live.Devices);
+
+        var result = DeviceWiringBackup.Restore(live, FileWithHeaderAndKeyboard(), WiringFixture.Presence(live), keepLayouts: false, onlyUnwired: true);
+
+        Assert.Equal(4, result.Restored);
+        Assert.Equal([WiringFixture.Keyboard], result.Kept);
+        Assert.Equal([WiringFixture.AbsentHeader], result.Absent);
+        Assert.Equal(48, live.Devices.ZoneLedCounts[WiringFixture.Header]);
+        Assert.Equal(2, live.Devices.PortChains[WiringFixture.Header + ":seg0"].Count);
+        Assert.Equal(30, live.Devices.ZoneLedCounts[WiringFixture.Board + "-2"]);
+        Assert.Equal("WASD", Assert.Single(live.Devices.LedGroups[WiringFixture.Keyboard]).Name);
+    }
+
+    [Fact]
+    public void Only_unwired_keeps_a_hand_set_count_and_a_count_no_detection_seeded()
+    {
+        var live = WiringFixture.PriorState();
+        var handSet = WiringFixture.Board + "-2";
+        var neverSeeded = "openrgb-s-UNSEEDED0001-0";
+        Nexus.Service.Lighting.Zones.ZoneSeedCounts.Note(handSet, 60);
+        live.Devices.ZoneLedCounts[handSet] = 45;
+        live.Devices.ZoneLedCounts[neverSeeded] = 60;
+        var saved = WiringFixture.PriorState();
+        saved.Devices.ZoneLedCounts[handSet] = 30;
+        saved.Devices.ZoneLedCounts[neverSeeded] = 90;
+
+        var result = DeviceWiringBackup.Restore(live, CaptureOf(saved), WiringFixture.Presence(live, WiringFixture.Single("openrgb-s-UNSEEDED0001", neverSeeded, 60)),
+            keepLayouts: false, onlyUnwired: true);
+
+        Assert.Contains(handSet, result.Kept);
+        Assert.Contains("openrgb-s-UNSEEDED0001", result.Kept);
+        Assert.Equal(45, live.Devices.ZoneLedCounts[handSet]);
+        Assert.Equal(60, live.Devices.ZoneLedCounts[neverSeeded]);
+    }
+
+    [Fact]
+    public void Only_unwired_reads_a_nollie_port_at_its_own_seed_as_unwired()
+    {
+        // A Nollie seeds min(channel seed, port max): a 40-LED port seeds 40, not the OpenRGB 60.
+        const string Nollie = "nollie:NL16-SYNTH01";
+        var port = Nollie + ":ch1";
+        var other = Nollie + ":ch2";
+        Nexus.Service.Lighting.Zones.ZoneSeedCounts.Note(port, 40);
+        Nexus.Service.Lighting.Zones.ZoneSeedCounts.Note(other, 40);
+        var live = WiringFixture.PriorState();
+        live.Devices.ZoneLedCounts[port] = 40;
+        live.Devices.ZoneLedCounts[other] = 60;
+        var saved = WiringFixture.PriorState();
+        saved.Devices.ZoneLedCounts[port] = 32;
+        saved.Devices.ZoneLedCounts[other] = 20;
+        var presence = WiringFixture.Presence(live, WiringFixture.Single(port, port, 40), WiringFixture.Single(other, other, 40));
+
+        var result = DeviceWiringBackup.Restore(live, CaptureOf(saved), presence, keepLayouts: false, onlyUnwired: true);
+
+        Assert.Equal(32, live.Devices.ZoneLedCounts[port]);
+        Assert.Equal(60, live.Devices.ZoneLedCounts[other]);
+        Assert.Contains(other, result.Kept);
+    }
+
+    [Fact]
+    public void Only_unwired_fills_a_partitioned_file_onto_an_unwired_header_and_leaves_its_card_state_alone()
+    {
+        Nexus.Service.Lighting.Zones.ZoneSeedCounts.Note(WiringFixture.Header, 60);
+        var live = WiringFixture.PriorState();
+        live.Devices.LightingDevicePrefs[WiringFixture.Header] = new LightingDevicePreference { Brightness = 10 };
+        live.Lighting.DeviceLayouts[WiringFixture.Header] = new DeviceLayout { X = 222 };
+        live.Lighting.DevicePins[WiringFixture.Header] = new DevicePin { Effect = "fire" };
+
+        var result = DeviceWiringBackup.Restore(live, CaptureOf(WiringFixture.Wired()), WiringFixture.Presence(live), keepLayouts: false, onlyUnwired: true);
+
+        Assert.True(result.Restored > 0);
+        Assert.Equal(2, live.Devices.ZonePartitions[WiringFixture.Header].Count);
+        Assert.Equal(10, live.Devices.LightingDevicePrefs[WiringFixture.Header].Brightness);
+        Assert.Equal(222, live.Lighting.DeviceLayouts[WiringFixture.Header].X);
+        Assert.Equal("fire", live.Lighting.DevicePins[WiringFixture.Header].Effect);
+    }
+
+    [Fact]
+    public void Only_unwired_keeps_a_device_imported_before_detection_seeded_it()
+    {
+        // Seeds are noted per process on detection, so an import that runs first sees a count with no seed.
+        const string Late = "openrgb-s-LATESEED0001-0";
+        var live = WiringFixture.PriorState();
+        live.Devices.ZoneLedCounts[Late] = 60;
+        var saved = WiringFixture.PriorState();
+        saved.Devices.ZoneLedCounts[Late] = 24;
+
+        var result = DeviceWiringBackup.Restore(live, CaptureOf(saved), WiringFixture.Presence(live, WiringFixture.Single("openrgb-s-LATESEED0001", Late, 60)),
+            keepLayouts: false, onlyUnwired: true);
+
+        Assert.Contains("openrgb-s-LATESEED0001", result.Kept);
+        Assert.Equal(60, live.Devices.ZoneLedCounts[Late]);
+    }
+
     [Fact]
     public void Capture_copies_every_wiring_field_detached_from_the_live_settings()
     {
@@ -524,19 +634,30 @@ public sealed class DeviceWiringRoutesTests : IClassFixture<WiringHostFactory>
     }
 
     [Fact]
-    public async Task A_file_imported_as_a_new_profile_leaves_the_wiring_alone()
+    public async Task A_file_imported_as_a_new_profile_fills_only_devices_with_no_wiring_here()
     {
         var node = System.Text.Json.Nodes.JsonNode.Parse(await ExportAndDelete())!.AsObject();
         node["name"] = "Fresh" + Guid.NewGuid().ToString("N");
         ReinstalledPc();
+        // Detection seeded headers 0, 1 and 3; the user set header 2 by hand.
+        foreach (var header in WiringFixture.Headers())
+        {
+            Nexus.Service.Lighting.Zones.ZoneSeedCounts.Note(header.DeviceId, 60);
+        }
+        Store.Update(s => s.Devices.ZoneLedCounts[WiringFixture.Board + "-2"] = 45);
 
         var outcome = await Import(node.ToJsonString(), replace: false);
 
-        Assert.Equal("skipped_new_profile", outcome.GetProperty("outcome").GetString());
-
+        Assert.Equal("filled", outcome.GetProperty("outcome").GetString());
+        Assert.Equal(3, outcome.GetProperty("restored").GetInt32());
+        Assert.Equal(WiringFixture.Board + "-2", Assert.Single(outcome.GetProperty("kept").EnumerateArray()).GetString());
+        Assert.Equal(WiringFixture.AbsentHeader, Assert.Single(outcome.GetProperty("absent").EnumerateArray()).GetString());
         var d = Store.Load().Devices;
-        Assert.Equal(60, d.ZoneLedCounts[WiringFixture.Header]);
-        Assert.Empty(d.PortChains);
+        Assert.Equal(48, d.ZoneLedCounts[WiringFixture.Header]);
+        Assert.Equal(2, d.PortChains[WiringFixture.Header + ":seg0"].Count);
+        Assert.Equal("Ring fan", d.AppliedMappings[WiringFixture.Header + ":z0"].Name);
+        Assert.Equal(45, d.ZoneLedCounts[WiringFixture.Board + "-2"]);
+        Assert.Equal("WASD", Assert.Single(d.LedGroups[WiringFixture.Keyboard]).Name);
     }
 
     private const string OldCard = WiringFixture.Header + ":z0";

@@ -864,6 +864,24 @@ public static class DevicePinKinds
     public static bool IsKnown(string? kind) => kind is Static or Animate or Mirror or Media;
 }
 
+/// <summary>A Linux i2c device whose saved keys moved to its bus-less id.</summary>
+public sealed class SmbusMovedId
+{
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    /// <summary>The bus-numbered id the device had when its keys moved; its keys win over other bus numbers.</summary>
+    public string Origin { get; set; } = "";
+    /// <summary>The bus-numbered ids its keys were saved under when they moved.</summary>
+    public List<string>? MovedFrom { get; set; }
+    /// <summary>OpenRGB reported RAM: keys under other bus numbers merge, Origin's winning; any other device moves only keys under Origin or MovedFrom.</summary>
+    public bool Ram { get; set; }
+    /// <summary>Set once the id named several devices: the bus-numbered ids its keys were copied to.</summary>
+    public List<string>? CopiedTo { get; set; }
+
+    public SmbusMovedId Clone() => new() { Origin = Origin, MovedFrom = MovedFrom is null ? null : [.. MovedFrom], Ram = Ram, CopiedTo = CopiedTo is null ? null : [.. CopiedTo], ExtensionData = UnknownFields.Clone(ExtensionData) };
+}
+
 /// <summary>
 /// A device pinned to its own source instead of following the global mode, in
 /// every mode, until the pin is cleared. <c>static</c> carries a whole Static
@@ -2190,6 +2208,12 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
 
     /// <summary>"{device name}#{same-name ordinal}" -> the "openrgb-N" id a serial- and location-less OpenRGB device first had, kept for good so its settings stay put when the list reorders.</summary>
     public Dictionary<string, string> OpenRgbPinnedIds { get; set; } = new();
+
+    /// <summary>Bus-less Linux i2c ids whose saved keys moved to them; outside <see cref="SmbusSharedIds"/> these devices drop the /dev/i2c bus number.</summary>
+    public Dictionary<string, SmbusMovedId> SmbusBuslessIds { get; set; } = new();
+
+    /// <summary>Bus-less Linux i2c ids ever seen on two devices, or saved under two bus numbers; these keep the bus-numbered id for good.</summary>
+    public List<string> SmbusSharedIds { get; set; } = new();
 
     /// <summary>Detector names from <see cref="Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults"/> the user turned on; every other one stays disabled.</summary>
     public List<string> OpenRgbGamepadDetectorsAllowed { get; set; } = new();

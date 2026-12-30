@@ -1157,7 +1157,7 @@ public sealed partial class ProfileManager : IDisposable
             }
 
             var filePath = ProfileFilePath(profileId);
-            if (TryReadProfile(filePath, out var settings) != ProfileRead.Ok)
+            if (TryReadProfile(filePath, out var settings, out var text) != ProfileRead.Ok)
             {
                 return null;
             }
@@ -1168,6 +1168,10 @@ public sealed partial class ProfileManager : IDisposable
                 Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(settings);
                 Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(settings, _store.Load().UsbMonitorPanelPairs);
                 Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(settings, _store.Load().Ui.LightingDashboardMode);
+                if (settings is not null)
+                {
+                    HealSmbusIds(filePath, settings, text);
+                }
                 return settings is null ? null : ProfileSharing.ExtractShareable(settings);
             }
             catch { return null; }
@@ -2243,18 +2247,43 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>Returns the raw deserialized contents of a profile file, or null if missing/corrupt. Used by sharing-aware load and copy paths.</summary>
     private NexusSettings? ReadProfileFile(string profileId)
     {
-        if (TryReadProfile(ProfileFilePath(profileId), out var data) != ProfileRead.Ok)
+        var path = ProfileFilePath(profileId);
+        if (TryReadProfile(path, out var data, out var text) != ProfileRead.Ok)
         {
             return null;
         }
         try
         {
             ApplyProfileMigrations(data);
-            return data;
         }
         catch
         {
             return null;
+        }
+        HealSmbusIds(path, data!, text);
+        return data;
+    }
+
+    /// <summary>Moved pairs seen on several devices this run whose keys are not copied out yet; a heal leaves them numbered.</summary>
+    internal IReadOnlySet<string> SmbusPending { get; set; } = new HashSet<string>();
+
+    /// <summary>Moves the Linux i2c ids of a file the move missed (unreadable then, restored since, or edited by an older build), only once the file has a copy.</summary>
+    private void HealSmbusIds(string path, NexusSettings data, string? text)
+    {
+        var map = Nexus.Service.Lighting.Rgb.SmbusIdMap.Heal(Nexus.Service.Lighting.Rgb.SmbusIdState.Of(_store.Load().Devices)).Without(SmbusPending);
+        if (map.IsEmpty || text is null || !map.MightMatch(text) || data.Unread is not null)
+        {
+            return;
+        }
+        var probe = JsonSerializer.SerializeToNode(data, PersistenceJsonContext.Default.NexusSettings);
+        Nexus.Service.Lighting.Rgb.SmbusIdMigration.DropState(probe);
+        if (!Nexus.Service.Lighting.Rgb.SmbusIdMigration.Rewrite(probe, Nexus.Service.Lighting.Rgb.SmbusIdMigration.Unambiguous(map, probe)))
+        {
+            return;
+        }
+        if (Nexus.Service.Lighting.Rgb.SmbusIdMigration.TryKeepFirstBackup(path))
+        {
+            Nexus.Service.Lighting.Rgb.SmbusIdMigration.Apply(data, map);
         }
     }
 
@@ -2294,10 +2323,12 @@ public sealed partial class ProfileManager : IDisposable
     /// JSON object (or cannot be opened): callers must not write it, since the write would replace what is there. A file
     /// with some bad sections is <see cref="ProfileRead.Ok"/> with those sections kept in <see cref="NexusSettings.Unread"/>.
     /// </summary>
-    private static ProfileRead TryReadProfile(string path, out NexusSettings? data)
+    private static ProfileRead TryReadProfile(string path, out NexusSettings? data) => TryReadProfile(path, out data, out _);
+
+    private static ProfileRead TryReadProfile(string path, out NexusSettings? data, out string? json)
     {
         data = null;
-        string? json;
+        json = null;
         try
         {
             json = SafeJsonFile.ReadText(path);
@@ -2338,6 +2369,97 @@ public sealed partial class ProfileManager : IDisposable
         var json = PersistedJson.Serialize(data);
         SafeJsonFile.Write(path, json);
         LoadProblems.NoteWritten(path, json);
+    }
+
+    /// <summary>False before <see cref="Initialize"/>, during an account hold or an unfinished swap, or while nothing is saved: profile files are not rewritten then.</summary>
+    internal bool CanMigrateSmbusIds
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return !string.IsNullOrEmpty(_manifest.ActiveProfileId) && _heldFor is null && !SwapMarkerSet && !_store.SavingStopped;
+            }
+        }
+    }
+
+    /// <summary>The lock profile reads and writes take; the Linux i2c id move holds it from reading the files to rewriting them.</summary>
+    internal object SyncRoot => _lock;
+
+    /// <summary>Every profile file holding ids <paramref name="map"/> moves, read whole; a file that does not read whole is left and heals when it is next read.</summary>
+    internal List<(string Path, NexusSettings Data)> ReadSmbusProfiles(Nexus.Service.Lighting.Rgb.SmbusIdMap map)
+    {
+        lock (_lock)
+        {
+            var files = new List<(string Path, NexusSettings Data)>();
+            foreach (var entry in _manifest.Profiles)
+            {
+                if (ReadWholeForSmbusIds(entry.Id, map) is { } data)
+                {
+                    files.Add((ProfileFilePath(entry.Id), data));
+                }
+            }
+            return files;
+        }
+    }
+
+    /// <summary>Writes a profile file the Linux i2c id move rewrote; false (logged) when the write failed.</summary>
+    internal bool WriteSmbusProfile(string path, NexusSettings data)
+    {
+        lock (_lock)
+        {
+            try
+            {
+                WriteProfile(path, data);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ServiceLog.Warn($"[profiles] could not write {Path.GetFileName(path)} with moved i2c device ids ({ex.Message}); it heals when next read");
+                return false;
+            }
+        }
+    }
+
+    /// <summary>A profile file holding mappable ids, read whole; null when it holds none, does not parse or has sections that did not read.</summary>
+    private NexusSettings? ReadWholeForSmbusIds(string profileId, Nexus.Service.Lighting.Rgb.SmbusIdMap map)
+    {
+        var path = ProfileFilePath(profileId);
+        try
+        {
+            if (!File.Exists(path) || !map.MightMatch(File.ReadAllText(path)))
+            {
+                return null;
+            }
+            // Checked on the raw bytes: SafeJsonFile.ReadText puts a last good copy over a damaged file.
+            if (!ParsesAsJson(File.ReadAllBytes(path))
+                || SafeJsonFile.ReadText(path) is not { } json
+                || ParseProfileText(path, json, out var data) != ProfileRead.Ok
+                || data!.Unread is not null)
+            {
+                ServiceLog.Warn($"[profiles] profile {profileId} did not read whole; its i2c device ids stay bus-numbered");
+                return null;
+            }
+            return data;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ServiceLog.Warn($"[profiles] could not read profile {profileId} for the i2c id move: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static bool ParsesAsJson(byte[] bytes)
+    {
+        try
+        {
+            using var _ = JsonDocument.Parse(bytes);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Moves a profile file's stored keeb brightness from the old default to the new one, rewriting the file only when it changed.</summary>
