@@ -499,6 +499,30 @@ public sealed class CoolingRoutesIntegrationTests
     }
 
     [Fact]
+    public async Task DeletePreset_ActiveWithCoolingGateOff_Returns409AndKeepsBoth()
+    {
+        var (factory, client) = Boot(new FakeFanProvider());
+        using (factory)
+        {
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            store.Update(s =>
+            {
+                s.Features.Cooling = false;
+                s.Cooling.Presets.Add(new CoolingPreset { Id = "a", Name = "A" });
+                s.Cooling.Presets.Add(new CoolingPreset { Id = "b", Name = "B" });
+                s.Cooling.ActivePresetId = "a";
+            });
+
+            var res = await client.DeleteAsync("/cooling/presets/a");
+
+            Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+            var cooling = store.Load().Cooling;
+            Assert.Equal(2, cooling.Presets.Count);
+            Assert.Equal("a", cooling.ActivePresetId);
+        }
+    }
+
+    [Fact]
     public async Task DeletePreset_TheOnlyOne_LeavesNoPresetAndKeepsTheLiveConfiguration()
     {
         var (factory, client) = Boot(new FakeFanProvider());

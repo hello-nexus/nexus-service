@@ -500,7 +500,7 @@ public static class CoolingRoutes
                 return Results.BadRequest(new CreateCoolingPresetResponse { Error = true, Msg = $"Preset cap of {CoolingPresets.Cap} reached" });
             }
             var fresh = PresetListRules.StartsFresh(body.Fresh, cooling.Presets.Exists(p => p.Id == cooling.ActivePresetId));
-            var created = CoolingPresets.CreateFresh(Guid.NewGuid().ToString("n"), name);
+            Nexus.Service.Persistence.CoolingPreset created = null!;
             store.Update(s =>
             {
                 if (!fresh)
@@ -508,6 +508,7 @@ public static class CoolingRoutes
                     created = CoolingPresets.SaveLive(s.Cooling, name);
                     return;
                 }
+                created = CoolingPresets.CreateFresh(Guid.NewGuid().ToString("n"), name);
                 if (s.Cooling.Presets.Find(p => p.Id == s.Cooling.ActivePresetId) is { } outgoing)
                 {
                     CoolingPresets.CaptureInto(outgoing, s.Cooling);
@@ -552,6 +553,12 @@ public static class CoolingRoutes
 
         app.MapDelete("/cooling/presets/{id}", (string id, IFanControlProvider f, IConfigStore store, MultiplexHub hub, FeatureGates gates) =>
         {
+            // Cooling off cannot drive the neighbor, and leaving the deleted configuration live and unowned would resurrect it on the next save.
+            var current = store.Load().Cooling;
+            if (!gates.Cooling && current.ActivePresetId == id && current.Presets.Count > 1 && current.Presets.Exists(p => p.Id == id))
+            {
+                return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Cooling });
+            }
             string? next = null;
             store.Update(s =>
             {
@@ -563,8 +570,7 @@ public static class CoolingRoutes
                 var nextIndex = PresetListRules.NextAfterDelete(index, s.Cooling.Presets.Count);
                 next = nextIndex >= 0 ? s.Cooling.Presets[nextIndex].Id : null;
             });
-            // Cooling off cannot drive the fans, and an active id over a configuration it does not hold would get the live one saved into it.
-            if (next is not null && gates.Cooling && CoolingPresets.Activate(next, store, f))
+            if (next is not null && CoolingPresets.Activate(next, store, f))
             {
                 PanelTopics.BroadcastCooling(hub);
             }

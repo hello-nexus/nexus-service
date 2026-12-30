@@ -367,11 +367,13 @@ public sealed class LogitechSpeakerService : BackgroundService
         if (state.Present)
         {
             var liveSaved = new SpeakerResult(SpeakerStatus.Ok);
+            // Built-in names are taken too, while "Preset N" counts only the user's own presets.
             PresetListRules.SaveLiveIfNone(
                 state.Preset is not null,
                 liveName,
-                state.Presets.Where(p => !p.BuiltIn).Select(p => p.Name).ToList(),
-                n => liveSaved = SavePreset(n, state.Bands));
+                state.Presets.Select(p => p.Name).ToList(),
+                n => liveSaved = SavePreset(n, state.Bands),
+                firstNumber: state.Presets.Count(p => !p.BuiltIn) + 1);
             if (!liveSaved.Ok)
             {
                 return liveSaved;
@@ -392,11 +394,14 @@ public sealed class LogitechSpeakerService : BackgroundService
     public SpeakerResult DeletePreset(string name)
     {
         var before = GetState();
-        var wasSelected = string.Equals(before.Preset, name, StringComparison.OrdinalIgnoreCase);
         var removed = false;
         string? next = null;
         UpdateSettings(s =>
         {
+            // With no speaker the bands cannot be read, so the stored selection decides.
+            var wasSelected = before.Present
+                ? string.Equals(before.Preset, name, StringComparison.OrdinalIgnoreCase)
+                : string.Equals(s.EqPreset, name, StringComparison.OrdinalIgnoreCase);
             var index = s.CustomPresets.FindIndex(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
             if (index < 0)
             {
@@ -410,12 +415,16 @@ public sealed class LogitechSpeakerService : BackgroundService
             }
             var nextIndex = PresetListRules.NextAfterDelete(index, s.CustomPresets.Count);
             next = wasSelected && nextIndex >= 0 ? s.CustomPresets[nextIndex].Name : null;
+            if (next is not null && !before.Present)
+            {
+                s.EqPreset = next;
+            }
         });
         if (!removed)
         {
             return SpeakerStatus.NotFound;
         }
-        if (next is not null)
+        if (next is not null && before.Present)
         {
             SetEq(before.EqEnabled, null, next);
         }

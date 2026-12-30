@@ -222,6 +222,9 @@ public static partial class DevicesRoutes
 
     private const int LayoutPresetCap = 10;
 
+    private static bool WouldLoadNeighbor(List<Nexus.Service.Persistence.LayoutPreset> presets, string? activeId, string id) =>
+        activeId == id && presets.Count > 1 && presets.Exists(p => p.Id == id);
+
     /// <summary>Room for one more preset, plus the live setup's own when no preset is active.</summary>
     private static bool LayoutPresetsFit(Nexus.Service.Persistence.NexusSettings s) =>
         Nexus.Service.Profiles.PresetListRules.Fits(
@@ -790,6 +793,11 @@ public static partial class DevicesRoutes
             Nexus.Service.Lighting.Engine.LightingEngine engine,
             FeatureGates gates) =>
         {
+            // Lighting off cannot apply the neighbor, and leaving the deleted look live and unowned would resurrect it on the next save.
+            if (!gates.Lighting && WouldLoadNeighbor(store.Load().Lighting.LayoutPresets, store.Load().Lighting.ActiveLayoutPresetId, id))
+            {
+                return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Lighting });
+            }
             string? next = null;
             store.Update(s =>
             {
@@ -808,8 +816,7 @@ public static partial class DevicesRoutes
                 var nextIndex = Nexus.Service.Profiles.PresetListRules.NextAfterDelete(index, presets.Count);
                 next = nextIndex >= 0 ? presets[nextIndex].Id : null;
             });
-            // Lighting off cannot apply a look, and an active id over a look it does not hold would get the live setup mirrored into it.
-            if (next is not null && gates.Lighting)
+            if (next is not null)
             {
                 ActivateLayoutPreset(next, store, hub, lightingProvider, lighting, bridge, smart, engine);
             }

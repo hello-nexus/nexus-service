@@ -244,6 +244,33 @@ public class LogitechSpeakerServiceTests
     }
 
     [Fact]
+    public void DeletePreset_SelectedWithNoSpeaker_SelectsTheNextStoredPreset()
+    {
+        _apo.Endpoints.Clear();
+        var service = Service();
+        Assert.True(service.SavePreset("A", Flat(1)).Ok);
+        Assert.True(service.SavePreset("B", Flat(2)).Ok);
+        _store.Settings.LogitechSpeaker.EqPreset = "A";
+
+        Assert.True(service.DeletePreset("A").Ok);
+
+        Assert.Equal("B", _store.Settings.LogitechSpeaker.EqPreset);
+    }
+
+    [Fact]
+    public void Import_FromManual_WithALiveNameTakenByABuiltIn_StillSavesTheManualBands()
+    {
+        var manual = _apo.Bands!.ToArray();
+        var builtIn = LogitechSpeakerProtocol.BuiltInPresets[0].Name;
+        var service = Service();
+
+        Assert.True(service.ImportPreset("Imported", Flat(2), builtIn).Ok);
+
+        var saved = service.GetState().Presets.Where(p => !p.BuiltIn && p.Name != "Imported").ToList();
+        Assert.Equal(manual, Assert.Single(saved).Bands);
+    }
+
+    [Fact]
     public void DeletePreset_TheOnlySelectedOne_LeavesManualWithItsBands()
     {
         var service = Service();
