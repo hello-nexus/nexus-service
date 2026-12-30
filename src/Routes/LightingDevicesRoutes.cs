@@ -794,7 +794,8 @@ public static partial class DevicesRoutes
             FeatureGates gates) =>
         {
             // Lighting off cannot apply the neighbor, and leaving the deleted look live and unowned would resurrect it on the next save.
-            if (!gates.Lighting && WouldLoadNeighbor(store.Load().Lighting.LayoutPresets, store.Load().Lighting.ActiveLayoutPresetId, id))
+            var current = store.Load().Lighting;
+            if (!gates.Lighting && WouldLoadNeighbor(current.LayoutPresets, current.ActiveLayoutPresetId, id))
             {
                 return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Lighting });
             }
@@ -816,7 +817,8 @@ public static partial class DevicesRoutes
                 var nextIndex = Nexus.Service.Profiles.PresetListRules.NextAfterDelete(index, presets.Count);
                 next = nextIndex >= 0 ? presets[nextIndex].Id : null;
             });
-            if (next is not null)
+            // Re-read: lighting can be turned off between the check above and here.
+            if (next is not null && gates.Lighting)
             {
                 ActivateLayoutPreset(next, store, hub, lightingProvider, lighting, bridge, smart, engine);
             }

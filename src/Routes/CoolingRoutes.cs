@@ -570,7 +570,8 @@ public static class CoolingRoutes
                 var nextIndex = PresetListRules.NextAfterDelete(index, s.Cooling.Presets.Count);
                 next = nextIndex >= 0 ? s.Cooling.Presets[nextIndex].Id : null;
             });
-            if (next is not null && CoolingPresets.Activate(next, store, f))
+            // Re-read: cooling can be turned off between the check above and here.
+            if (next is not null && gates.Cooling && CoolingPresets.Activate(next, store, f))
             {
                 PanelTopics.BroadcastCooling(hub);
             }
