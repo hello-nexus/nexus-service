@@ -33,7 +33,7 @@ public static class SmbusIdMigration
     {
         var changed = false;
         var keysMoved = false;
-        // Moved keys rank by bus number (the winning one first), a key already there next, a copy last.
+        // Where keys meet on one id the lowest rank wins: 0 a key under the winning bus number, 1 another moved key, 2 a key already there, 3 a copy.
         var entries = new List<(string Mapped, int Rank, JsonNode? Value)>();
         foreach (var (key, value) in o.ToList())
         {
@@ -107,20 +107,19 @@ public static class SmbusIdMigration
         for (var i = 0; i < a.Count; i++)
         {
             var element = a[i];
-            // An element naming a copied id becomes one element per device it was copied to.
-            if (element is not null && map.HasCopies && map.Variants(AsString(element) ?? element.ToJsonString()) is { } variants)
+            // A copied id in a list of ids becomes one id per device; an object element is never cloned (group ids stay unique).
+            if (map.HasCopies && AsString(element) is { } named && map.Variants(named) is { } variants)
             {
                 a.RemoveAt(i);
                 seen ??= a.Select(AsString).OfType<string>().ToHashSet(StringComparer.Ordinal);
                 var at = i;
                 foreach (var variant in variants)
                 {
-                    var copy = RewriteDetached(element.DeepClone(), variant);
-                    if (AsString(copy) is { } id && !seen.Add(id))
+                    var id = variant.Rewrite(named);
+                    if (seen.Add(id))
                     {
-                        continue;
+                        a.Insert(at++, JsonValue.Create(id));
                     }
-                    a.Insert(at++, copy);
                 }
                 i = at - 1;
                 changed = true;

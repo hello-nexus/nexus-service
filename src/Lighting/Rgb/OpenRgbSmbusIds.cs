@@ -227,14 +227,6 @@ public sealed partial class SmbusIdMap
         return next;
     }
 
-    /// <summary>This map where keys of <paramref name="ids"/> under several bus numbers do not merge.</summary>
-    public SmbusIdMap WithoutMerge(IEnumerable<string> ids)
-    {
-        var next = Clone();
-        next._merge.ExceptWith(ids);
-        return next;
-    }
-
     private void Remove(string id)
     {
         _forward.Remove(id);
@@ -333,7 +325,7 @@ public sealed partial class SmbusIdMap
         return variants;
     }
 
-    /// <summary>Where keys meet on one bus-less id, the lowest rank wins: 0 a key under the winning bus number, 1 any other moved key.</summary>
+    /// <summary>A moved key's rank in the order <see cref="SmbusIdMigration"/> resolves keys that meet on one id.</summary>
     public int Rank(string key)
     {
         foreach (Match m in NumberedId().Matches(key))

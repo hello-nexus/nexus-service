@@ -416,6 +416,43 @@ public class SmbusStableIdTests
     }
 
     [Fact]
+    public void A_group_holding_a_copied_id_stays_one_group_with_both_devices()
+    {
+        var settings = WithPins(OldGpu1);
+        settings.Lighting.DeviceGroups.Add(new DeviceGroup { Id = "g1", Name = "Front", Members = [OldGpu1, NewA] });
+        settings.Lighting.DeviceStacks.Add(new DeviceGroup { Id = "s1", Name = "Stack", Members = [NewA, OldGpu1] });
+        using var pc = new Pc(settings);
+        pc.Settle([Linux(Gpu, 3, "0x29", 0)]);
+        Assert.Equal(SmbusIdSettlement.Outcome.Settled, pc.Settle([Linux(Gpu, 3, "0x29", 0), Linux(Gpu, 8, "0x29", 1)]));
+
+        var lighting = pc.Store.Load().Lighting;
+        var group = Assert.Single(lighting.DeviceGroups);
+        Assert.Equal("g1", group.Id);
+        Assert.Equal([GpuOn(3), GpuOn(8), NewA], group.Members);
+        var stack = Assert.Single(lighting.DeviceStacks);
+        Assert.Equal("s1", stack.Id);
+        Assert.Equal([NewA, GpuOn(3), GpuOn(8)], stack.Members);
+    }
+
+    [Fact]
+    public void An_array_of_objects_naming_a_copied_id_is_not_cloned()
+    {
+        var node = JsonNode.Parse($$$"""
+            {"actions":[{"id":"a1","device":"{{{NewGpu}}}","targets":["{{{NewGpu}}}","{{{NewA}}}"]},{"id":"a2","device":"{{{NewA}}}"}]}
+            """)!;
+        var map = SmbusIdMap.Copy([new(NewGpu, [GpuOn(3), GpuOn(8)])]);
+
+        Assert.True(SmbusIdMigration.Rewrite(node, map));
+
+        var actions = node["actions"]!.AsArray();
+        Assert.Equal(2, actions.Count);
+        Assert.Equal("a1", (string?)actions[0]!["id"]);
+        Assert.Equal(GpuOn(3), (string?)actions[0]!["device"]);
+        Assert.Equal([GpuOn(3), GpuOn(8), NewA], actions[0]!["targets"]!.AsArray().Select(t => (string?)t));
+        Assert.Equal("a2", (string?)actions[1]!["id"]);
+    }
+
+    [Fact]
     public void A_file_left_with_a_copied_id_gets_the_copies_when_it_is_read()
     {
         using var pc = new Pc(WithPins(OldGpu1));
