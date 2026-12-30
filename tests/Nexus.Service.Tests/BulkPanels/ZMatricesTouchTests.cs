@@ -107,7 +107,8 @@ public class ZMatricesTouchTests
         Assert.False(ZMatricesTouchParser.TryMapToFrame(new ZMatricesTouchReport(0, TouchPhase.Move, 480, 0, 480, 1280), 1280, 440, out _, out _));
     }
 
-    // Captured off an LMK100 (REV 1003) tapped at each corner as its user sees it: the v2 layout with version byte 03.
+    // Captured off an LMK100 before it was flashed to firmware 1.0.3 (both firmwares report bcdDevice 1003), streamed at a
+    // half turn, tapped at each corner as its user sees it: the v2 layout with version byte 03.
     private static readonly byte[] Lmk100TopLeftDown = Convert.FromHexString("AE5A0302000401E00500005004D30597");
     private static readonly byte[] Lmk100TopLeftUp = Convert.FromHexString("AE5A030100BE01E00500005004D3042F");
     private static readonly byte[] Lmk100TopRightDown = Convert.FromHexString("AE5A030200BF01E00500002C002605A1");
@@ -131,7 +132,7 @@ public class ZMatricesTouchTests
     }
 
     [Fact]
-    public void Lmk100_corner_taps_land_in_the_matching_corners_through_its_half_turn_default()
+    public void Lmk100_corner_taps_land_in_the_matching_corners_through_a_half_turn()
     {
         var parser = new ZMatricesTouchParser();
         var output = new List<PanelTouchReport>();
@@ -143,8 +144,32 @@ public class ZMatricesTouchTests
 
         Assert.All(output, r => Assert.True(r.Mapped));
         var onContent = output.ConvertAll(r => Nexus.Service.Peripherals.PixelFormats.BgraOrientation.MapToSource(
-            r.X, r.Y, 1280, 440, Nexus.Service.Panel.PanelRotation.DefaultFor(new() { Family = ZMatricesModel.Lmk100.HandlerId, Surface = "lcd-wide", CssWidth = 1280, CssHeight = 440 }), mirror: false));
+            r.X, r.Y, 1280, 440, 180, mirror: false));
         Assert.Equal(new[] { (44, 73), (1241, 40), (1229, 401), (54, 421) }, onContent);
+    }
+
+    [Fact]
+    public void Lmk100_taps_on_firmware_1_0_3_land_where_they_were_tapped_at_rotation_0()
+    {
+        // Captured off an LMK100 on firmware 1.0.3 streamed at rotation 0: top-left, top-right, bottom-right, bottom-left, center.
+        var taps = new[]
+        {
+            "AE5A030200BE01E00500018B00340110", "AE5A030200D401E0050001B804C601BF", "AE5A030200EF01E00500002F04CB011F",
+            "AE5A0302000E01E00500003C00170135", "AE5A0302002701E0050000E0026901BC",
+        };
+        var parser = new ZMatricesTouchParser();
+        var output = new List<PanelTouchReport>();
+
+        foreach (var tap in taps)
+        {
+            parser.Decode(Convert.FromHexString(tap), 1280, 440, output);
+        }
+
+        Assert.Equal(taps.Length, output.Count);
+        Assert.All(output, r => Assert.True(r.Mapped));
+        var onContent = output.ConvertAll(r => Nexus.Service.Peripherals.PixelFormats.BgraOrientation.MapToSource(
+            r.X, r.Y, 1280, 440, Nexus.Service.Panel.PanelRotation.DefaultFor(new() { Family = ZMatricesModel.Lmk100.HandlerId, Surface = "lcd-wide", CssWidth = 1280, CssHeight = 440 }), mirror: false));
+        Assert.Equal(new[] { (52, 77), (1222, 36), (1227, 396), (23, 384), (617, 234) }, onContent);
     }
 
     [Fact]

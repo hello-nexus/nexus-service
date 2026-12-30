@@ -87,6 +87,12 @@ public sealed class UsbDeviceEntry
     public string Driver { get; init; } = "";
     public string HardwareId { get; init; } = "";
 
+    /// <summary>The device's own iManufacturer string as the OS caches it, else empty. Empty on Windows, where <see cref="Detection.IUsbDeviceStrings"/> reads it from the hub.</summary>
+    public string ManufacturerString { get; init; } = "";
+
+    /// <summary>The device's own iProduct string, else empty; never a driver description or another name.</summary>
+    public string ProductString { get; init; } = "";
+
     /// <summary>Serial of the composite interface node this device node replaced in the enumeration dedupe, else empty.</summary>
     public string InterfaceNodeSerial { get; init; } = "";
 

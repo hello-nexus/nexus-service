@@ -63,12 +63,16 @@ public sealed unsafe class MacUsbEnumerator : IUsbEnumerator
                         continue;
                     }
                     var location = IntProperty(service, "locationID");
+                    var product = StringProperty(service, "USB Product Name");
+                    var manufacturer = StringProperty(service, "USB Vendor Name");
                     result.Add(new UsbDeviceEntry
                     {
                         VendorId = vid.Value,
                         ProductId = pid.Value,
-                        Name = StringProperty(service, "USB Product Name"),
-                        Manufacturer = StringProperty(service, "USB Vendor Name"),
+                        Name = product,
+                        Manufacturer = manufacturer,
+                        ManufacturerString = manufacturer,
+                        ProductString = product,
                         Serial = StringProperty(service, "USB Serial Number"),
                         Location = location is null ? "" : $"0x{location.Value:x8}",
                         Class = "",

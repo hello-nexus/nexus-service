@@ -21,6 +21,8 @@ internal static class UsbDeviceEntryBuilder
     /// (VID, PID, Name) dedupe collapses them to a single row. The device
     /// node wins over an interface node seen first: only it carries the
     /// device's real serial (an interface node's is a synthetic parent id).
+    /// Only the device node's BusReportedDeviceDesc is kept as the iProduct:
+    /// an interface node's can be its iInterface string.
     /// </summary>
     public static void Append(
         List<UsbDeviceEntry> result, HashSet<string> seen,
@@ -50,6 +52,7 @@ internal static class UsbDeviceEntryBuilder
             VendorId = vid,
             ProductId = pid,
             Name = name,
+            ProductString = IsInterfaceNode(deviceKey) ? "" : busReportedDesc,
             Manufacturer = manufacturer,
             Serial = serial,
             Location = locationInfo,
