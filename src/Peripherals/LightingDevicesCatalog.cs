@@ -392,6 +392,7 @@ public static class LightingDevicesCatalog
         Native("ASUS",       "ROG Ryujin II",       "aio",      "0x0B05", "0x1988", screen: false, rgb: false),
         Native("ASUS",       "ROG STRIX LC III LCD","aio",      "0x0B05", "0x1B4F", screen: true, rgb: false),
         Native("Lian Li",    "Universal Screen 8.8","light",    "0x1CBE", "0xA088", screen: true, rgb: false),
+        Native("Lian Li",    "9.2 LCD Kit",         "light",    "0x1CBE", "0xA092", screen: true, rgb: false),
         Native("ASUS",       "ROG Crosshair X870E Glacial LCD", "light", "0x0B05", "0x1D93", screen: true, rgb: false),
         Native("DeepCool",   "Mystique",            "aio",      "0x3633", "0x0009", screen: true, rgb: false),
 

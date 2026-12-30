@@ -9,9 +9,9 @@ using Nexus.Service.Platform;
 namespace Nexus.Service.Peripherals.BulkPanels;
 
 /// <summary>
-/// The Lian Li Universal Screen 8.8 glass, run as a full widget panel: 1920x480 when mounted
-/// landscape, 480x1920 portrait. Its 60-LED bezel is a separate USB function (0416:8050) that
-/// the bundled OpenRGB drives.
+/// A Lian Li glass on the Universal Screen 8.8 protocol (the 8.8 and the 9.2 LCD kit), run as a
+/// full widget panel at its native portrait size or turned to landscape. The 8.8's 60-LED bezel
+/// is a separate USB function (0416:8050) that the bundled OpenRGB drives.
 /// </summary>
 public sealed class UniversalScreen88Driver : IBulkPanelDriver
 {
@@ -26,20 +26,32 @@ public sealed class UniversalScreen88Driver : IBulkPanelDriver
     /// <summary>Larger than one 512-byte reply, so the zero-length packet that ends it completes the same read.</summary>
     private readonly byte[] _reply = new byte[1024];
 
+    private readonly UniversalScreenModel _model;
     private readonly Stopwatch _clock = new();
     private uint _lastTimestamp;
     private BgraJpegEncoder? _jpeg;
     private byte[] _native = Array.Empty<byte>();
+    private byte[]? _emptyOverlay;
     private Func<bool> _wantsPortrait = () => false;
     private volatile bool _portrait;
     private volatile bool _retired;
     private volatile bool _sessionUp;
     private bool _writeFailureLogged;
 
-    public string HandlerId => Id;
-    public string Name => "Lian Li Universal Screen 8.8";
+    public UniversalScreen88Driver() : this(UniversalScreenModel.Screen88)
+    {
+    }
+
+    public UniversalScreen88Driver(UniversalScreenModel model)
+    {
+        _model = model;
+        ProductIds = new[] { model.ProductId };
+    }
+
+    public string HandlerId => _model.Id;
+    public string Name => _model.Name;
     public int VendorId => UniversalScreen88Protocol.VendorId;
-    public IReadOnlyList<int> ProductIds { get; } = new[] { UniversalScreen88Protocol.ProductId };
+    public IReadOnlyList<int> ProductIds { get; }
 
     /// <summary>A 4:1 strip carries a page of widgets like a promoted monitor, not one cooler tile.</summary>
     public string Surface => Models.Panel.PanelSurfaces.Monitor;
@@ -53,8 +65,8 @@ public sealed class UniversalScreen88Driver : IBulkPanelDriver
     public bool SupportsPortrait => true;
     public bool RenegotiateOnRejectedFrames => true;
 
-    /// <summary>The glass's real density (1920x480 on an 8.8 in diagonal); the monitor surface's desk-monitor estimate doubles the grid's rows.</summary>
-    public double? Dpi => 225;
+    /// <summary>The glass's real density; the monitor surface's desk-monitor estimate doubles the grid's rows.</summary>
+    public double? Dpi => _model.Dpi;
 
     /// <summary>Firmware string read at connect, or null before it.</summary>
     public string? Firmware { get; private set; }
@@ -110,17 +122,16 @@ public sealed class UniversalScreen88Driver : IBulkPanelDriver
             UniversalScreen88Protocol.EncodeSyncClock(DateTime.Now, NextTimestamp()));
         Command(pipe, UniversalScreen88Protocol.CommandStopClock, stackalloc byte[] { 0 });
         Exchange(pipe, UniversalScreen88Protocol.CommandPushPng, UniversalScreen88Protocol.EncodeImage(
-            UniversalScreen88Protocol.CommandPushPng, UniversalScreen88Protocol.EmptyOverlayPng(), NextTimestamp()));
+            UniversalScreen88Protocol.CommandPushPng,
+            _emptyOverlay ??= UniversalScreen88Protocol.EmptyOverlayPng(_model.Width, _model.Height), NextTimestamp()));
 
         _jpeg?.Dispose();
-        _jpeg = new BgraJpegEncoder(UniversalScreen88Protocol.Width, UniversalScreen88Protocol.Height, JpegQuality);
-        _native = portrait ? Array.Empty<byte>() : new byte[UniversalScreen88Protocol.Width * UniversalScreen88Protocol.Height * 4];
+        _jpeg = new BgraJpegEncoder(_model.Width, _model.Height, JpegQuality);
+        _native = portrait ? Array.Empty<byte>() : new byte[_model.Width * _model.Height * 4];
         _portrait = portrait;
         ServiceLog.Info($"[{HandlerId}] firmware {Firmware ?? "unknown"}, {(portrait ? "portrait" : "landscape")}");
         _sessionUp = true;
-        return portrait
-            ? (UniversalScreen88Protocol.Width, UniversalScreen88Protocol.Height)
-            : (UniversalScreen88Protocol.Height, UniversalScreen88Protocol.Width);
+        return portrait ? (_model.Width, _model.Height) : (_model.Height, _model.Width);
     }
 
     public bool SendFrame(IBulkUsbPipe pipe, IHidDevice? hid, ReadOnlySpan<byte> bgra)
@@ -132,7 +143,7 @@ public sealed class UniversalScreen88Driver : IBulkPanelDriver
         var native = bgra;
         if (!_portrait)
         {
-            BgraQuarterTurn.RotateCw(bgra, UniversalScreen88Protocol.Height, UniversalScreen88Protocol.Width, _native);
+            BgraQuarterTurn.RotateCw(bgra, _model.Height, _model.Width, _native);
             native = _native;
         }
         var packet = UniversalScreen88Protocol.EncodeImage(

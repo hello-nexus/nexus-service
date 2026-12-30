@@ -1746,6 +1746,7 @@ public static class NexusServiceCollectionExtensions
             new Nexus.Service.Peripherals.BulkPanels.TrofeoVisionPanelDriver(),
             new Nexus.Service.Peripherals.BulkPanels.RyujinPanelDriver(),
             new Nexus.Service.Peripherals.BulkPanels.UniversalScreen88Driver(),
+            new Nexus.Service.Peripherals.BulkPanels.UniversalScreen88Driver(Nexus.Service.Peripherals.BulkPanels.UniversalScreenModel.Screen92),
             new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.GlacierMatrix),
             new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.MaxE87),
             new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.Lmk100),
@@ -2294,7 +2295,7 @@ public static class NexusServiceCollectionExtensions
     }
 
     /// <summary>
-    /// The 8.8's mounting lives on the panel record its stream session minted, keyed by the
+    /// The glass's mounting lives on the panel record its stream session minted, keyed by the
     /// driver's handler id since the glass has no HID serial. A read that throws keeps the last
     /// answer: the worker would otherwise release the glass and reboot it.
     /// </summary>
@@ -2308,7 +2309,7 @@ public static class NexusServiceCollectionExtensions
         {
             try
             {
-                recordId ??= streams.Load().TryGetValue(Nexus.Service.Peripherals.BulkPanels.UniversalScreen88Driver.Id, out var rec)
+                recordId ??= streams.Load().TryGetValue(driver.HandlerId, out var rec)
                     ? rec.PanelDeviceId
                     : null;
                 var record = recordId is null ? null : registry.Get(recordId);

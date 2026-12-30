@@ -233,6 +233,88 @@ public class UniversalScreen88Tests
         Assert.Equal(225, profile.BuildCapabilities().Dpi);
     }
 
+    // ── 9.2 LCD Kit (1CBE:A092): the same protocol on its own native portrait glass ──
+
+    [Fact]
+    public void Each_model_keeps_its_own_id_pid_and_geometry()
+    {
+        var us88 = new UniversalScreen88Driver();
+        var us92 = new UniversalScreen88Driver(UniversalScreenModel.Screen92);
+
+        Assert.Equal(("lianli-screen88", "Lian Li Universal Screen 8.8", 225d), (us88.HandlerId, us88.Name, us88.Dpi));
+        Assert.Equal(new[] { 0xA088 }, us88.ProductIds);
+        Assert.Equal((480, 1920), (UniversalScreenModel.Screen88.Width, UniversalScreenModel.Screen88.Height));
+        Assert.Equal(("lianli-screen92", "Lian Li 9.2 LCD Kit", 215d), (us92.HandlerId, us92.Name, us92.Dpi));
+        Assert.Equal(new[] { 0xA092 }, us92.ProductIds);
+        Assert.Equal(us88.VendorId, us92.VendorId);
+    }
+
+    [Theory]
+    [InlineData(false, 480, 1920)]
+    [InlineData(true, 462, 1920)]
+    public void Connect_clears_the_overlay_with_a_png_the_size_of_the_glass(bool screen92, int width, int height)
+    {
+        var driver = screen92 ? new UniversalScreen88Driver(UniversalScreenModel.Screen92) : new UniversalScreen88Driver();
+        var pipe = new GlassPipe();
+
+        driver.Connect(pipe, null);
+
+        using var overlay = SKBitmap.Decode(pipe.Payloads.Single());
+        Assert.Equal((width, height), (overlay.Width, overlay.Height));
+    }
+
+    [Fact]
+    public void Screen92_comes_up_landscape_and_turns_frames_into_its_portrait_framebuffer()
+    {
+        var driver = new UniversalScreen88Driver(UniversalScreenModel.Screen92);
+        var pipe = new GlassPipe();
+
+        Assert.Equal((1920, 462), driver.Connect(pipe, null));
+        Assert.Equal(UniversalScreen88Protocol.RotateLandscape, pipe.Params[2][0]);
+        pipe.Clear();
+
+        Assert.True(driver.SendFrame(pipe, null, Quadrants(1920, 462)));
+
+        var shown = DecodeJpeg(pipe.Payloads.Single());
+        Assert.Equal((462, 1920), (shown.Width, shown.Height));
+        Assert.True(IsRed(shown.GetPixel(451, 10)));
+        Assert.False(IsRed(shown.GetPixel(10, 10)));
+    }
+
+    [Fact]
+    public void Screen92_portrait_mount_drives_the_native_glass_untouched()
+    {
+        var driver = new UniversalScreen88Driver(UniversalScreenModel.Screen92);
+        driver.BindPortrait(() => true);
+        var pipe = new GlassPipe();
+
+        Assert.Equal((462, 1920), driver.Connect(pipe, null));
+        Assert.Equal(UniversalScreen88Protocol.RotatePortrait, pipe.Params[2][0]);
+
+        pipe.Clear();
+        Assert.True(driver.SendFrame(pipe, null, Quadrants(462, 1920)));
+        var shown = DecodeJpeg(pipe.Payloads.Single());
+        Assert.Equal((462, 1920), (shown.Width, shown.Height));
+        Assert.True(IsRed(shown.GetPixel(10, 10)));
+    }
+
+    [Fact]
+    public void Screen92_discovery_offers_its_own_strip_panel()
+    {
+        using var hub = new BulkPanelHub(new UniversalScreen88Driver(UniversalScreenModel.Screen92));
+        hub.Attach(new GlassPipe(), null);
+
+        var profile = new BulkPanelDiscovery(hub).Discover().Single().Profile;
+        var caps = profile.BuildCapabilities();
+
+        Assert.Equal(PanelSurfaces.Monitor, profile.Surface);
+        Assert.Equal((1920, 462), (profile.CssWidth, profile.CssHeight));
+        Assert.Equal("lianli-screen92", caps.Family);
+        Assert.True(caps.SupportsPortrait);
+        Assert.Equal(215, caps.Dpi);
+        Assert.True(Nexus.Service.Panel.PanelLayoutDefaults.IsStrip(profile.Surface, profile.CssWidth, profile.CssHeight));
+    }
+
     // ── bezel LEDs (OpenRGB "Lian Li Universal Screen") ──
 
     [Fact]
