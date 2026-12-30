@@ -24,7 +24,7 @@ namespace Nexus.Service.Tests.DependencyInjection;
 /// </summary>
 public class NexusServiceCollectionExtensionsTests
 {
-    private static IServiceProvider Build(Nexus.Service.Devices.Detection.IUsbEnumerator? usb = null)
+    internal static IServiceProvider Build(Nexus.Service.Devices.Detection.IUsbEnumerator? usb = null)
     {
         var services = new ServiceCollection();
         services

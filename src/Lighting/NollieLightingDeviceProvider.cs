@@ -126,6 +126,7 @@ public sealed class NollieLightingDeviceProvider :
         layouts.TryGetValue(id, out var layout);
         return new LightingDevice
         {
+            Brand = "Nollie",
             Id = id,
             DeviceKey = zone.DeviceKey,
             Name = zone.Name,

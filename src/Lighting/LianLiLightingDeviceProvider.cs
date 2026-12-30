@@ -156,6 +156,7 @@ public sealed class LianLiLightingDeviceProvider :
         layouts.TryGetValue(zone.Id, out var layout);
         return new LightingDevice
         {
+            Brand = "Lian Li",
             Id = zone.Id,
             DeviceKey = zone.DeviceKey,
             Name = zone.Name,

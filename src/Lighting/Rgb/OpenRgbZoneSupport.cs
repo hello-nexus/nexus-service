@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using Nexus.Service.Lighting.Mappings;
 using Nexus.Service.Lighting.Zones;
 using Nexus.Service.Models.Devices;
+using Nexus.Service.Peripherals;
 using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Lighting.Rgb;
@@ -274,6 +275,74 @@ public static class OpenRgbZoneSupport
     private static int? MaxRateFor(Dictionary<string, int> rates, string id, RgbDevice? d = null) =>
         !rates.TryGetValue(id, out var hz) ? d?.DefaultMaxRateHz : d?.MaxRateCeilingHz is int ceiling ? Math.Min(hz, ceiling) : hz;
 
+    // Catalog vendor values that are chip makers, placeholders or model words, not retail brands.
+    private static readonly HashSet<string> CatalogNonBrands = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "", "Advanced", "Anne", "Debug", "ENE", "EVision", "Holtek", "LED", "Linux", "N5312A", "Np93", "Prism8", "QMK", "Sinowealth", "Winbond",
+    };
+
+    // Retail vendors OpenRGB reports that no catalog row lists as a vendor.
+    private static readonly string[] ExtraBrands =
+    {
+        "A4Tech", "Blinkinlabs", "Govee", "Hator", "Lexip", "Obinslab", "Pulsar", "TeamGroup", "Wushi",
+    };
+
+    // OpenRGB vendor spellings mapped to the retail brand; each target is also a known brand.
+    private static readonly Dictionary<string, string> BrandSpellings = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["ASUS"] = "ASUS",
+        ["CLEVO Computers"] = "Clevo",
+        ["CoolerMaster"] = "Cooler Master",
+        ["Creative Labs"] = "Creative",
+        ["Metadot"] = "Das Keyboard",
+        ["NVIDIA"] = "NVIDIA",
+        ["Pcspecialist"] = "PCSpecialist",
+        ["SRGBmods"] = "SRGBmods",
+        ["SRGBmods.net"] = "SRGBmods",
+    };
+
+    // Longest first, so the first whole-word match is the longest.
+    private static readonly Lazy<string[]> KnownBrands = new(() =>
+    {
+        var brands = new HashSet<string>(BrandSpellings.Values, StringComparer.OrdinalIgnoreCase);
+        brands.UnionWith(ExtraBrands);
+        foreach (var row in AllSupportedDevices.All)
+        {
+            if (!CatalogNonBrands.Contains(row.Vendor))
+            {
+                brands.Add(row.Vendor);
+            }
+        }
+        var ordered = new string[brands.Count];
+        brands.CopyTo(ordered);
+        Array.Sort(ordered, (x, y) => y.Length.CompareTo(x.Length));
+        return ordered;
+    });
+
+    internal static string? BrandOf(string? vendor, string? cardName)
+    {
+        var fromName = LeadingBrand(cardName ?? "");
+        if (fromName is not null)
+        {
+            return fromName;
+        }
+        var trimmed = vendor?.Trim() ?? "";
+        return LeadingBrand(BrandSpellings.TryGetValue(trimmed, out var spelled) ? spelled : trimmed);
+    }
+
+    private static string? LeadingBrand(string text)
+    {
+        foreach (var brand in KnownBrands.Value)
+        {
+            if (text.StartsWith(brand, StringComparison.OrdinalIgnoreCase)
+                && (text.Length == brand.Length || !char.IsLetterOrDigit(text[brand.Length])))
+            {
+                return brand;
+            }
+        }
+        return null;
+    }
+
     /// <summary>Full GetAll card emission; static and bridge-free so tests cover it with fake controller data.</summary>
     public static GetLightingDevicesResponse BuildCards(IReadOnlyList<RgbDevice> devices, NexusSettings settings, bool isInit)
     {
@@ -317,6 +386,7 @@ public static class OpenRgbZoneSupport
                 var (dx, dy, dw, dh) = OpenRgbLightingDeviceProvider.DefaultCardLayout(cardSlot, d);
                 result.Add(new LightingDevice
                 {
+                    Brand = BrandOf(d.Vendor, d.Name),
                     Id = baseId,
                     DeviceKey = baseKey,
                     Name = d.Name,
@@ -381,6 +451,7 @@ public static class OpenRgbZoneSupport
                     var (sx, sy, sw, sh) = OpenRgbLightingDeviceProvider.DefaultStripLayout(stripSlot);
                     result.Add(new LightingDevice
                     {
+                        Brand = BrandOf(d.Vendor, d.Name),
                         Id = zoneId,
                         DeviceKey = portZone.IsDefault ? DeviceKeyComputer.ForZone(baseKey, z) : portZone.DeviceKey,
                         Name = portZone.IsDefault ? BuildZoneName(d.Name, zone.Name, z) : portZone.Name,
@@ -436,6 +507,7 @@ public static class OpenRgbZoneSupport
                 var wholeResizable = ZoneResolution.WholeResizableSegment(structure, zone, settings);
                 result.Add(new LightingDevice
                 {
+                    Brand = BrandOf(d.Vendor, d.Name),
                     Id = zone.Id,
                     DeviceKey = "",
                     Name = zone.Name,
@@ -501,6 +573,7 @@ public static class OpenRgbZoneSupport
                 var (dx, dy, dw, dh) = OpenRgbLightingDeviceProvider.DefaultCardLayout(cardSlot);
                 result.Add(new LightingDevice
                 {
+                    Brand = BrandOf(snap.Vendor, snapName),
                     Id = key,
                     DeviceKey = DeviceKeyComputer.ForOpenRgbDevice(snapDevice),
                     Name = snapName,
