@@ -246,18 +246,19 @@ if [ -n "$MISSING_RENDER_LIBS" ]; then
   echo "  Arch:               sudo pacman -S fontconfig"
 fi
 
-# Mirrors LinuxBrowsers.SearchDirs/BinaryNames/FirefoxNames: a narrower list
-# here would warn about a browser the service goes on to find.
+# Mirrors LinuxBrowsers.FixedSearchDirs and the DesktopBrowserCatalog Linux
+# lists (InstallShBrowserListTests): a narrower list here would warn about a
+# browser the service goes on to find.
 HAVE_BROWSER=0
 # Streamed panels render only in a non-Flatpak Chromium-family browser
-# (LinuxStreamRenderHost); Firefox and Flatpaks serve the kiosks alone.
+# (LinuxStreamRenderHost); Firefox, its forks and Flatpaks serve the kiosks alone.
 HAVE_PANEL_RENDERER=0
 BROWSER_DIRS=(
   "$TARGET_HOME/.local/share/flatpak/exports/bin" /var/lib/flatpak/exports/bin
   /usr/bin /usr/local/bin /bin /opt/bin /snap/bin /var/lib/snapd/snap/bin
   "$TARGET_HOME/.local/bin"
 )
-BROWSER_NAMES=(
+CHROMIUM_NAMES=(
   org.chromium.Chromium com.google.Chrome com.brave.Browser com.microsoft.Edge
   chromium chromium-browser chromium-freeworld ungoogled-chromium
   google-chrome google-chrome-stable brave brave-browser
@@ -265,16 +266,25 @@ BROWSER_NAMES=(
   brave-origin brave-origin-stable brave-origin-beta brave-origin-nightly
   microsoft-edge microsoft-edge-stable vivaldi vivaldi-stable
   thorium-browser helium yandex-browser yandex-browser-stable
+)
+FIREFOX_NAMES=(
   org.mozilla.firefox firefox firefox-esr
+  zen-browser zen librewolf floorp cachy-browser waterfox
+  app.zen_browser.zen io.gitlab.librewolf-community one.ablaze.floorp
+  net.waterfox.waterfox
 )
 for dir in "${BROWSER_DIRS[@]}"; do
-  for name in "${BROWSER_NAMES[@]}"; do
+  for name in "${CHROMIUM_NAMES[@]}"; do
     [ -e "$dir/$name" ] || continue
     HAVE_BROWSER=1
-    case "$dir:$name" in
-      */flatpak/exports/bin:*|*:firefox|*:firefox-esr|*:org.mozilla.firefox) ;;
+    case "$dir" in
+      */flatpak/exports/bin) ;;
       *) HAVE_PANEL_RENDERER=1 ;;
     esac
+  done
+  for name in "${FIREFOX_NAMES[@]}"; do
+    [ -e "$dir/$name" ] || continue
+    HAVE_BROWSER=1
   done
 done
 if [ "$HAVE_BROWSER" = 0 ]; then
