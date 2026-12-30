@@ -269,7 +269,7 @@ public class BulkPanelDriverTests
 
         Assert.Equal((1280, 440), driver.Connect(pipe, null));
         Assert.Equal("lmk100", driver.HandlerId);
-        Assert.Equal("LMK100", driver.Name);
+        Assert.Equal("iBUYPOWER LMK100", driver.Name);
         Assert.Equal(0x3402, driver.VendorId);
         Assert.Equal(new[] { 0x0C07 }, driver.ProductIds);
         Assert.Equal(218, driver.Dpi);

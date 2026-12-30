@@ -225,6 +225,8 @@ public class LightingDevice
     public string Name { get; set; } = "";
     /// <summary>The hardware name <see cref="Name"/> replaced, set only on a renamed card. Null means <see cref="Name"/> IS the hardware name.</summary>
     public string? OriginalName { get; set; }
+    /// <summary>Retail brand of the card's hardware, for UI titles; null when unknown. Never the user's rename.</summary>
+    public string? Brand { get; set; }
     /// <summary>Custom name for the group this card sits under, set only when <see cref="ParentDeviceId"/> itself has been renamed. The group header is otherwise derived from the members' hardware names.</summary>
     public string? ParentName { get; set; }
     /// <summary>Custom name for the DEVICE this card is a zone of, set only when <see cref="DeviceId"/> itself has been renamed. Carries a split card's header name, which belongs to no single card.</summary>

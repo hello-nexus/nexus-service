@@ -66,6 +66,7 @@ public sealed class HydroShift2LightingDeviceProvider :
         var (defX, defY, defW, defH) = DefaultLayout;
         return new LightingDevice
         {
+            Brand = "Lian Li",
             Id = zone.Id,
             DeviceKey = zone.DeviceKey,
             Name = zone.Name,

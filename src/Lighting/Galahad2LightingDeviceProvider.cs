@@ -83,6 +83,7 @@ public sealed class Galahad2LightingDeviceProvider :
 
         return new LightingDevice
         {
+            Brand = "Lian Li",
             Id               = zone.Id,
             DeviceKey        = zone.DeviceKey,
             Name             = zone.Name,

@@ -70,6 +70,8 @@ public sealed class MacDisplayTopologyProvider : IDisplayTopologyProvider
                     Dpi = dpi,
                     IsPrimary = CGDisplayIsMain(handle.DisplayId) != 0,
                     IsInternal = handle.IsInternal,
+                    // macOS has no native touch-monitor support: the keyboard and mouse drive every display.
+                    IsTouch = false,
                     Orientation = DisplayOrientations.FromMacDegrees(CGDisplayRotation(handle.DisplayId)),
                     Fingerprint = EdidFingerprint.FromParts(handle.Manufacturer, handle.Model, handle.SerialNumber),
                     Native = ReadNative(handle.DisplayId, handle.Name),

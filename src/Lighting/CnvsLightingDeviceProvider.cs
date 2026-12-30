@@ -100,6 +100,7 @@ public sealed class CnvsLightingDeviceProvider :
         layouts.TryGetValue(id, out var layout);
         return new LightingDevice
         {
+            Brand = "HYTE",
             Id = id, DeviceKey = deviceKey, Name = name, Type = "ledstrip", IconType = "mousemat",
             LedsOn = isOn, Brightness = brightness, Hue = hue, Saturation = saturation,
             LedCount = firmwareLedCount,

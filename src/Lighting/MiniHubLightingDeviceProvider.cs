@@ -127,6 +127,7 @@ public sealed class MiniHubLightingDeviceProvider :
         layouts.TryGetValue(id, out var layout);
         return new LightingDevice
         {
+            Brand = "iBUYPOWER",
             Id = id, Name = name, Type = "ledstrip", IconType = "strip",
             LedsOn = isOn, Brightness = brightness, Hue = hue, Saturation = saturation,
             LedCount = effectiveLedCount,
@@ -160,6 +161,7 @@ public sealed class MiniHubLightingDeviceProvider :
         layouts.TryGetValue(id, out var layout);
         return new LightingDevice
         {
+            Brand = "iBUYPOWER",
             Id = id,
             // The port's own name when it is whole; the product's name once a
             // chain owns it.

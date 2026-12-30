@@ -17,10 +17,15 @@ public sealed class AstralHandler : IDeviceHandler
     }
 
     public string Id => HandlerId;
-    public string Name => _monitor.CardName() ?? "ASUS ROG Astral";
+    public string Name => WithBrand(_monitor.CardName());
     public string Category => "gpu";
     public IReadOnlyList<UsbId> Identifiers => Array.Empty<UsbId>();
     public bool SupportsNexusControl => false;
     public bool IsConnected(IReadOnlyList<UsbDeviceEntry> detectedDevices) => _monitor.CardName() is not null;
     public string GetFirmwareVersion() => "";
+
+    private static string WithBrand(string? card) =>
+        card is null ? "ASUS ROG Astral"
+        : card.StartsWith("ASUS ", StringComparison.OrdinalIgnoreCase) ? card
+        : "ASUS " + card;
 }
