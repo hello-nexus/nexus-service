@@ -150,7 +150,7 @@ public sealed class ProfileInspectResponse : ApiResponse
     public string Name { get; set; } = "";
     public List<string> AppIds { get; set; } = new();
 
-    /// <summary>"json" for a bundle or a legacy bare JSON file, "archive" for a legacy zip.</summary>
+    /// <summary>"json" for a JSON bundle or a legacy bare JSON file, "archive" for a zip.</summary>
     public string Format { get; set; } = "json";
 }
 

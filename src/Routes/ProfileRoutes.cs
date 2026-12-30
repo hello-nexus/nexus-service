@@ -1,3 +1,5 @@
+using System;
+using System.IO;
 using System.Linq;
 using System.Text;
 using Nexus.Service.Auth;
@@ -248,14 +250,17 @@ public static class ProfileRoutes
             }
         });
 
-        app.MapGet("/profiles/{id}/export", (string id, HttpContext ctx, ProfileManager pm, IConfigStore store, AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts) =>
+        app.MapGet("/profiles/{id}/export", (string id, HttpContext ctx, ProfileManager pm, IConfigStore store, AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts,
+            Nexus.Service.Panel.PanelBgLibrary bgLibrary, Nexus.Service.Media.MediaLibrary mediaLibrary, Nexus.Service.Deck.DeckImageStore deckImages,
+            Nexus.Service.Peripherals.LianLiWireless.Slv3LcdMediaLibrary slv3Media, Nexus.Service.Peripherals.CorsairLink.CorsairLinkLcdMediaLibrary corsairMedia) =>
         {
             // The PC setup rides in the app-data bundle; the file names this machine so an import can tell it from another's.
             string? json;
+            bool rep;
             try
             {
-                // Marketplace apps store their own keys and tokens in app data, and device ids can name serials, so a rep's export leaves both out.
-                var rep = Nexus.Service.Auth.RemoteAssistRequest.IsRepMarked(ctx);
+                // Marketplace apps store their own keys and tokens in app data, device ids can name serials and uploads are personal, so a rep's export leaves all three out.
+                rep = Nexus.Service.Auth.RemoteAssistRequest.IsRepMarked(ctx);
                 json = AppDataStore.IsValidProfileId(id)
                     ? pm.ExportProfileJson(id, Nexus.Service.Cloud.CoolingLayoutBackup.Attach(Nexus.Service.Cloud.PcSetupBackup.Attach(rep ? new() : appDataStore.ReadProfile(id), scene.Setup, out _), scene.Cooling, out _), Nexus.Service.Cloud.PcSetupBackup.MachineDigest(accounts.ResolveStableInstallId()),
                         rep ? null : DeviceWiringBackup.Capture(store))
@@ -266,14 +271,32 @@ public static class ProfileRoutes
                 // An export without a save it could not read would look complete.
                 return Results.Json(ApiResponse.Fail("app data could not be read, retry"), AppJsonContext.Default.ApiResponse, statusCode: 503);
             }
-            return json == null
-                ? Results.NotFound(ApiResponse.Fail("Profile not found."))
-                : Results.Text(json, "application/json");
+            if (json is null)
+            {
+                return Results.NotFound(ApiResponse.Fail("Profile not found."));
+            }
+            var package = CreateSpoolFile();
+            try
+            {
+                ProfilePackage.Write(package, json, rep ? null : new ProfileAssetLibraries(bgLibrary, mediaLibrary, deckImages, slv3Media, corsairMedia));
+                package.Position = 0;
+                return Results.Stream(package, "application/zip");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                package.Dispose();
+                return Results.Json(ApiResponse.Fail("data store busy, retry"), AppJsonContext.Default.ApiResponse, statusCode: 503);
+            }
         });
 
         app.MapPost("/profiles/import/inspect", async (HttpRequest req) =>
         {
-            var parsed = ProfileBundle.Parse(await ReadBodyAsync(req));
+            using var body = await ReadBodyAsync(req);
+            if (body is null)
+            {
+                return Results.BadRequest(ApiResponse.Fail("profile file is too large"));
+            }
+            var parsed = ProfileBundle.Parse(body);
             if (!parsed.Ok)
             {
                 return Results.BadRequest(ApiResponse.Fail(parsed.Error!));
@@ -286,9 +309,17 @@ public static class ProfileRoutes
         app.MapPost("/profiles/import", async (HttpRequest req, ProfileManager pm, MultiplexHub hub, IConfigStore store,
             AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts,
             Nexus.Service.Devices.ILightingDeviceProvider lightingDevices, Nexus.Service.Lighting.Zones.ZoneTopology topology, Nexus.Service.Lighting.Rgb.RgbBridge? bridge,
-            Nexus.Service.Lighting.NollieLightingDeviceProvider nollie, bool? replace, string? appData) =>
+            Nexus.Service.Lighting.NollieLightingDeviceProvider nollie, bool? replace, string? appData,
+            Nexus.Service.Panel.PanelBgLibrary bgLibrary, Nexus.Service.Media.MediaLibrary mediaLibrary, Nexus.Service.Deck.DeckImageStore deckImages,
+            Nexus.Service.Peripherals.LianLiWireless.Slv3LcdMediaLibrary slv3Media, Nexus.Service.Peripherals.CorsairLink.CorsairLinkLcdMediaLibrary corsairMedia,
+            Nexus.Service.Deck.ListedAppIds listed, TokenService tokens) =>
         {
-            var parsed = ProfileBundle.Parse(await ReadBodyAsync(req));
+            using var body = await ReadBodyAsync(req);
+            if (body is null)
+            {
+                return Results.BadRequest(ApiResponse.Fail("profile file is too large"));
+            }
+            var parsed = ProfileBundle.Parse(body);
             if (!parsed.Ok)
             {
                 return Results.BadRequest(ApiResponse.Fail(parsed.Error!));
@@ -297,7 +328,26 @@ public static class ProfileRoutes
 
             try
             {
-                var entry = pm.ImportProfileJson(parsed.ProfileJson, replace == true);
+                var (name, settings) = ProfileManager.ParseProfileJson(parsed.ProfileJson);
+                var isListed = listed.Snapshot();
+                if (DeckImportPrivilege.Check(req.HttpContext, tokens, ProfilePackage.PrivilegedActions(settings, isListed), out var dropPrivileged) is { } refusal)
+                {
+                    return refusal;
+                }
+                if (dropPrivileged)
+                {
+                    ProfilePackage.StripPrivileged(settings, isListed);
+                }
+                if (parsed.Assets is { } assets)
+                {
+                    pm.EnsureCanImport(name, replace == true);
+                    var libraries = new ProfileAssetLibraries(bgLibrary, mediaLibrary, deckImages, slv3Media, corsairMedia);
+                    if (ProfilePackage.Restore(settings, assets, libraries, store.Load()).LightingMediaAdded)
+                    {
+                        PanelTopics.BroadcastMediaLibrary(hub);
+                    }
+                }
+                var entry = pm.ImportSettings(name, settings, replace == true);
                 string? setupOutcome = null;
                 if (!skipAppData)
                 {
@@ -873,10 +923,38 @@ public static class ProfileRoutes
         return outcome;
     }
 
-    private static async Task<byte[]> ReadBodyAsync(HttpRequest req)
+    /// <summary>The upload spooled to a temp file, or null past <see cref="ProfilePackage.MaxUploadBytes"/>.</summary>
+    private static async Task<FileStream?> ReadBodyAsync(HttpRequest req)
     {
-        using var buffer = new MemoryStream();
-        await req.Body.CopyToAsync(buffer);
-        return buffer.ToArray();
+        if (req.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
+        {
+            limit.MaxRequestBodySize = ProfilePackage.MaxUploadBytes;
+        }
+        var spool = CreateSpoolFile();
+        try
+        {
+            var buffer = new byte[81920];
+            int read;
+            while ((read = await req.Body.ReadAsync(buffer, req.HttpContext.RequestAborted)) > 0)
+            {
+                if (spool.Length + read > ProfilePackage.MaxUploadBytes)
+                {
+                    spool.Dispose();
+                    return null;
+                }
+                spool.Write(buffer, 0, read);
+            }
+            spool.Position = 0;
+            return spool;
+        }
+        catch
+        {
+            spool.Dispose();
+            throw;
+        }
     }
+
+    // GetTempFileName creates the file readable by this account only on Unix; a profile carries app data.
+    private static FileStream CreateSpoolFile() =>
+        new(Path.GetTempFileName(), FileMode.Open, FileAccess.ReadWrite, FileShare.None, 81920, FileOptions.DeleteOnClose);
 }

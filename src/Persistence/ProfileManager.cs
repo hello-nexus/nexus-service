@@ -1702,11 +1702,7 @@ public sealed partial class ProfileManager : IDisposable
             data.SharedCategories = new List<string>();
             data.AiIntegration = new AiIntegrationSettings();
 
-            var trimmed = (name ?? "").Trim();
-            if (string.IsNullOrEmpty(trimmed))
-            {
-                trimmed = "Imported";
-            }
+            var trimmed = ImportedName(name);
 
             var existing = _manifest.Profiles.FirstOrDefault(p =>
                 string.Equals(p.Name, trimmed, StringComparison.OrdinalIgnoreCase));
@@ -1775,19 +1771,57 @@ public sealed partial class ProfileManager : IDisposable
 
     public ProfileEntry ImportProfileJson(string json, bool replaceExisting = false)
     {
+        var (name, data) = ParseProfileJson(json);
+        return ImportSettings(name, data, replaceExisting);
+    }
+
+    /// <summary>The name and settings of a profile file, wrapped or bare.</summary>
+    internal static (string Name, NexusSettings Data) ParseProfileJson(string json)
+    {
         // Imported profile JSON could be v1 shape from an older export.
-        var migrated = json;
-        var wrapper = JsonSerializer.Deserialize(migrated, PersistenceJsonContext.Default.ProfileExport);
+        var wrapper = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.ProfileExport);
         if (wrapper?.Settings is not null)
         {
-            SanitizeShaderParams(wrapper.Settings);
-            return ImportProfile(wrapper.Name ?? "Imported", wrapper.Settings, replaceExisting);
+            return (wrapper.Name ?? "Imported", wrapper.Settings);
         }
 
-        var data = JsonSerializer.Deserialize(migrated, PersistenceJsonContext.Default.NexusSettings)
+        var data = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings)
                    ?? throw new InvalidOperationException("Invalid profile data.");
+        return ("Imported", data);
+    }
+
+    /// <summary>Imports parsed file settings: <see cref="ImportProfile"/> after the untrusted-value clamps.</summary>
+    internal ProfileEntry ImportSettings(string name, NexusSettings data, bool replaceExisting)
+    {
         SanitizeShaderParams(data);
-        return ImportProfile("Imported", data, replaceExisting);
+        return ImportProfile(name, data, replaceExisting);
+    }
+
+    /// <summary>Throws what <see cref="ImportProfile"/> would refuse with, so a caller can stop before it writes anything else.</summary>
+    internal void EnsureCanImport(string name, bool replaceExisting)
+    {
+        lock (_lock)
+        {
+            ThrowIfHeld();
+            var trimmed = ImportedName(name);
+            if (_manifest.Profiles.Any(p => string.Equals(p.Name, trimmed, StringComparison.OrdinalIgnoreCase)))
+            {
+                if (!replaceExisting)
+                {
+                    throw new ProfileNameConflictException(trimmed);
+                }
+            }
+            else if (_manifest.Profiles.Count >= MaxProfiles)
+            {
+                throw new InvalidOperationException("Maximum number of profiles reached.");
+            }
+        }
+    }
+
+    private static string ImportedName(string? name)
+    {
+        var trimmed = (name ?? "").Trim();
+        return trimmed.Length == 0 ? "Imported" : trimmed;
     }
 
     /// <summary>

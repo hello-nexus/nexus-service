@@ -466,7 +466,7 @@ public sealed class DeviceWiringRoutesTests : IClassFixture<WiringHostFactory>
         Assert.Equal(HttpStatusCode.OK, created.StatusCode);
         using var made = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
         var id = made.RootElement.GetProperty("profile").GetProperty("id").GetString()!;
-        return (await Desktop(rep).GetStringAsync($"/profiles/{id}/export"), id);
+        return (await Nexus.Service.Tests.Integration.ProfileExportFile.GetJsonAsync(Desktop(rep), id), id);
     }
 
     private async Task<string> ExportAndDelete(bool rep = false)

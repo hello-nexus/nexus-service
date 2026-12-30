@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using Nexus.Service.Models.Profiles;
 using Nexus.Service.Models.Widgets;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
@@ -13,13 +14,15 @@ using Nexus.Service.Widgets;
 namespace Nexus.Service.Profiles;
 
 /// <summary>
-/// Reader for the legacy .nexusprofile zip: <c>profile.json</c> plus one
-/// <c>app-data/&lt;appId&gt;/&lt;key&gt;.json</c> entry per document. Read-only.
+/// Reader for both .nexusprofile zips: the <see cref="ProfilePackage"/> (<c>profile.json</c>
+/// plus assets) and the legacy one with an <c>app-data/&lt;appId&gt;/&lt;key&gt;.json</c> entry per document.
 /// </summary>
 public static class ProfileArchivePackage
 {
-    /// <summary>Generous relative to a single document's 256 KiB cap - bounds the whole archive against a hostile zip bomb, not normal use. Enforced against bytes actually read, never a zip entry's declared Length - the central directory's Length is unverified metadata a crafted entry can lie about.</summary>
-    public const long MaxArchiveBytes = 64 * 1024 * 1024;
+    /// <summary>Bounds the content read from a whole archive, against bytes actually read and never a zip entry's declared Length, which a crafted entry can lie about.</summary>
+    public const long MaxArchiveBytes = 256 * 1024 * 1024;
+
+    private const long MaxProfileJsonBytes = 128 * 1024 * 1024;
 
     /// <summary>A profile archive holds one profile plus its app-data; there is no legitimate reason for more than a few thousand entries.</summary>
     public const int MaxEntries = 4096;
@@ -27,7 +30,7 @@ public static class ProfileArchivePackage
     /// <summary>Per-entry read cap for an app-data entry: the document's own data-size limit plus room for the revision/updatedAt envelope.</summary>
     private const long MaxAppDataEntryBytes = AppDataStore.MaxDataBytes + 4096;
 
-    private const string ProfileJsonName = "profile.json";
+    internal const string ProfileJsonName = "profile.json";
     private const string AppDataPrefix = "app-data/";
 
     public sealed class Entry
@@ -44,6 +47,10 @@ public static class ProfileArchivePackage
         /// <summary>Raw profile.json text, fed straight into ProfileManager.ImportProfileJson so the existing shader-param sanitisation and legacy-shape handling run unchanged.</summary>
         public string? ProfileJson { get; init; }
         public IReadOnlyList<Entry> AppData { get; init; } = new List<Entry>();
+        /// <summary>profile.json as read, its app data and wiring included.</summary>
+        public ProfileExport? Export { get; init; }
+        /// <summary>Entries stay readable while the stream passed to <see cref="Read"/> is open.</summary>
+        public ProfilePackageAssets Assets { get; init; } = new();
 
         public static ReadResult Fail(string error) => new() { Error = error };
     }
@@ -66,7 +73,8 @@ public static class ProfileArchivePackage
 
     private static ReadResult ReadCore(Stream zipStream)
     {
-        using var zip = new ZipArchive(zipStream, ZipArchiveMode.Read, leaveOpen: true);
+        // Left open for the asset entries; the caller owns the stream.
+        var zip = new ZipArchive(zipStream, ZipArchiveMode.Read, leaveOpen: true);
         if (zip.Entries.Count > MaxEntries)
         {
             return ReadResult.Fail("archive has too many entries");
@@ -83,14 +91,15 @@ public static class ProfileArchivePackage
         string profileJson;
         using (var s = profileEntry.Open())
         {
-            var bytes = ReadBounded(s, MaxArchiveBytes - totalBytesRead);
+            var bytes = PackageAssets.ReadBounded(s, MaxProfileJsonBytes);
             totalBytesRead += bytes.Length;
             profileJson = Encoding.UTF8.GetString(bytes);
         }
 
+        ProfileExport? parsed;
         try
         {
-            var parsed = JsonSerializer.Deserialize(profileJson, PersistenceJsonContext.Default.ProfileExport);
+            parsed = JsonSerializer.Deserialize(profileJson, PersistenceJsonContext.Default.ProfileExport);
             if (parsed?.Settings is null)
             {
                 return ReadResult.Fail("profile.json is missing settings");
@@ -101,11 +110,36 @@ public static class ProfileArchivePackage
             return ReadResult.Fail("profile.json is not valid JSON");
         }
 
+        var assets = new ProfilePackageAssets();
         var entries = new List<Entry>();
         var keysPerApp = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var zipEntry in zip.Entries)
         {
-            if (!zipEntry.FullName.StartsWith(AppDataPrefix, StringComparison.Ordinal))
+            var name = zipEntry.FullName;
+            if (name.StartsWith('/') || name.Contains('\\') || name.Split('/').Contains(".."))
+            {
+                return ReadResult.Fail($"invalid entry path {name}");
+            }
+            if (name.EndsWith('/'))
+            {
+                continue;
+            }
+            if (PackageAssets.TryParsePath(name, includeLcd: true, out var path, out var pathError))
+            {
+                var asset = PackageAssets.ReadAsset(zipEntry, path, MaxArchiveBytes - totalBytesRead);
+                if (asset is null)
+                {
+                    return ReadResult.Fail($"invalid deck image asset {name}");
+                }
+                totalBytesRead += asset.Length;
+                assets.Add(path, zipEntry);
+                continue;
+            }
+            if (pathError is not null)
+            {
+                return ReadResult.Fail(pathError);
+            }
+            if (!name.StartsWith(AppDataPrefix, StringComparison.Ordinal))
             {
                 continue;
             }
@@ -136,7 +170,7 @@ public static class ProfileArchivePackage
             using (var entryStream = zipEntry.Open())
             {
                 var remaining = Math.Min(MaxAppDataEntryBytes, MaxArchiveBytes - totalBytesRead);
-                entryBytes = ReadBounded(entryStream, remaining);
+                entryBytes = PackageAssets.ReadBounded(entryStream, remaining);
             }
             totalBytesRead += entryBytes.Length;
 
@@ -163,25 +197,6 @@ public static class ProfileArchivePackage
             keysPerApp[appId] = countSoFar + 1;
         }
 
-        return new ReadResult { ProfileJson = profileJson, AppData = entries };
-    }
-
-    /// <summary>Reads at most <paramref name="limit"/> bytes from <paramref name="source"/>, throwing InvalidDataException instead of reading further once it has more - a zip entry's declared Length is unverified central-directory metadata a crafted entry can lie about, so the actual byte count read is what gets checked against every size cap in this reader.</summary>
-    private static byte[] ReadBounded(Stream source, long limit)
-    {
-        using var ms = new MemoryStream();
-        var buffer = new byte[81920];
-        long total = 0;
-        int read;
-        while ((read = source.Read(buffer, 0, (int)Math.Min(buffer.Length, limit - total + 1))) > 0)
-        {
-            total += read;
-            if (total > limit)
-            {
-                throw new InvalidDataException("entry exceeds its allowed size");
-            }
-            ms.Write(buffer, 0, read);
-        }
-        return ms.ToArray();
+        return new ReadResult { ProfileJson = profileJson, AppData = entries, Export = parsed, Assets = assets };
     }
 }
