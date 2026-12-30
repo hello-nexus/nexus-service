@@ -294,6 +294,10 @@ public class LightingDevice
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? DevicePageReason { get; set; }
 
+    /// <summary>Curated handler id of the device page that sets this card's lighting, when it is not <see cref="ParentDeviceId"/>'s: a board header chain of Lian Li TL fans while they play their own effect. Omitted from the wire otherwise.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? DevicePageId { get; set; }
+
     /// <summary>"failing" while the card's hardware writes fail in a sustained way (see LightingWriteHealth). Omitted from the wire when healthy, so a build that predates it reads absent as healthy.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? WriteHealth { get; set; }

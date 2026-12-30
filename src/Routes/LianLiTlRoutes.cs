@@ -28,6 +28,26 @@ public static partial class DevicesRoutes
         return true;
     }
 
+    /// <summary>Refuses a header the sizer's auto-pick would replace at once: it carries another chain while exactly one header carries the TL fan chain.</summary>
+    internal static string? RefuseOffChainSource(string? sourcePatch, NexusSettings settings, Func<IEnumerable<LianLiArgbSourceDto>> listed)
+    {
+        if (string.IsNullOrEmpty(sourcePatch) || sourcePatch == settings.Devices.TlLighting.ArgbSyncSource)
+        {
+            return null;
+        }
+        var ids = new List<string>();
+        foreach (var source in listed())
+        {
+            ids.Add(source.Id);
+        }
+        var tl = Nexus.Service.Lighting.TlArgbSyncSizer.TlChainHeaders(settings, ids);
+        if (tl.Count != 1 || Nexus.Service.Lighting.TlArgbSyncSizer.Keeps(settings, ids, sourcePatch))
+        {
+            return null;
+        }
+        return "that header carries another chain; the TL fan chain is on " + tl[0];
+    }
+
     /// <summary>
     /// Only a header the request sets must be listed: the stored one may be
     /// unlisted for a while (OpenRGB still scanning), and sync must still turn
@@ -119,6 +139,12 @@ public static partial class DevicesRoutes
                         Nexus.Service.Lighting.TlArgbSyncSizer.LongestPortFans(tlHub.Snapshot.PortFanCounts))) is { } sourceError)
             {
                 return Results.BadRequest(ApiResponse.Fail(sourceError));
+            }
+            if (RefuseOffChainSource(body.ArgbSyncSource, store.Load(), () => ArgbHeaderSources(
+                    topology, "", Nexus.Service.Peripherals.LianLiTl.TlFanProtocol.LedsPerFan,
+                    Nexus.Service.Lighting.TlArgbSyncSizer.LongestPortFans(tlHub.Snapshot.PortFanCounts))) is { } chainError)
+            {
+                return Results.BadRequest(ApiResponse.Fail(chainError));
             }
             if (body.Mode is not null && Nexus.Service.Lighting.TlLightingModes.Find(body.Mode).Key != body.Mode)
             {

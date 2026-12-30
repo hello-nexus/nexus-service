@@ -88,4 +88,88 @@ public class TlLightingCardTests
     {
         Assert.Null(CompositeLightingDeviceProvider.BuildTlCard(false, Fans(2), new NexusSettings()));
     }
+
+    private const string TlHeader = "openrgb-s-1-2";
+
+    private static NexusSettings HeaderChains(bool sync, params (string Header, string Key)[] links)
+    {
+        var settings = new NexusSettings();
+        settings.Devices.TlLighting.ArgbSync = sync;
+        foreach (var (header, key) in links)
+        {
+            var chainKey = Nexus.Service.Lighting.Zones.ZoneResolution.ChainKey(header, 0);
+            if (!settings.Devices.PortChains.TryGetValue(chainKey, out var chain))
+            {
+                settings.Devices.PortChains[chainKey] = chain = new List<ChainEntry>();
+            }
+            chain.Add(new ChainEntry { Key = key, LedCount = 26 });
+        }
+        return settings;
+    }
+
+    private static List<Nexus.Service.Models.Devices.LightingDevice> Cards(params (string Id, string DeviceId, string? Reason)[] cards)
+    {
+        var list = new List<Nexus.Service.Models.Devices.LightingDevice>();
+        foreach (var (id, deviceId, reason) in cards)
+        {
+            list.Add(new Nexus.Service.Models.Devices.LightingDevice { Id = id, DeviceId = deviceId, ParentDeviceId = "openrgb-s-1", DevicePageReason = reason });
+        }
+        return list;
+    }
+
+    [Fact]
+    public void A_tl_header_chain_points_at_the_tl_page_while_the_fans_play_their_own_effect()
+    {
+        var cards = Cards(($"{TlHeader}:z0", TlHeader, null), ($"{TlHeader}:z1", TlHeader, null), ("openrgb-s-1-1", "openrgb-s-1-1", null));
+        var settings = HeaderChains(false, (TlHeader, TlArgbSyncSizer.TlFanProduct), (TlHeader, TlArgbSyncSizer.TlFanProduct));
+
+        CompositeLightingDeviceProvider.MarkIdleTlHeaderChains(cards, tlConnected: true, settings);
+
+        Assert.All(cards.GetRange(0, 2), c => Assert.Equal(("firmware", "lianli-tl"), (c.DevicePageReason, c.DevicePageId)));
+        Assert.Null(cards[2].DevicePageReason);
+        Assert.Null(cards[2].DevicePageId);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void A_tl_header_chain_stays_an_engine_target_with_sync_on_or_the_hub_absent(bool sync, bool connected)
+    {
+        var cards = Cards(($"{TlHeader}:z0", TlHeader, null));
+        var settings = HeaderChains(sync, (TlHeader, TlArgbSyncSizer.TlFanProduct));
+
+        CompositeLightingDeviceProvider.MarkIdleTlHeaderChains(cards, connected, settings);
+
+        Assert.Null(cards[0].DevicePageReason);
+        Assert.Null(cards[0].DevicePageId);
+    }
+
+    [Theory]
+    [InlineData("product:lianli-lian-li-sl120-infinity")]
+    [InlineData("product:lianli-lian-li-tl-lcd-flex")]
+    [InlineData("generic:fan")]
+    public void Header_chains_of_other_products_are_untouched(string key)
+    {
+        var cards = Cards(($"{TlHeader}:z0", TlHeader, null), ($"{TlHeader}:z1", TlHeader, null));
+        var mixed = HeaderChains(false, (TlHeader, TlArgbSyncSizer.TlFanProduct), (TlHeader, key));
+        var other = HeaderChains(false, (TlHeader, key));
+
+        CompositeLightingDeviceProvider.MarkIdleTlHeaderChains(cards, tlConnected: true, mixed);
+        CompositeLightingDeviceProvider.MarkIdleTlHeaderChains(cards, tlConnected: true, other);
+
+        Assert.All(cards, c => Assert.Null(c.DevicePageReason));
+    }
+
+    [Fact]
+    public void Cards_that_already_go_to_a_device_page_keep_their_reason()
+    {
+        var cards = Cards(("lianli-flex:AA:z0", "lianli-flex:AA", "argbInput"), ("lianli-tl", "lianli-tl", "firmware"));
+        var settings = HeaderChains(false, ("lianli-flex:AA", TlArgbSyncSizer.TlFanProduct));
+
+        CompositeLightingDeviceProvider.MarkIdleTlHeaderChains(cards, tlConnected: true, settings);
+
+        Assert.Equal("argbInput", cards[0].DevicePageReason);
+        Assert.Equal("firmware", cards[1].DevicePageReason);
+        Assert.All(cards, c => Assert.Null(c.DevicePageId));
+    }
 }

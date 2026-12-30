@@ -1,9 +1,11 @@
 using System.Collections.Generic;
+using System.Linq;
 using Nexus.Service.Lighting;
 using Nexus.Service.Lighting.Zones;
 using Nexus.Service.Models;
 using Nexus.Service.Peripherals.LianLiTl;
 using Nexus.Service.Persistence;
+using Nexus.Service.Platform;
 using Nexus.Service.Routes;
 using Xunit;
 
@@ -221,6 +223,132 @@ public class TlArgbSyncSizerTests
         var listed = new[] { new LianLiArgbSourceDto { Id = "openrgb-1", Name = "Header 1" } };
         var error = DevicesRoutes.ValidateSyncSource(patch, stored, () => listed);
         Assert.Equal(ok, error is null);
+    }
+
+    private static List<ChainEntry> TlChain(int fans)
+    {
+        var chain = new List<ChainEntry>();
+        for (var i = 0; i < fans; i++)
+        {
+            chain.Add(new ChainEntry { Key = TlArgbSyncSizer.TlFanProduct, LedCount = TlFanProtocol.LedsPerFan });
+        }
+        return chain;
+    }
+
+    private static NexusSettings Wired(string? stored, params (string Id, List<ChainEntry> Chain)[] chains)
+    {
+        var settings = Sync(source: stored);
+        foreach (var (id, chain) in chains)
+        {
+            settings.Devices.PortChains[ZoneResolution.ChainKey(id, 0)] = chain;
+        }
+        return settings;
+    }
+
+    [Fact]
+    public void The_only_header_carrying_the_tl_chain_replaces_a_source_with_another_chain()
+    {
+        var settings = Wired("hdr-1", ("hdr-1", [new ChainEntry { Key = "generic:fan", LedCount = 8 }]), ("hdr-2", TlChain(3)));
+        Assert.Equal("hdr-2", Sizer().PickSource(settings, ["hdr-0", "hdr-1", "hdr-2"]));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("gone")]
+    public void A_missing_or_unlisted_source_takes_the_only_tl_chain_header(string? stored)
+    {
+        var settings = Wired(stored, ("hdr-2", TlChain(3)));
+        Assert.Equal("hdr-2", Sizer().PickSource(settings, ["hdr-1", "hdr-2"]));
+    }
+
+    [Theory]
+    [InlineData("hdr-1")]
+    [InlineData("hdr-2")]
+    public void A_listed_source_without_a_chain_or_with_the_tl_chain_is_kept(string stored)
+    {
+        var settings = Wired(stored, ("hdr-2", TlChain(3)));
+        Assert.Null(Sizer().PickSource(settings, ["hdr-1", "hdr-2"]));
+    }
+
+    [Fact]
+    public void Several_tl_chain_headers_leave_the_source_and_warn_once()
+    {
+        var settings = Wired("gone", ("amb-hdr-1", TlChain(2)), ("amb-hdr-2", TlChain(3)));
+        var warnings = 0;
+        void Count(string line)
+        {
+            if (line.Contains("amb-hdr-1,amb-hdr-2"))
+            {
+                System.Threading.Interlocked.Increment(ref warnings);
+            }
+        }
+        ServiceLog.LineWritten += Count;
+        try
+        {
+            var sizer = Sizer();
+            Assert.Null(sizer.PickSource(settings, ["amb-hdr-1", "amb-hdr-2"]));
+            Assert.Null(sizer.PickSource(settings, ["amb-hdr-1", "amb-hdr-2"]));
+        }
+        finally
+        {
+            ServiceLog.LineWritten -= Count;
+        }
+        Assert.Equal(1, warnings);
+    }
+
+    [Fact]
+    public void No_tl_chain_header_leaves_the_source()
+    {
+        var settings = Wired("gone", ("hdr-1", [new ChainEntry { Key = "product:lianli-lian-li-sl120-infinity" }]));
+        Assert.Null(Sizer().PickSource(settings, ["hdr-1"]));
+        Assert.Null(Sizer().PickSource(Wired(null), ["hdr-1"]));
+    }
+
+    [Fact]
+    public void A_source_whose_chain_shares_the_line_with_tl_fans_is_kept()
+    {
+        var shared = TlChain(2);
+        shared.Add(new ChainEntry { Key = "generic:fan", LedCount = 8 });
+        var settings = Wired("hdr-1", ("hdr-1", shared), ("hdr-2", TlChain(3)));
+        Assert.Null(Sizer().PickSource(settings, ["hdr-1", "hdr-2"]));
+    }
+
+    [Theory]
+    [InlineData("hdr-1", "hdr-0", true)]
+    [InlineData("hdr-0", "hdr-1", false)]
+    [InlineData("hdr-3", "hdr-0", false)]
+    [InlineData("hdr-2", "hdr-0", false)]
+    [InlineData("", "hdr-0", false)]
+    [InlineData(null, "hdr-0", false)]
+    public void An_explicit_header_with_another_chain_is_refused_while_one_header_carries_the_tl_chain(string? patch, string stored, bool refused)
+    {
+        var settings = Wired(stored, ("hdr-1", [new ChainEntry { Key = "generic:fan", LedCount = 8 }]), ("hdr-2", TlChain(3)));
+        var listed = new[] { "hdr-0", "hdr-1", "hdr-2", "hdr-3" }.Select(id => new LianLiArgbSourceDto { Id = id, Name = id }).ToArray();
+        Assert.Equal(refused, DevicesRoutes.RefuseOffChainSource(patch, settings, () => listed) is not null);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void An_explicit_header_with_another_chain_is_accepted_without_a_single_tl_chain(int tlHeaders)
+    {
+        var settings = Wired("hdr-0", ("hdr-1", [new ChainEntry { Key = "generic:fan", LedCount = 8 }]));
+        for (var i = 0; i < tlHeaders; i++)
+        {
+            settings.Devices.PortChains[ZoneResolution.ChainKey($"tl-{i}", 0)] = TlChain(3);
+        }
+        var listed = new[] { "hdr-0", "hdr-1", "tl-0", "tl-1" }.Select(id => new LianLiArgbSourceDto { Id = id, Name = id }).ToArray();
+        Assert.Null(DevicesRoutes.RefuseOffChainSource("hdr-1", settings, () => listed));
+    }
+
+    [Fact]
+    public void A_mixed_chain_is_not_a_tl_chain()
+    {
+        var chain = TlChain(2);
+        chain.Add(new ChainEntry { Key = "generic:fan", LedCount = 8 });
+        Assert.False(TlArgbSyncSizer.IsTlChain(chain));
+        Assert.False(TlArgbSyncSizer.IsTlChain([]));
+        Assert.True(TlArgbSyncSizer.IsTlChain(TlChain(1)));
     }
 
     private sealed class CountingSizer : TlArgbSyncSizer
