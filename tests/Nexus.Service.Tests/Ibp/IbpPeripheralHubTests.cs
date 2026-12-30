@@ -526,7 +526,7 @@ public class IbpPeripheralHubTests
     }
 
     [Fact]
-    public void Mk11_feature_collection_streams_seven_feature_reports_at_most_15_hz_and_only_on_change()
+    public void Mk11_feature_collection_streams_seven_feature_reports_at_most_30_hz_and_only_on_change()
     {
         var hid = new ScriptedEnumerator();
         hid.AddUnit(IbpPeripheralProtocol.Mk11Keyboard, "M11");
@@ -543,13 +543,13 @@ public class IbpPeripheralHubTests
         Assert.Equal(Enumerable.Range(0, 7).Select(i => (byte)i), dev.Features.Select(f => f[4]));
         Assert.Empty(dev.Writes);
 
-        // Ticks 1/30 s apart: a changed frame waits out the 15 Hz gap, then goes out.
+        // Ticks 1/60 s apart: a changed frame waits out the 30 Hz gap, then goes out.
         var n = IbpPeripheralProtocol.Mk11Keyboard.LedCount;
-        Assert.Equal(15, IbpPeripheralProtocol.Mk11Keyboard.MaxFrameRateHz);
-        now += Stopwatch.Frequency / 30;
+        Assert.Equal(30, IbpPeripheralProtocol.Mk11Keyboard.MaxFrameRateHz);
+        now += Stopwatch.Frequency / 60;
         Assert.True(hub.WriteFrame(id, Changing(n, 1)));
         Assert.Equal(7, dev.Features.Count);
-        now += Stopwatch.Frequency / 30;
+        now += Stopwatch.Frequency / 60;
         Assert.True(hub.WriteFrame(id, Changing(n, 1)));
         Assert.Equal(14, dev.Features.Count);
 

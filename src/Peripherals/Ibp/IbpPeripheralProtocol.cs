@@ -215,7 +215,7 @@ public static class IbpPeripheralProtocol
         IbpWireFormat.Mk11, Mk11ReportLength, Mk11WireSlots,
         gridWidth: 21, gridHeight: 6, Mk11Leds(),
         // Keystroke tolerance under streaming is unmeasured.
-        maxFrameRateHz: 15, rateCapPicker: true);
+        maxFrameRateHz: 30, rateCapPicker: true);
 
     public static readonly IReadOnlyList<IbpPeripheralModel> Models = new[]
     {

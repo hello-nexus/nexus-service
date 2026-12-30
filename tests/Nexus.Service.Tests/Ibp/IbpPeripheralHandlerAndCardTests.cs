@@ -145,14 +145,16 @@ public class IbpPeripheralHandlerAndCardTests
         var mk11Card = Assert.Single(IbpPeripheralLightingDeviceProvider.BuildCards(mk11, settings));
         Assert.False(mk11Card.StaticOnly);
         Assert.True(mk11Card.RateCapSupported);
-        Assert.Equal(15, mk11Card.MaxRateHz);
-        Assert.Equal(15, mk11Card.DefaultMaxRateHz);
-        Assert.Equal(15, mk11Card.MaxRateCeilingHz);
+        Assert.Equal(30, mk11Card.MaxRateHz);
+        Assert.Equal(30, mk11Card.DefaultMaxRateHz);
+        Assert.Equal(30, mk11Card.MaxRateCeilingHz);
         settings.Devices.LightingMaxRates["ibp:mk11-keyboard:M11"] = 3;
         Assert.Equal(3, Assert.Single(IbpPeripheralLightingDeviceProvider.BuildCards(mk11, settings)).MaxRateHz);
         Assert.Equal(3, IbpPeripheralLightingDeviceProvider.RateCapHz(mk11, settings));
-        settings.Devices.LightingMaxRates["ibp:mk11-keyboard:M11"] = 30;
+        settings.Devices.LightingMaxRates["ibp:mk11-keyboard:M11"] = 15;
         Assert.Equal(15, IbpPeripheralLightingDeviceProvider.RateCapHz(mk11, settings));
+        settings.Devices.LightingMaxRates["ibp:mk11-keyboard:M11"] = 60;
+        Assert.Equal(30, IbpPeripheralLightingDeviceProvider.RateCapHz(mk11, settings));
 
         var km7 = new IbpAttachedPeripheral(IbpPeripheralProtocol.Km7Keyboard, "KB1", "path");
         settings.Devices.LightingMaxRates["ibp:km7-keyboard:KB1"] = 5;
