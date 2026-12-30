@@ -363,6 +363,9 @@ public sealed class WindowsHidEnumerator : IHidEnumerator, IHidWholeBusEnumerato
         /// <summary>HIDP_REPORT_TYPE value for feature reports.</summary>
         public const int HidP_Feature = 2;
 
+        /// <summary>HIDP_REPORT_TYPE value for output reports.</summary>
+        public const int HidP_Output = 1;
+
         /// <summary>sizeof(HIDP_VALUE_CAPS).</summary>
         public const int ValueCapsSize = 72;
 
