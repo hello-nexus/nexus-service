@@ -85,8 +85,13 @@ public static class SmbusIdSettlement
         return outcome;
     }
 
-    /// <summary>The ids an imported file's keys move to on this PC.</summary>
-    public static SmbusIdMap ImportMap(NexusSettings settings) => SmbusIdMap.Heal(SmbusIdState.Of(settings.Devices));
+    /// <summary>The ids an imported file's keys move to on this PC; a RAM pair on one of <paramref name="devices"/> merges keys saved under several bus numbers, as a move does.</summary>
+    public static SmbusIdMap ImportMap(NexusSettings settings, IReadOnlyList<RgbDevice> devices)
+    {
+        var heal = SmbusIdMap.Heal(SmbusIdState.Of(settings.Devices));
+        var live = SmbusIdMap.For(devices, heal.Ids);
+        return heal.Merge(live.WithMerge(live.Ids.Where(id => devices.Any(d => OpenRgbSmbusIds.BuslessId(d) == id && d.Type == OpenRgbSmbusIds.DramType))));
+    }
 
     private static SmbusIdState Snapshot(IConfigStore store)
     {
@@ -142,13 +147,15 @@ public static class SmbusIdSettlement
             SmbusIdMigration.DropState(node);
             SmbusIdMigration.CollectNumbered(node, forward, numbered);
         }
-        // A pair saved under two bus numbers may be two devices, one missing on this boot: it stays numbered for good.
+        // RAM merges keys saved under several bus numbers, the current one winning; any other pair saved under two may be two devices, one missing on this boot, and stays numbered for good.
         var ambiguous = SmbusIdMigration.Ambiguous(numbered);
+        var merged = ambiguous.Where(id => devices.Any(d => OpenRgbSmbusIds.BuslessId(d) == id && d.Type == OpenRgbSmbusIds.DramType)).ToList();
+        ambiguous = ambiguous.Except(merged, StringComparer.Ordinal).ToList();
         foreach (var id in ambiguous)
         {
             OpenRgbSmbusIds.LogSharedOnce(id);
         }
-        forward = forward.Without(ambiguous);
+        forward = forward.Without(ambiguous).WithMerge(merged);
         // The device the keys now belong to, by the numbered id it has on this boot.
         var origins = forward.Ids.ToDictionary(id => id, id => OpenRgbSmbusIds.NumberedId(devices.First(d => OpenRgbSmbusIds.BuslessId(d) == id)), StringComparer.Ordinal);
         var map = heal.Merge(SmbusIdMap.Back(back)).Merge(forward);
@@ -210,6 +217,10 @@ public static class SmbusIdSettlement
         if (origins.Count > 0)
         {
             ServiceLog.Info($"[openrgb] {origins.Count} Linux i2c device(s) now keyed without their /dev/i2c bus number");
+        }
+        foreach (var id in merged)
+        {
+            OpenRgbSmbusIds.LogMergedOnce(id, origins[id]);
         }
         if (back.Count > 0)
         {

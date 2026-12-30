@@ -591,7 +591,7 @@ public class SmbusStableIdTests
         settings.Devices.SmbusBuslessIds = new() { [NewA] = LiveA, [NewGpu] = OldGpu1 };
         settings.Devices.SmbusSharedIds = [NewGpu];
 
-        var map = SmbusIdSettlement.ImportMap(settings);
+        var map = SmbusIdSettlement.ImportMap(settings, MovedPc());
 
         Assert.Equal([NewA], map.Ids);
         Assert.Equal(NewA + "-0", map.Rewrite(OldA + "-0"));
@@ -636,5 +636,112 @@ public class SmbusStableIdTests
 
         Assert.Same(json, text);
         Assert.Same(wiring, moved);
+    }
+
+    private static RgbDevice Dram(int bus, string address, int index) => Typed(Linux(Piix4, bus, address, index), OpenRgbSmbusIds.DramType);
+
+    private static RgbDevice Typed(RgbDevice d, uint type)
+    {
+        d.Type = type;
+        return d;
+    }
+
+    private static string OnBus(string id, int bus) => id.Replace("i2c-0", $"i2c-{bus}");
+
+    /// <summary>Two RAM sticks whose keys sit under an imported file's i2c-0 and this PC's i2c-5.</summary>
+    private static NexusSettings RamUnderTwoBuses()
+    {
+        var s = new NexusSettings();
+        s.Lighting.DevicePins[OldA] = new DevicePin { Effect = "fire" };
+        s.Lighting.DevicePins[OldB] = new DevicePin { Effect = "ocean" };
+        s.Lighting.DeviceLayouts[OldA] = new DeviceLayout { X = 10 };
+        s.Lighting.DeviceLayouts[OldB] = new DeviceLayout { X = 20 };
+        s.Lighting.DeviceNames[OldA] = "from the file";
+        s.Lighting.DeviceNames[OnBus(OldA, 5)] = "from this PC";
+        s.Devices.MappingKnownDevices = [OnBus(OldA, 5), OnBus(OldB, 5)];
+        return s;
+    }
+
+    [Fact]
+    public void Ram_keys_under_two_bus_numbers_merge_with_the_current_bus_winning()
+    {
+        using var pc = new Pc(RamUnderTwoBuses());
+        pc.Store.FlushNow();
+        var original = File.ReadAllBytes(pc.SettingsPath);
+
+        var sticks = new List<RgbDevice> { Dram(5, "0x3B", 0), Dram(5, "0x3C", 1) };
+        Assert.Equal(SmbusIdSettlement.Outcome.Settled, pc.Settle(sticks));
+
+        Assert.Equal([NewA, NewB], sticks.Select(d => d.StableId));
+        var l = pc.Store.Load().Lighting;
+        Assert.Equal("from this PC", l.DeviceNames[NewA]);
+        Assert.Equal("fire", l.DevicePins[NewA].Effect);
+        Assert.Equal("ocean", l.DevicePins[NewB].Effect);
+        Assert.Equal(10, l.DeviceLayouts[NewA].X);
+        Assert.Equal(20, l.DeviceLayouts[NewB].X);
+        Assert.Equal([NewA, NewB], pc.Devices.MappingKnownDevices);
+        Assert.Equal(OnBus(OldA, 5), pc.Devices.SmbusBuslessIds[NewA]);
+        Assert.Empty(pc.Devices.SmbusSharedIds);
+        Assert.Equal(original, File.ReadAllBytes(pc.SettingsPath + ".pre-smbus-ids"));
+        Assert.All(l.DeviceNames.Keys.Concat(l.DevicePins.Keys).Concat(l.DeviceLayouts.Keys), k => Assert.DoesNotContain("___dev_i2c-", k));
+
+        pc.NewRun();
+        var again = new List<RgbDevice> { Dram(5, "0x3B", 0), Dram(5, "0x3C", 1) };
+        Assert.Equal(SmbusIdSettlement.Outcome.None, pc.Settle(again));
+        Assert.Equal([NewA, NewB], again.Select(d => d.StableId));
+        Assert.Single(Directory.GetFiles(pc.Dir, "settings.json.pre-smbus-ids*"));
+    }
+
+    [Fact]
+    public void An_import_merges_ram_keys_under_two_bus_numbers_with_the_current_bus_winning()
+    {
+        var settings = new NexusSettings();
+        settings.Devices.SmbusBuslessIds = new() { [NewA] = OnBus(OldA, 5) };
+        var map = SmbusIdSettlement.ImportMap(settings, [Dram(5, "0x3B", 0)]);
+        var json = new JsonObject
+        {
+            ["lighting"] = new JsonObject { ["deviceNames"] = new JsonObject { [OldA] = "from the file", [OnBus(OldA, 5)] = "from this PC" } },
+        }.ToJsonString();
+
+        var (text, _) = SmbusIdMigration.ApplyImport(json, null, map);
+
+        Assert.Equal("""{"lighting":{"deviceNames":{"openrgb-l-I2C__SMBus_PIIX4_adapter_port_0_at_0b00__address_0x3B":"from this PC"}}}""", text);
+        var strict = SmbusIdSettlement.ImportMap(settings, [Linux(Piix4, 5, "0x3B", 0)]);
+        Assert.Same(json, SmbusIdMigration.ApplyImport(json, null, strict).Json);
+    }
+
+    [Theory]
+    [InlineData(2u)]
+    [InlineData(0u)]
+    [InlineData(999u)]
+    public void A_non_ram_pair_under_two_bus_numbers_stays_numbered_and_shared(uint type)
+    {
+        using var pc = new Pc(WithPins(OldGpu1, OldGpu2));
+
+        var gpu = new List<RgbDevice> { Typed(Linux(Gpu, 3, "0x29", 0), type) };
+        pc.Settle(gpu);
+
+        Assert.Equal(OldGpu1, gpu[0].StableId);
+        Assert.Contains(NewGpu, pc.Devices.SmbusSharedIds);
+        Assert.Empty(pc.Devices.SmbusBuslessIds);
+        var pins = pc.Store.Load().Lighting.DevicePins;
+        Assert.True(pins.ContainsKey(OldGpu1) && pins.ContainsKey(OldGpu2));
+    }
+
+    [Fact]
+    public void A_shared_ram_pair_stays_numbered()
+    {
+        var settings = RamUnderTwoBuses();
+        settings.Devices.SmbusSharedIds = [NewA];
+        using var pc = new Pc(settings);
+
+        var sticks = new List<RgbDevice> { Dram(5, "0x3B", 0), Dram(5, "0x3C", 1) };
+        pc.Settle(sticks);
+
+        Assert.Equal(OnBus(OldA, 5), sticks[0].StableId);
+        Assert.Equal(NewB, sticks[1].StableId);
+        var names = pc.Store.Load().Lighting.DeviceNames;
+        Assert.Equal("from the file", names[OldA]);
+        Assert.Equal("from this PC", names[OnBus(OldA, 5)]);
     }
 }

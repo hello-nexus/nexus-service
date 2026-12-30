@@ -49,7 +49,7 @@ public static class SmbusIdMigration
             }
         }
 
-        // Rank 0 is a moved key, 1 one already there.
+        // Moved keys rank by bus number (current first); a key already there ranks last.
         List<(string Key, string Mapped, int Rank, JsonNode? Value)>? entries = null;
         foreach (var (key, value) in o)
         {
@@ -58,8 +58,8 @@ public static class SmbusIdMigration
             {
                 continue;
             }
-            entries ??= o.TakeWhile(kv => kv.Key != key).Select(kv => (kv.Key, kv.Key, 1, kv.Value)).ToList();
-            entries.Add((key, mapped, ReferenceEquals(mapped, key) ? 1 : 0, value));
+            entries ??= o.TakeWhile(kv => kv.Key != key).Select(kv => (kv.Key, kv.Key, 2, kv.Value)).ToList();
+            entries.Add((key, mapped, ReferenceEquals(mapped, key) ? 2 : map.Rank(key), value));
         }
         if (entries is null)
         {
@@ -162,7 +162,7 @@ public static class SmbusIdMigration
         {
             CollectNumbered(doc, map, numbered);
         }
-        return map.Without(Ambiguous(numbered));
+        return map.Without(Ambiguous(numbered).Where(id => !map.Merges(id)));
     }
 
     /// <summary>Removes the recorded Linux i2c id state from a serialized settings document: it names ids on purpose, so no move reads or rewrites it.</summary>
