@@ -581,4 +581,30 @@ public class IbpPeripheralHubTests
         Assert.False(hub.Reconcile(AllowAll));
         Assert.Single(hub.Attached);
     }
+
+    [Fact]
+    public void Serial_less_mk11_attached_on_its_output_collection_never_adds_its_feature_one_later()
+    {
+        var hid = new ScriptedEnumerator();
+        hid.Infos.Add(new HidDeviceInfo
+        {
+            VendorId = IbpPeripheralProtocol.VendorId, ProductId = 0x0306,
+            Path = "mk11-out", UsagePage = 0xFF00, Usage = 0x02, OutputReportByteLength = 64,
+        });
+        hid.OutputCaps["mk11-out"] = new[] { new HidValueCap(0x04, 0xFF00, 0x02, 0xFF00, 0x02, 8, 63) };
+        hid.Infos.Add(new HidDeviceInfo
+        {
+            VendorId = IbpPeripheralProtocol.VendorId, ProductId = 0x0306,
+            Path = "mk11-feature", UsagePage = 0xFF00, Usage = 0x01, FeatureReportByteLength = 64,
+        });
+        hid.RefuseOpen.Add("mk11-feature");
+        using var hub = new IbpPeripheralHub(hid, matchOnLinux: true);
+        Assert.True(hub.Reconcile(AllowAll));
+        Assert.Equal("mk11-out", hub.Attached.Single().Path);
+
+        hid.RefuseOpen.Clear();
+        Assert.False(hub.Reconcile(AllowAll));
+        Assert.Equal("mk11-out", hub.Attached.Single().Path);
+        Assert.False(hid.Opened.ContainsKey("mk11-feature"));
+    }
 }

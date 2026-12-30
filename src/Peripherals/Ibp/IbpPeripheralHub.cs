@@ -12,17 +12,23 @@ namespace Nexus.Service.Peripherals.Ibp;
 /// <summary>One open iBUYPOWER keyboard or mouse, as the lighting stack sees it.</summary>
 public sealed class IbpAttachedPeripheral
 {
-    public IbpAttachedPeripheral(IbpPeripheralModel model, string serial, string path)
+    public IbpAttachedPeripheral(IbpPeripheralModel model, string serial, string path,
+        IbpReportTransport transport = IbpReportTransport.Feature, bool serialFromPath = false)
     {
         Model = model;
         Serial = serial;
         Path = path;
+        Transport = transport;
+        SerialFromPath = serialFromPath;
         DeviceId = $"{IbpPeripheralProtocol.DeviceIdPrefix}{model.Id}:{serial}";
     }
 
     public IbpPeripheralModel Model { get; }
     public string Serial { get; }
     public string Path { get; }
+    public IbpReportTransport Transport { get; }
+    /// <summary>True when the unit reports no USB serial and <see cref="Serial"/> is derived from the collection path.</summary>
+    public bool SerialFromPath { get; }
     /// <summary>"ibp:&lt;model&gt;:&lt;serial&gt;" - the parent id of every card / frame for this unit.</summary>
     public string DeviceId { get; }
 }
@@ -148,8 +154,13 @@ public sealed class IbpPeripheralHub : IDisposable
 
         var opened = new List<Slot>();
         var claimed = new HashSet<string>(StringComparer.Ordinal);
-        var featureModels = new HashSet<IbpPeripheralModel>();
         var attached = Attached;
+        // Path-derived ids differ per collection, so serial-less units of a model all keep the transport the first one attached with.
+        var serialLessTransport = new Dictionary<IbpPeripheralModel, IbpReportTransport>();
+        foreach (var a in attached)
+        {
+            if (a.SerialFromPath) serialLessTransport.TryAdd(a.Model, a.Transport);
+        }
         foreach (var (info, model, transport) in candidates)
         {
             var serialLess = string.IsNullOrWhiteSpace(info.Serial);
@@ -159,14 +170,13 @@ public sealed class IbpPeripheralHub : IDisposable
             // that checks report ids claims only after the check passes.
             var unitKey = model.Id + "|" + serial;
             if (claimed.Contains(unitKey)) continue;
-            // Path-derived ids differ per collection, so a serial-less unit's output collection yields to the model's feature one.
-            if (transport == IbpReportTransport.Output && serialLess && featureModels.Contains(model)) continue;
+            if (serialLess && serialLessTransport.TryGetValue(model, out var kept) && kept != transport) continue;
             var checkReportId = model.AcceptsOutputReport;
             if (!checkReportId) claimed.Add(unitKey);
             if (IsAttached(attached, model, serial, info.Path))
             {
                 claimed.Add(unitKey);
-                if (transport == IbpReportTransport.Feature) featureModels.Add(model);
+                if (serialLess) serialLessTransport.TryAdd(model, transport);
                 continue;
             }
 
@@ -196,9 +206,9 @@ public sealed class IbpPeripheralHub : IDisposable
                 }
                 claimed.Add(unitKey);
             }
-            if (transport == IbpReportTransport.Feature) featureModels.Add(model);
+            if (serialLess) serialLessTransport.TryAdd(model, transport);
             lock (_openFailed) _openFailed.Remove(info.Path);
-            opened.Add(new Slot(new IbpAttachedPeripheral(model, serial, info.Path), dev, transport));
+            opened.Add(new Slot(new IbpAttachedPeripheral(model, serial, info.Path, transport, serialLess), dev, transport));
         }
         if (opened.Count == 0) return changed;
 
