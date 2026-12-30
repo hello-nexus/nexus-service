@@ -94,6 +94,9 @@ public static class PanelRoutes
                 KioskRunning = launcher.IsRunning,
                 PhoneConnected = phoneSubscribers > 0,
                 PhoneSubscribers = phoneSubscribers,
+#if LINUX
+                RendererUnavailable = Platform.Linux.LinuxStreamRenderHost.RendererUnavailable(),
+#endif
             };
         }).AllowPanel();
 

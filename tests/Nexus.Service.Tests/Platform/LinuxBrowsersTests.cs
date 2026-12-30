@@ -65,6 +65,17 @@ public class LinuxBrowsersTests
         Assert.Contains("/var/lib/flatpak/exports/bin/com.microsoft.Edge", family);
     }
 
+    // Brave's install.sh with FLAVOR=origin installs brave-origin, which links only these names.
+    [NonWindowsFact]
+    public void ChromiumFamily_ProbesBraveOrigin()
+    {
+        var family = LinuxBrowsers.ChromiumFamily();
+        Assert.Contains("/usr/bin/brave-origin", family);
+        Assert.Contains("/usr/bin/brave-origin-stable", family);
+        Assert.Contains("/usr/bin/brave-origin-beta", family);
+        Assert.Contains("/usr/bin/brave-origin-nightly", family);
+    }
+
     // Bazzite ships Firefox as a system flatpak, Ubuntu as a snap, Debian as firefox-esr.
     [NonWindowsFact]
     public void FirefoxFamily_ProbesFlatpakPackageAndSnap()
