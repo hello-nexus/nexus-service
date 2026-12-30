@@ -7,7 +7,7 @@ using Nexus.Service.Platform;
 namespace Nexus.Service.Peripherals.BulkPanels;
 
 /// <summary>One ZMatrices glass on the shared picture protocol, at the size it is streamed.</summary>
-public sealed record ZMatricesModel(string HandlerId, string Name, int ProductId, int Width, int Height, double? Dpi, int Fps, string Category = "cooler", int VendorId = ZMatricesProtocol.VendorId, bool Touch = true, int? UnsetBrightness = null)
+public sealed record ZMatricesModel(string HandlerId, string Name, int ProductId, int Width, int Height, double? Dpi, int Fps, string Category = "cooler", int VendorId = ZMatricesProtocol.VendorId, bool Touch = true, int? UnsetBrightness = null, bool ChecksummedBacklight = false)
 {
     /// <summary>Streams at half the glass resolution; the firmware upscales to fill it.</summary>
     public static readonly ZMatricesModel GlacierMatrix = new("zmatrices-lcd", "Aftershock Glacier Matrix LCD", 0x0026, 1120, 540, null, 44);
@@ -16,7 +16,7 @@ public sealed record ZMatricesModel(string HandlerId, string Name, int ProductId
     public static readonly ZMatricesModel MaxE87 = new("zmatrices-max-e87", "ZMatrices MAX E87", 0x0032, 1280, 440, 218, 60, "light");
 
     /// <summary>iBUYPOWER LMK100 keyboard LCD on the MAX E87 glass under the iBUYPOWER VID.</summary>
-    public static readonly ZMatricesModel Lmk100 = new("lmk100", "LMK100", 0x0C07, 1280, 440, 218, 60, "keyboard", VendorId: 0x3402, Touch: true, UnsetBrightness: 100);
+    public static readonly ZMatricesModel Lmk100 = new("lmk100", "LMK100", 0x0C07, 1280, 440, 218, 60, "keyboard", VendorId: 0x3402, Touch: true, UnsetBrightness: 100, ChecksummedBacklight: true);
 
     /// <summary>The Glacier Matrix glass under an OEM VID, streamed at the same half size, without a touch layer, capped at its specified refresh rate.</summary>
     public static readonly ZMatricesModel Arc = new("arc", "Arc", 0x0C08, 1120, 540, null, 30, VendorId: 0x3402, Touch: false);
@@ -135,8 +135,11 @@ public sealed class ZMatricesPanelDriver : IBulkPanelDriver
             && pipe.Write(ZMatricesProtocol.FinishFrame);
     }
 
+    // Rotation 0 is the firmware's power-up orientation; Nexus turns the frames itself.
     public bool SetBrightness(IBulkUsbPipe pipe, IHidDevice? hid, int percent) =>
-        pipe.Write(ZMatricesProtocol.CommandPipe, ZMatricesProtocol.EncodeBrightnessCommand(percent));
+        pipe.Write(ZMatricesProtocol.CommandPipe, _model.ChecksummedBacklight
+            ? ZMatricesProtocol.EncodeChecksummedBrightnessCommand(percent, rotation: 0)
+            : ZMatricesProtocol.EncodeBrightnessCommand(percent));
 
     public void Disconnect(IBulkUsbPipe pipe, IHidDevice? hid)
     {

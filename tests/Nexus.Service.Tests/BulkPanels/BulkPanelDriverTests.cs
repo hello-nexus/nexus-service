@@ -479,6 +479,86 @@ public class BulkPanelDriverTests
         Assert.Equal(new byte[] { 0xAA, 0x2E, 0x04, 0x00, expected, 0x00 }, command);
     }
 
+    [Theory]
+    [InlineData("arc")]
+    [InlineData("zmatrices-max-e87")]
+    [InlineData("zmatrices-lcd")]
+    public void ZMatrices_models_other_than_the_lmk100_keep_the_six_byte_backlight_command(string handlerId)
+    {
+        var model = new[] { ZMatricesModel.GlacierMatrix, ZMatricesModel.MaxE87, ZMatricesModel.Arc }.Single(m => m.HandlerId == handlerId);
+        var driver = new ZMatricesPanelDriver(model);
+        var pipe = new FakeBulkPipe();
+        driver.Connect(pipe, null);
+        pipe.PipeWrites.Clear();
+
+        Assert.True(driver.SetBrightness(pipe, null, 80));
+
+        Assert.Equal(new byte[] { 0xAA, 0x2E, 0x04, 0x00, 80, 0x00 }, Assert.Single(pipe.PipeWrites).Data);
+    }
+
+    [Fact]
+    public void Lmk100_checksummed_backlight_frame_is_pinned_byte_for_byte()
+    {
+        var expected = Convert.FromHexString(
+            "AA2E040250" + new string('0', 39 * 2) + "5600");
+
+        Assert.Equal(46, expected.Length);
+        Assert.Equal(expected, ZMatricesProtocol.EncodeChecksummedBrightnessCommand(80, rotation: 2));
+    }
+
+    // Checksum = sum16 of bytes 2-43 (0x04 + rotation + percent), little-endian at 44.
+    [Theory]
+    [InlineData(0, 0, 0x04)]
+    [InlineData(1, 0, 0x05)]
+    [InlineData(50, 0, 0x36)]
+    [InlineData(80, 0, 0x54)]
+    [InlineData(100, 0, 0x68)]
+    [InlineData(50, 1, 0x37)]
+    [InlineData(80, 2, 0x56)]
+    [InlineData(100, 3, 0x6B)]
+    [InlineData(0, 3, 0x07)]
+    [InlineData(150, 1, 0x69)]
+    [InlineData(-5, 2, 0x06)]
+    public void Lmk100_checksummed_backlight_frame_carries_rotation_percent_and_sum16(int percent, int rotation, int checksum)
+    {
+        var command = ZMatricesProtocol.EncodeChecksummedBrightnessCommand(percent, rotation);
+
+        Assert.Equal(46, command.Length);
+        Assert.Equal(new byte[] { 0xAA, 0x2E, 0x04, (byte)rotation, (byte)Math.Clamp(percent, 0, 100) }, command[0..5]);
+        Assert.All(command[5..44], b => Assert.Equal(0, b));
+        Assert.Equal(new byte[] { (byte)checksum, 0x00 }, command[44..46]);
+        Assert.Equal(ZMatricesProtocol.Sum16(command.AsSpan(2, 42)), BitConverter.ToUInt16(command, 44));
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(4)]
+    public void Lmk100_checksummed_backlight_frame_rejects_a_rotation_the_firmware_drops(int rotation)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => ZMatricesProtocol.EncodeChecksummedBrightnessCommand(50, rotation));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(50)]
+    [InlineData(80)]
+    [InlineData(100)]
+    public void Lmk100_brightness_sends_the_checksummed_frame_at_the_power_up_rotation(int percent)
+    {
+        var driver = new ZMatricesPanelDriver(ZMatricesModel.Lmk100);
+        var pipe = new FakeBulkPipe();
+        driver.Connect(pipe, null);
+        pipe.PipeWrites.Clear();
+
+        Assert.True(driver.SetBrightness(pipe, null, percent));
+
+        var (pipeId, command) = Assert.Single(pipe.PipeWrites);
+        Assert.Equal(ZMatricesProtocol.CommandPipe, pipeId);
+        Assert.Equal(ZMatricesProtocol.EncodeChecksummedBrightnessCommand(percent, rotation: 0), command);
+        Assert.Empty(pipe.Writes);
+    }
+
     // ── policy ──
 
     [Fact]
