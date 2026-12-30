@@ -240,6 +240,21 @@ public class HubResumeTests
         Assert.Equal(2, smartTransports.Count);
     }
 
+    // No fake transport callback can pause the two adjacent stores for a racing heartbeat.
+    [Fact]
+    public void MiniHub_sets_the_serial_before_publishing_the_transport()
+    {
+        static string TestFile([System.Runtime.CompilerServices.CallerFilePath] string file = "") => file;
+        var source = File.ReadAllText(Path.Combine(Path.GetDirectoryName(TestFile())!, "..", "..", "..",
+            "src", "Peripherals", "Hyte", "MiniHub", "MiniHubHub.cs"));
+        var open = source.IndexOf("_transportFactory(port)", StringComparison.Ordinal);
+        Assert.True(open >= 0);
+        var serial = source.IndexOf("State.Serial =", open, StringComparison.Ordinal);
+        var publish = source.IndexOf("_transport =", open, StringComparison.Ordinal);
+        Assert.True(serial >= 0 && serial < publish, "A connected MiniHub must already have its serial.");
+        Assert.Contains("volatile INp50Transport? _transport", source, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void MiniHub_heartbeat_publishes_frames_only_when_the_hub_appears_or_leaves()
     {
@@ -247,8 +262,8 @@ public class HubResumeTests
         var gate = new DeviceControlGate(store);
         using var hub = new MiniHubHub(new CountingDiscovery(), _ => new FakeTransport());
         var lighting = new MiniHubLightingDeviceProvider(hub, store, new Np50IdentifyTracker());
-        var frameCounts = new List<int>();
-        lighting.DevicesChanged += () => frameCounts.Add(lighting.BuildFrames(0).Count);
+        var changes = new List<IReadOnlyList<DeviceFrame>>();
+        lighting.DevicesChanged += () => changes.Add(lighting.BuildFrames(0));
         using var services = new ServiceCollection()
             .AddSingleton(hub)
             .AddSingleton(new HardwarePresence(new MiniHubOnTheBus()))
@@ -260,16 +275,20 @@ public class HubResumeTests
 
         gate.SetEnabled("fan-hub", false);
         worker.Tick();
-        Assert.Empty(frameCounts);
+        Assert.Empty(changes);
 
         gate.SetEnabled("fan-hub", true);
         worker.Tick();
-        Assert.Equal(new[] { 4 }, frameCounts);
+        worker.Tick();
+        var arrival = Assert.Single(changes);
+        Assert.Equal(4, arrival.Count);
+        Assert.All(arrival, frame => Assert.StartsWith("minihub:RESUME:", frame.Id));
 
         gate.SetEnabled("fan-hub", false);
         worker.Tick();
         worker.Tick();
-        Assert.Equal(new[] { 4, 0 }, frameCounts);
+        Assert.Equal(2, changes.Count);
+        Assert.Empty(changes[1]);
     }
 
     [Fact]
