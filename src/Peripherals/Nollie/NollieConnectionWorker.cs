@@ -34,6 +34,12 @@ public sealed class NollieConnectionWorker : BackgroundService
     private readonly IHidEnumerator _hid;
     private readonly INollieSerialPorts _serialPorts;
     private readonly HashSet<string> _warnedOpen = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<(int, int)> _warnedSerialFailure = new();
+    private readonly HashSet<(int, int)> _warnedNoPort = new();
+    private readonly Dictionary<(int, int), int> _noPortPolls = new();
+
+    /// <summary>Reconciles a present OS3 board with no serial port holds open before settling on the periodic recheck.</summary>
+    internal const int NoPortSettleReconciles = 3;
     private readonly NollieHub _hub;
     private readonly NollieLightingDeviceProvider _lighting;
     private readonly DeviceControlGate _gate;
@@ -230,6 +236,7 @@ public sealed class NollieConnectionWorker : BackgroundService
         var changed = false;
         settled = true;
         var livePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var serialPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenVidPid = new HashSet<(int, int)>();
         var ids = new HashSet<(int, int)>();
         foreach (var entry in present) ids.Add((entry.VendorId, entry.ProductId));
@@ -245,7 +252,7 @@ public sealed class NollieConnectionWorker : BackgroundService
             var spec = NollieProtocol.Lookup(vid, pid)!;
             if (spec.Transport == NollieTransport.Serial)
             {
-                if (!ReconcileSerial(spec, livePaths, ref changed)) settled = false;
+                if (!ReconcileSerialGuarded(spec, serialPaths, ref changed)) settled = false;
                 continue;
             }
             // The USB devnode can land before its HID interface does.
@@ -290,7 +297,7 @@ public sealed class NollieConnectionWorker : BackgroundService
                 // Never on the bus; it leaves through DetachSimulated.
                 continue;
             }
-            if (!livePaths.Contains(controller.Path))
+            if (!livePaths.Contains(controller.Path) && !serialPaths.Contains(controller.Path))
             {
                 _hub.Detach(controller.DeviceId);
                 changed = true;
@@ -309,28 +316,79 @@ public sealed class NollieConnectionWorker : BackgroundService
     }
 
     /// <summary>
-    /// Attaches the NollieOS 3 boards of one model by their CDC serial ports.
-    /// False while one is unattached: no port yet (the devnode can land
-    /// before the serial function), or a port that would not open.
+    /// The serial path never throws into the HID reconcile. A failure keeps
+    /// this model's attached boards, as a failed lookup is no evidence they left.
     /// </summary>
-    private bool ReconcileSerial(NollieDevice spec, HashSet<string> livePaths, ref bool changed)
+    private bool ReconcileSerialGuarded(NollieDevice spec, HashSet<string> serialPaths, ref bool changed)
     {
+        var key = (spec.VendorId, spec.ProductId);
+        try
+        {
+            var settled = ReconcileSerial(spec, serialPaths, ref changed);
+            _warnedSerialFailure.Remove(key);
+            return settled;
+        }
+        catch (Exception ex)
+        {
+            foreach (var controller in _hub.Controllers)
+            {
+                if (controller.Spec == spec) serialPaths.Add(controller.Path);
+            }
+            if (_warnedSerialFailure.Add(key))
+            {
+                ServiceLog.Warn($"[nollie] {spec.Name} serial port lookup failed ({ex.GetType().Name}: {ex.Message}); keeping attached boards, retrying");
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Attaches the NollieOS 3 boards of one model by their CDC serial ports.
+    /// False while one is unattached: a port that would not open, or no port
+    /// yet (the devnode can land before its serial function). A port still
+    /// missing after <see cref="NoPortSettleReconciles"/> is logged and left to
+    /// the periodic recheck.
+    /// </summary>
+    private bool ReconcileSerial(NollieDevice spec, HashSet<string> serialPaths, ref bool changed)
+    {
+        var key = (spec.VendorId, spec.ProductId);
         var ports = _serialPorts.Find(spec.VendorId, spec.ProductId);
-        if (ports.Count == 0) return false;
+        if (ports.Count == 0)
+        {
+            var polls = _noPortPolls.TryGetValue(key, out var n) ? n + 1 : 1;
+            _noPortPolls[key] = polls;
+            if (polls < NoPortSettleReconciles) return false;
+            if (_warnedNoPort.Add(key))
+            {
+                ServiceLog.Warn($"[nollie] {spec.Name} ({spec.VendorId:X4}:{spec.ProductId:X4}) is present but has no serial port; it will not be driven until one appears");
+            }
+            return true;
+        }
+        _noPortPolls.Remove(key);
+
         var settled = true;
         foreach (var found in ports)
         {
-            livePaths.Add(found.PortName);
+            serialPaths.Add(found.PortName);
             if (_hub.HasPath(found.PortName)) continue;
 
-            var link = _serialPorts.Open(found with { Serial = HidSerialCasing(spec, found.Serial) });
+            var serial = SavedSerialCasing(HidSerialCasing(spec, found.Serial));
+            INollieLink? link;
+            try
+            {
+                link = _serialPorts.Open(found with { Serial = serial });
+            }
+            catch (Exception ex)
+            {
+                link = null;
+                if (_warnedOpen.Add(found.PortName))
+                {
+                    ServiceLog.Warn($"[nollie] {spec.Name} on {found.PortName} could not be opened ({ex.GetType().Name}: {ex.Message}); retrying");
+                }
+            }
             if (link is null)
             {
                 settled = false;
-                if (_warnedOpen.Add(found.PortName))
-                {
-                    ServiceLog.Warn($"[nollie] {spec.Name} on {found.PortName} could not be opened (in use by another program?); retrying");
-                }
                 continue;
             }
             _warnedOpen.Remove(found.PortName);
@@ -338,6 +396,35 @@ public sealed class NollieConnectionWorker : BackgroundService
             changed = true;
         }
         return settled;
+    }
+
+    /// <summary>
+    /// The serial re-cased to a saved card id that differs from its own only
+    /// in letter case, so the board keeps its counts, chains and layouts
+    /// whichever case the OS reports the serial in.
+    /// </summary>
+    private string SavedSerialCasing(string serial)
+    {
+        if (serial.Length == 0) return serial;
+        var id = NollieController.BuildDeviceId(serial, "");
+        string? match = null;
+        foreach (var key in _store.Load().Devices.ZoneLedCounts.Keys)
+        {
+            var colon = key.IndexOf(':');
+            if (colon != id.Length) continue;
+            var saved = key.AsSpan(0, colon);
+            if (saved.SequenceEqual(id)) return serial;
+            if (match is null && saved.Equals(id, StringComparison.OrdinalIgnoreCase)) match = saved.ToString();
+        }
+        if (match is null) return serial;
+        // The id maps the serial one character to one, so its letters line up.
+        var savedSerial = match.AsSpan(id.Length - serial.Length);
+        var chars = serial.ToCharArray();
+        for (var i = 0; i < chars.Length; i++)
+        {
+            if (char.IsLetter(chars[i])) chars[i] = savedSerial[i];
+        }
+        return new string(chars);
     }
 
     /// <summary>

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.IO.Ports;
 using Nexus.Service.Peripherals.IoSafety;
 using Nexus.Service.Platform;
@@ -15,21 +14,23 @@ public readonly record struct NollieSerialPortInfo(string PortName, string Seria
 /// <summary>Finds and opens the CDC serial ports of NollieOS 3 boards.</summary>
 public interface INollieSerialPorts
 {
+    /// <summary>Throws when the OS lookup itself fails, which the caller must not read as the board being gone.</summary>
     IReadOnlyList<NollieSerialPortInfo> Find(int vendorId, int productId);
 
-    /// <summary>Null when the port cannot be opened (gone, or held by another program).</summary>
+    /// <summary>Null when the port cannot be opened (gone, held by another program, serial support unavailable); the implementation logs why.</summary>
     INollieLink? Open(NollieSerialPortInfo port);
 }
 
 /// <summary>The OS serial ports: SetupAPI/CfgMgr on Windows, sysfs on Linux, IOKit on macOS.</summary>
 public sealed class NollieSerialPorts : INollieSerialPorts
 {
+    // Ports whose open failure is already logged; cleared when the port opens. Worker thread only.
+    private readonly HashSet<string> _openFailureLogged = new(StringComparer.OrdinalIgnoreCase);
+
     public IReadOnlyList<NollieSerialPortInfo> Find(int vendorId, int productId)
     {
         var result = new List<NollieSerialPortInfo>();
-        try
-        {
-            // Compile-time: a published binary carries only its own OS's discovery.
+        // Compile-time: a published binary carries only its own OS's discovery.
 #if LINUX
             foreach (var m in Hyte.LinuxSerialDiscovery.Find(vendorId, productId))
                 result.Add(new NollieSerialPortInfo(m.PortName, m.Serial));
@@ -40,11 +41,6 @@ public sealed class NollieSerialPorts : INollieSerialPorts
             foreach (var (port, serial) in WindowsNollieSerialDiscovery.Find(vendorId, productId))
                 result.Add(new NollieSerialPortInfo(port, serial));
 #endif
-        }
-        catch (Exception ex)
-        {
-            ServiceLog.Warn($"[nollie] serial port lookup for {vendorId:X4}:{productId:X4} failed: {ex.Message}");
-        }
         return result;
     }
 
@@ -52,10 +48,17 @@ public sealed class NollieSerialPorts : INollieSerialPorts
     {
         try
         {
-            return new NollieSerialLink(port.PortName, port.Serial);
+            var link = new NollieSerialLink(port.PortName, port.Serial);
+            _openFailureLogged.Remove(port.PortName);
+            return link;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        catch (Exception ex)
         {
+            // Includes the type-load and platform failures of the native serial helper, not only a busy port.
+            if (_openFailureLogged.Add(port.PortName))
+            {
+                ServiceLog.Warn($"[nollie] {port.PortName} could not be opened ({ex.GetType().Name}: {ex.Message}); retrying");
+            }
             return null;
         }
     }
@@ -63,8 +66,8 @@ public sealed class NollieSerialPorts : INollieSerialPorts
 
 /// <summary>
 /// One NollieOS 3 board's CDC port, opened as the reference driver opens it:
-/// 115200 8N1, no flow control, DTR and RTS off. Write only; the 1- and
-/// 8-channel firmware answers nothing on this port.
+/// 8N1, no flow control, DTR and RTS off. Write only; the 1- and 8-channel
+/// firmware answers nothing on this port.
 /// </summary>
 public sealed class NollieSerialLink : INollieLink
 {
@@ -77,7 +80,7 @@ public sealed class NollieSerialLink : INollieLink
         Serial = serial;
         _port = new SerialPort(portName, NollieProtocol.SerialBaudRate, Parity.None, dataBits: 8, StopBits.One)
         {
-            // A board that stops reading must fail the write, not wedge the 30 Hz writer.
+            // A board that stops reading fails the write, which counts toward the detach.
             WriteTimeout = 500,
             ReadTimeout = 500,
         };
@@ -95,8 +98,9 @@ public sealed class NollieSerialLink : INollieLink
             _port.BaseStream.Write(data);
             return true;
         }
-        catch (Exception ex) when (ex is IOException or TimeoutException or InvalidOperationException or UnauthorizedAccessException or ObjectDisposedException)
+        catch (Exception)
         {
+            // Also the close racing a write from the sender thread.
             return false;
         }
     }

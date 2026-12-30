@@ -6,7 +6,7 @@ using Nexus.Service.Peripherals.Hid;
 
 namespace Nexus.Service.Peripherals.Nollie;
 
-/// <summary>One attached controller; owns its link and scratch buffers so writes never allocate on the 30 Hz path.</summary>
+/// <summary>One attached controller; owns its link and scratch buffers so writes never allocate on the frame path.</summary>
 public sealed class NollieController : IDisposable
 {
     private readonly object _lock = new();
@@ -16,14 +16,10 @@ public sealed class NollieController : IDisposable
     private bool _disposed;
     private bool _released;
 
-    // Serial transport only: the frame SendChannel fills, and its pacing.
+    // Serial transport only: the frame SendChannel fills, and the thread that writes it.
     private readonly byte[] _serialFrame = Array.Empty<byte>();
     private int _serialFirstChannelLeds;
-    private bool _serialFrameSent;
-    private long _serialLastFrameAt;
-    private long _serialNextFrameAt;
-    private readonly Func<long> _clock;
-    private readonly Action<TimeSpan> _sleep;
+    private readonly NollieSerialSender? _serialSender;
 
     public NollieController(IHidDevice device, NollieDevice spec)
         : this(new HidNollieLink(device), spec)
@@ -38,8 +34,6 @@ public sealed class NollieController : IDisposable
         Serial = device.Serial ?? "";
         Path = device.Path;
         DeviceId = BuildDeviceId(Serial, device.Path);
-        _clock = clock ?? Stopwatch.GetTimestamp;
-        _sleep = sleep ?? Thread.Sleep;
         switch (spec.Transport)
         {
             case NollieTransport.Wide:
@@ -48,6 +42,7 @@ public sealed class NollieController : IDisposable
             case NollieTransport.Serial:
                 _report = new byte[NollieProtocol.SerialPacketCapacity(spec)];
                 _serialFrame = new byte[NollieProtocol.SerialFrameBytes(spec)];
+                _serialSender = new NollieSerialSender(device, spec, clock ?? Stopwatch.GetTimestamp, sleep ?? Thread.Sleep, NoteSerialWrite);
                 break;
             default:
                 _report = new byte[NollieProtocol.ChunkedReportSize];
@@ -72,7 +67,7 @@ public sealed class NollieController : IDisposable
         get { lock (_lock) { return _device is not null; } }
     }
 
-    private static string BuildDeviceId(string serial, string path)
+    internal static string BuildDeviceId(string serial, string path)
         => !string.IsNullOrEmpty(serial) ? $"nollie-s-{Sanitize(serial)}" : $"nollie-p-{Sanitize(path)}";
 
     private static string Sanitize(string s)
@@ -144,7 +139,7 @@ public sealed class NollieController : IDisposable
         }
     }
 
-    /// <summary>Latches a chunked update, or sends the buffered serial frame; the wide transport applies on receipt and takes no latch.</summary>
+    /// <summary>Latches a chunked update, or queues the buffered serial frame; the wide transport applies on receipt and takes no latch.</summary>
     public bool SendLatch()
     {
         lock (_lock)
@@ -156,35 +151,21 @@ public sealed class NollieController : IDisposable
         }
     }
 
-    /// <summary>
-    /// One frame on the serial port, sent twice after a pause the board
-    /// spent on its own effects, and never before the board has clocked the
-    /// previous one out (both per NollieCDCController::SendFrame). The buffer
-    /// is blanked after, so a channel the next tick does not send goes dark.
-    /// Caller holds _lock.
-    /// </summary>
+    /// <summary>Packs the frame for the sender thread, then blanks it so a channel the next tick does not send goes dark. Caller holds _lock.</summary>
     private bool SendSerialFrame()
     {
-        var now = _clock();
-        var repeat = !_serialFrameSent || ElapsedMs(_serialLastFrameAt, now) > NollieProtocol.SerialResendAfterMs ? 2 : 1;
         var length = NollieProtocol.WriteSerialFrame(_report, Spec, _serialFrame, _serialFirstChannelLeds);
-        var wireTicks = NollieProtocol.SerialWireTimeMicros(Spec, _serialFirstChannelLeds) * Stopwatch.Frequency / 1_000_000;
-        var ok = true;
-        for (var i = 0; i < repeat; i++)
-        {
-            var wait = _serialNextFrameAt - _clock();
-            if (wait > 0) _sleep(TimeSpan.FromSeconds((double)wait / Stopwatch.Frequency));
-            _serialNextFrameAt = _clock() + wireTicks;
-            if (!Write(_report.AsSpan(0, length))) ok = false;
-        }
-        _serialLastFrameAt = _clock();
-        _serialFrameSent = true;
+        _serialSender!.Post(_report.AsSpan(0, length), _serialFirstChannelLeds);
         Array.Clear(_serialFrame);
         _serialFirstChannelLeds = 0;
-        return ok;
+        return true;
     }
 
-    private static long ElapsedMs(long from, long to) => (to - from) * 1000 / Stopwatch.Frequency;
+    private void NoteSerialWrite(bool ok)
+    {
+        if (Volatile.Read(ref _disposed)) return;
+        NoteWrite(ok);
+    }
 
     /// <summary>
     /// Tells the firmware what to run on its own: a colour to hold, or its
@@ -242,6 +223,12 @@ public sealed class NollieController : IDisposable
     private bool Write(ReadOnlySpan<byte> data)
     {
         var ok = _device!.Write(data);
+        NoteWrite(ok);
+        return ok;
+    }
+
+    private void NoteWrite(bool ok)
+    {
         if (ok)
         {
             Volatile.Write(ref _consecutiveWriteFailures, 0);
@@ -252,7 +239,6 @@ public sealed class NollieController : IDisposable
             Interlocked.Increment(ref _consecutiveWriteFailures);
             Nexus.Service.Lighting.LightingWriteHealth.Shared.NoteFailure(DeviceId, NollieConnectionWorker.HandlerId);
         }
-        return ok;
     }
 
     public void Dispose()
@@ -261,7 +247,16 @@ public sealed class NollieController : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
-            _device?.Dispose();
+            if (_serialSender is not null && _device is { } link)
+            {
+                // Closed off the caller's thread: the sender may still be inside a write on this port.
+                _serialSender.Dispose();
+                ThreadPool.QueueUserWorkItem(static l => l.Dispose(), link, preferLocal: false);
+            }
+            else
+            {
+                _device?.Dispose();
+            }
             _device = null;
         }
     }

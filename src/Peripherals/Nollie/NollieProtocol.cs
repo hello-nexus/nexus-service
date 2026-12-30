@@ -369,7 +369,7 @@ public static class NollieProtocol
     public const int SerialBlockSize = 64;
     private const byte SerialShow = 0xFF;
 
-    /// <summary>Without a frame for this long the board has fallen back to its own effects and drops the first frame back, so that one goes out twice.</summary>
+    /// <summary>After a pause this long the next frame goes out twice: the board drops the frames that arrive while it switches back to direct mode.</summary>
     public const int SerialResendAfterMs = 2000;
 
     /// <summary>Bytes of the frame buffer <see cref="WriteSerialChannel"/> fills.</summary>
@@ -435,7 +435,7 @@ public static class NollieProtocol
     {
         if (device.Channels == 1)
         {
-            // 27.84 us per LED of the blocks sent, plus reset.
+            // Per LED of the blocks sent, plus reset.
             return SerialBlocks(device, firstChannelLeds) * LedsPerChunk * 2784 / 100 + 400;
         }
         return device.MaxLedsPerChannel * 30 + 1000;

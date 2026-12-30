@@ -163,7 +163,8 @@ public sealed unsafe class MacUsbEnumerator : IUsbEnumerator
     /// Callout devices (/dev/cu.*) of the serial ports whose USB device is
     /// <paramref name="vendorId"/>:<paramref name="productId"/>, with that
     /// device's USB Serial Number: each IOSerialBSDClient walked up the
-    /// IOService plane to its IOUSBHostDevice. Read-only.
+    /// IOService plane to its IOUSBHostDevice. Read-only; throws when IOKit
+    /// refuses the query.
     /// </summary>
     internal static List<(string Port, string Serial)> FindSerialPorts(int vendorId, int productId)
     {
@@ -174,9 +175,10 @@ public sealed unsafe class MacUsbEnumerator : IUsbEnumerator
         }
         var matching = IOServiceMatching("IOSerialBSDClient");
         uint iterator;
+        // A failed IOKit query is not an empty bus: the caller keeps attached boards on a throw.
         if (matching == IntPtr.Zero || IOServiceGetMatchingServices(0, matching, &iterator) != 0)
         {
-            return result;
+            throw new InvalidOperationException("IOKit serial port lookup failed");
         }
         try
         {
