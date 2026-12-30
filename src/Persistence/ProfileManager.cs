@@ -29,6 +29,14 @@ public sealed class ProfileNameConflictException : Exception
     }
 }
 
+/// <summary>What an import does with the file's Deck keys and keyboard settings while Device is shared; Unchanged writes them as they are.</summary>
+public enum SharedDeviceImport
+{
+    Unchanged,
+    TakeShared,
+    MakePerProfile,
+}
+
 public sealed partial class ProfileManager : IDisposable
 {
 
@@ -1628,9 +1636,7 @@ public sealed partial class ProfileManager : IDisposable
             string? first = null;
             foreach (var data in incoming)
             {
-                var probe = new NexusSettings();
-                ProfileSharing.WriteCategory(probe, data, category);
-                var json = JsonSerializer.Serialize(probe, PersistenceJsonContext.Default.NexusSettings);
+                var json = CategoryJson(data, category);
                 first ??= json;
                 if (json != first)
                 {
@@ -1646,6 +1652,39 @@ public sealed partial class ProfileManager : IDisposable
             kept.Add(ProfileSharing.Device);
         }
         return kept;
+    }
+
+    private static string CategoryJson(NexusSettings data, string category)
+    {
+        var probe = new NexusSettings();
+        ProfileSharing.WriteCategory(probe, data, category);
+        return JsonSerializer.Serialize(probe, PersistenceJsonContext.Default.NexusSettings);
+    }
+
+    public bool IsCategoryShared(string category) => _store.Load().SharedCategories.Contains(category);
+
+    /// <summary>True when Device is shared and <paramref name="data"/> holds other Deck keys or keyboard settings than the live shared value.</summary>
+    public bool DeviceDiffersFromShared(NexusSettings data)
+    {
+        var live = _store.Load();
+        return live.SharedCategories.Contains(ProfileSharing.Device)
+            && CategoryJson(data, ProfileSharing.Device) != CategoryJson(live, ProfileSharing.Device);
+    }
+
+    /// <summary>Caller holds the lock. Per-profile first flushes so every profile file keeps the shared value it holds, then stops sharing Device when the file's value differs.</summary>
+    private void ApplySharedDevice(NexusSettings data, SharedDeviceImport device)
+    {
+        var live = _store.Load();
+        if (device == SharedDeviceImport.TakeShared)
+        {
+            ProfileSharing.WriteCategory(data, live, ProfileSharing.Device);
+        }
+        else if (device == SharedDeviceImport.MakePerProfile && DeviceDiffersFromShared(data))
+        {
+            FlushActiveProfile();
+            _store.Update(s => s.SharedCategories.Remove(ProfileSharing.Device));
+            ServiceLog.Info("[profiles] import keeps the file's Deck keys, Device is now per-profile");
+        }
     }
 
     /// <summary>With Panels shared the imported file takes the live shared copy and the imported looks are returned for <see cref="MergeImportedPanels"/>; null when Panels is per-profile. Caller holds the lock.</summary>
@@ -1685,7 +1724,8 @@ public sealed partial class ProfileManager : IDisposable
     }
 
     /// <param name="beforeWrite">Runs on <paramref name="data"/> under the lock, once nothing can refuse the import and before anything is written.</param>
-    public ProfileEntry ImportProfile(string name, NexusSettings data, bool replaceExisting = false, Action<NexusSettings>? beforeWrite = null)
+    public ProfileEntry ImportProfile(string name, NexusSettings data, bool replaceExisting = false, Action<NexusSettings>? beforeWrite = null,
+        SharedDeviceImport device = SharedDeviceImport.Unchanged)
     {
         Nexus.Service.Lighting.PinMigration.Apply(data);
         Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(data);
@@ -1720,6 +1760,7 @@ public sealed partial class ProfileManager : IDisposable
                     throw new ProfileNameConflictException(trimmed);
                 }
 
+                ApplySharedDevice(data, device);
                 beforeWrite?.Invoke(data);
 
                 // Overwrite in place: keep the id, manifest position and
@@ -1751,6 +1792,7 @@ public sealed partial class ProfileManager : IDisposable
                     throw new InvalidOperationException("Maximum number of profiles reached.");
                 }
 
+                ApplySharedDevice(data, device);
                 beforeWrite?.Invoke(data);
 
                 var id = Guid.NewGuid().ToString("N")[..8];
@@ -1802,10 +1844,11 @@ public sealed partial class ProfileManager : IDisposable
     }
 
     /// <summary>Imports parsed file settings: <see cref="ImportProfile"/> after the untrusted-value clamps.</summary>
-    internal ProfileEntry ImportSettings(string name, NexusSettings data, bool replaceExisting, Action<NexusSettings>? beforeWrite = null)
+    internal ProfileEntry ImportSettings(string name, NexusSettings data, bool replaceExisting, Action<NexusSettings>? beforeWrite = null,
+        SharedDeviceImport device = SharedDeviceImport.Unchanged)
     {
         SanitizeShaderParams(data);
-        return ImportProfile(name, data, replaceExisting, beforeWrite);
+        return ImportProfile(name, data, replaceExisting, beforeWrite, device);
     }
 
     // A hand-edited file can null these, and every panel walk, a later profile switch included, reads them.

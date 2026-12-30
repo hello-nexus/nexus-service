@@ -149,7 +149,10 @@ public static class ProfilePackage
     {
         var panels = PanelProfileData.PairWithLive(settings, live);
 
-        foreach (var id in assets.Ids(PackageAssetKind.DeckImage))
+        var images = PresetDeckBundle.ImageIds(PresetDecks(settings), Layouts(settings).ToList())
+            .Concat(DialBackgrounds(settings))
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var id in assets.Ids(PackageAssetKind.DeckImage).Where(images.Contains))
         {
             foreach (var (fileName, bytes) in assets.Load(PackageAssetKind.DeckImage, id)!)
             {

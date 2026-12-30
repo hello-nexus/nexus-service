@@ -338,6 +338,25 @@ public static class ProfileRoutes
             try
             {
                 var (name, settings) = ProfileManager.ParseProfileJson(parsed.ProfileJson);
+                // deviceKeys=keep|drop|ask decides the file's Deck keys while Device is shared and they differ; absent means drop.
+                var deviceKeys = req.Query["deviceKeys"].ToString();
+                var deviceDiffers = pm.DeviceDiffersFromShared(settings);
+                if (deviceDiffers && deviceKeys == "ask")
+                {
+                    return Results.Conflict(ApiResponse.Fail("device_keys_shared"));
+                }
+                var device = SharedDeviceImport.Unchanged;
+                if (deviceDiffers && deviceKeys == "keep")
+                {
+                    device = SharedDeviceImport.MakePerProfile;
+                }
+                else if (pm.IsCategoryShared(ProfileSharing.Device))
+                {
+                    // The profile takes the live shared value, so the file's keys reach neither the privileged question nor the restore.
+                    device = SharedDeviceImport.TakeShared;
+                    settings.StreamDeck = new StreamDeckSettings();
+                    settings.Keeb = new KeebSettings();
+                }
                 var isListed = listed.Snapshot();
                 if (DeckImportPrivilege.Check(req.HttpContext, tokens, ProfilePackage.PrivilegedActions(settings, isListed), out var dropPrivileged) is { } refusal)
                 {
@@ -352,7 +371,7 @@ public static class ProfileRoutes
                     ? data => lightingMediaAdded = ProfilePackage.Restore(data, assets,
                         new ProfileAssetLibraries(bgLibrary, mediaLibrary, deckImages, slv3Media, corsairMedia), store.Load()).LightingMediaAdded
                     : null;
-                var entry = pm.ImportSettings(name, settings, replace == true, restoreAssets);
+                var entry = pm.ImportSettings(name, settings, replace == true, restoreAssets, device);
                 if (lightingMediaAdded)
                 {
                     PanelTopics.BroadcastMediaLibrary(hub);

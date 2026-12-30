@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -189,7 +190,7 @@ public sealed class ProfilePackageRoutesTests : IDisposable
         Assert.True(File.Exists(Path.Combine(Dir("media"), s.Lighting.LastMediaId, "frames.bin")));
     }
 
-    // Device is shared by default: every profile holds the live decks, so a new profile's own are replaced on the next flush.
+    // Device is shared by default; a client that sends no deviceKeys answer gets the live shared keys.
     [Fact]
     public async Task NewProfile_TakesTheLiveDecks_WhenDeviceIsShared()
     {
@@ -204,6 +205,100 @@ public sealed class ProfilePackageRoutesTests : IDisposable
 
         Assert.Equal("mine", Assert.Single(Store.Load().StreamDeck.Presets).Id);
     }
+
+    [Fact]
+    public async Task SharedDevice_EqualFile_AsksNothing_AndStaysShared()
+    {
+        Seed();
+        var file = await Export();
+        Profiles.RenameProfile(Profiles.ActiveProfileId, "Original");
+
+        var res = await Desktop().PostAsync("/profiles/import?deviceKeys=ask&privileged=ask", new ByteArrayContent(file));
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.True(Profiles.IsCategoryShared(ProfileSharing.Device));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SharedDevice_DifferentFile_AsksBeforeThePrivilegedQuestion_AndWritesNothing(bool replace)
+    {
+        Store.Update(s => s.StreamDeck.Presets = [new DeckPreset { Id = "mine", Name = "Mine" }]);
+        var before = Profiles.GetManifest().Profiles.Count;
+
+        var res = await Desktop().PostAsync($"/profiles/import?replace={replace}&deviceKeys=ask&privileged=ask",
+            new ByteArrayContent(Privileged(package: true, out var imageId)));
+
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Equal("device_keys_shared", doc.RootElement.GetProperty("msg").GetString());
+        Assert.Equal(before, Profiles.GetManifest().Profiles.Count);
+        Assert.Equal("mine", Assert.Single(Store.Load().StreamDeck.Presets).Id);
+        Assert.True(Profiles.IsCategoryShared(ProfileSharing.Device));
+        Assert.Null(_factory.Services.GetRequiredService<DeckImageStore>().TryLoad(imageId));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SharedDevice_Keep_MakesDevicePerProfile_AndLeavesOtherProfilesAlone(bool replace)
+    {
+        var (original, other) = TwoProfilesSharingMine();
+        var untouched = replace ? new[] { other } : new[] { original, other };
+        var bytes = untouched.ToDictionary(id => id, ProfileFileBytes);
+        var file = Privileged(package: true, out var imageId, replace ? "Original" : "Imported");
+
+        var res = await Desktop().PostAsync($"/profiles/import?replace={replace}&deviceKeys=keep&privileged=keep", new ByteArrayContent(file));
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.False(Profiles.IsCategoryShared(ProfileSharing.Device));
+        Profiles.FlushNow();
+        foreach (var id in untouched)
+        {
+            Assert.Equal(bytes[id], ProfileFileBytes(id));
+        }
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Profiles.SwitchProfile(doc.RootElement.GetProperty("profile").GetProperty("id").GetString()!);
+        Assert.Equal(["hotkey", "text", "openUrl"], LiveKeys("Keys"));
+        Assert.NotNull(_factory.Services.GetRequiredService<DeckImageStore>().TryLoad(imageId));
+        Profiles.SwitchProfile(other);
+        Assert.Equal("mine", Assert.Single(Store.Load().StreamDeck.Presets).Id);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SharedDevice_Drop_KeepsTheSharedKeys_AndSkipsThePrivilegedQuestion(bool replace)
+    {
+        var (_, other) = TwoProfilesSharingMine();
+        var file = Privileged(package: true, out var imageId, replace ? "Original" : "Imported");
+
+        var res = await Desktop().PostAsync($"/profiles/import?replace={replace}&deviceKeys=drop&privileged=ask", new ByteArrayContent(file));
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.True(Profiles.IsCategoryShared(ProfileSharing.Device));
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Profiles.SwitchProfile(doc.RootElement.GetProperty("profile").GetProperty("id").GetString()!);
+        Assert.Equal("mine", Assert.Single(Store.Load().StreamDeck.Presets).Id);
+        Profiles.SwitchProfile(other);
+        Assert.Equal("mine", Assert.Single(Store.Load().StreamDeck.Presets).Id);
+        Assert.Null(_factory.Services.GetRequiredService<DeckImageStore>().TryLoad(imageId));
+    }
+
+    /// <summary>The active profile renamed Original plus a second profile, both holding the shared deck preset "mine" on disk.</summary>
+    private (string Original, string Other) TwoProfilesSharingMine()
+    {
+        var original = Profiles.ActiveProfileId;
+        Profiles.RenameProfile(original, "Original");
+        Store.Update(s => s.StreamDeck.Presets = [new DeckPreset { Id = "mine", Name = "Mine" }]);
+        var other = Profiles.CreateProfile("Other").Id;
+        Profiles.FlushNow();
+        Assert.Contains("\"mine\"", Encoding.UTF8.GetString(ProfileFileBytes(other)));
+        return (original, other);
+    }
+
+    private byte[] ProfileFileBytes(string id) => File.ReadAllBytes(Path.Combine(_factory.ConfigDir, $"profile-{id}.json"));
 
     [Fact]
     public async Task SamePcImport_AddsNoCopies_AndKeepsTheIds()
@@ -258,10 +353,12 @@ public sealed class ProfilePackageRoutesTests : IDisposable
     {
         var png = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 3 };
         var imageId = PackageAssets.Sha256Hex(png);
-        var json = Encoding.UTF8.GetBytes("""{"name":"Nulls","settings":{"hasPanelsData":true,"panelDevices":PANELS}}""".Replace("PANELS", panelDevices));
-        var file = Zip(("profile.json", json), ($"assets/deck-images/{imageId}.png", png));
+        var node = JsonNode.Parse(Json(PrivilegedSettings(imageId), "Nulls"))!;
+        node["settings"]!["hasPanelsData"] = true;
+        node["settings"]!["panelDevices"] = JsonNode.Parse(panelDevices);
+        var file = Zip(("profile.json", Encoding.UTF8.GetBytes(node.ToJsonString())), ($"assets/deck-images/{imageId}.png", png));
 
-        var id = await ImportAsNew(file);
+        var id = await ImportAsNew(file, "?deviceKeys=keep&privileged=keep");
         Profiles.SwitchProfile(id);
 
         Assert.Equal(id, Profiles.ActiveProfileId);
@@ -276,7 +373,7 @@ public sealed class ProfilePackageRoutesTests : IDisposable
     {
         var before = Profiles.GetManifest().Profiles.Count;
 
-        var res = await Desktop().PostAsync("/profiles/import?privileged=ask", new ByteArrayContent(Privileged(package, out var imageId)));
+        var res = await Desktop().PostAsync("/profiles/import?privileged=ask&deviceKeys=keep", new ByteArrayContent(Privileged(package, out var imageId)));
 
         Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
@@ -294,7 +391,7 @@ public sealed class ProfilePackageRoutesTests : IDisposable
     [InlineData(false, "&privileged=keep", true)]
     public async Task Answer_DecidesWhetherPrivilegedKeysSurvive(bool package, string query, bool kept)
     {
-        var res = await Desktop().PostAsync("/profiles/import?replace=true" + query, new ByteArrayContent(Privileged(package, out _)));
+        var res = await Desktop().PostAsync("/profiles/import?replace=true&deviceKeys=keep" + query, new ByteArrayContent(Privileged(package, out _)));
 
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         var expected = kept ? new[] { "hotkey", "text", "openUrl" } : new string?[] { null, null, "openUrl" };
@@ -308,7 +405,7 @@ public sealed class ProfilePackageRoutesTests : IDisposable
         var settings = new NexusSettings();
         settings.StreamDeck.Decks["serial-1"] = new PhysicalDeckSettings { LegacyDeck = Keys(null) };
 
-        var res = await Desktop().PostAsync("/profiles/import?replace=true&privileged=drop", new ByteArrayContent(Json(settings, "Default")));
+        var res = await Desktop().PostAsync("/profiles/import?replace=true&privileged=drop&deviceKeys=keep", new ByteArrayContent(Json(settings, "Default")));
 
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         var preset = Assert.Single(Store.Load().StreamDeck.Presets);
@@ -396,9 +493,9 @@ public sealed class ProfilePackageRoutesTests : IDisposable
         }
     }
 
-    private async Task<string> ImportAsNew(byte[] file)
+    private async Task<string> ImportAsNew(byte[] file, string query = "")
     {
-        var res = await Desktop().PostAsync("/profiles/import", new ByteArrayContent(file));
+        var res = await Desktop().PostAsync("/profiles/import" + query, new ByteArrayContent(file));
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
         return doc.RootElement.GetProperty("profile").GetProperty("id").GetString()!;
@@ -488,11 +585,11 @@ public sealed class ProfilePackageRoutesTests : IDisposable
     private static byte[] Json(NexusSettings settings, string name) => JsonSerializer.SerializeToUtf8Bytes(
         new ProfileExport { Name = name, Settings = settings }, PersistenceJsonContext.Default.ProfileExport);
 
-    private static byte[] Privileged(bool package, out string imageId)
+    private static byte[] Privileged(bool package, out string imageId, string name = "Default")
     {
         var png = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }.Concat(Guid.NewGuid().ToByteArray()).ToArray();
         imageId = PackageAssets.Sha256Hex(png);
-        var json = Json(PrivilegedSettings(imageId), "Default");
+        var json = Json(PrivilegedSettings(imageId), name);
         return package ? Zip(("profile.json", json), ($"assets/deck-images/{imageId}.png", png)) : json;
     }
 
