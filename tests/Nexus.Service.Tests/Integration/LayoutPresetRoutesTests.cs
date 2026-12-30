@@ -491,6 +491,24 @@ public sealed class LayoutPresetRoutesTests : IClassFixture<StubDeviceHostFactor
         Assert.True(Store.Load().Lighting.DeviceLayouts.ContainsKey("dev-b"));
     }
 
+    [Fact]
+    public async Task Delete_active_preset_with_lighting_off_is_refused_while_others_remain()
+    {
+        Store.Update(s =>
+        {
+            s.Features.Lighting = false;
+            s.Lighting.LayoutPresets.Add(new LayoutPreset { Id = "a", Name = "A" });
+            s.Lighting.LayoutPresets.Add(new LayoutPreset { Id = "b", Name = "B" });
+            s.Lighting.ActiveLayoutPresetId = "a";
+        });
+
+        var res = await _client.DeleteAsync("/devices/lighting-devices/layout-presets/a");
+
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        Assert.Equal(2, Store.Load().Lighting.LayoutPresets.Count);
+        Assert.Equal("a", Store.Load().Lighting.ActiveLayoutPresetId);
+    }
+
     // ---- PUT /active ----
 
     [Fact]
