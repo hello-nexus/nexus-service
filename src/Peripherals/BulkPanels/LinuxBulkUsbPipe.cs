@@ -123,12 +123,13 @@ public sealed class LinuxBulkUsbPipe : IBulkUsbPipe
 
 public sealed class LinuxBulkUsbPipeFactory : IBulkUsbPipeFactory
 {
-    // Only the Universal Screen 8.8 is claimed on Linux: the claim detaches the kernel driver
-    // and the other bulk panels are not validated over usbfs, so they keep the null pipe.
+    // Only the Universal Screen 8.8 protocol glasses are claimed on Linux: the claim detaches the kernel
+    // driver and the other bulk panels are not validated over usbfs, so they keep the null pipe.
     private readonly string _sysfsRoot;
 
     internal static bool Supports(int vendorId, int productId) =>
-        vendorId == UniversalScreen88Protocol.VendorId && productId == UniversalScreen88Protocol.ProductId;
+        vendorId == UniversalScreen88Protocol.VendorId
+        && (productId == UniversalScreenModel.Screen88.ProductId || productId == UniversalScreenModel.Screen92.ProductId);
 
     public LinuxBulkUsbPipeFactory() : this(LinuxUsbSysfs.SysfsRoot)
     {

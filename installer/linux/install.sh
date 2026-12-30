@@ -258,6 +258,8 @@ BROWSER_NAMES=(
   org.chromium.Chromium com.google.Chrome com.brave.Browser com.microsoft.Edge
   chromium chromium-browser chromium-freeworld ungoogled-chromium
   google-chrome google-chrome-stable brave brave-browser
+  brave-browser-stable brave-browser-beta brave-browser-nightly
+  brave-origin brave-origin-stable brave-origin-beta brave-origin-nightly
   microsoft-edge microsoft-edge-stable vivaldi vivaldi-stable
   thorium-browser helium
   org.mozilla.firefox firefox firefox-esr
