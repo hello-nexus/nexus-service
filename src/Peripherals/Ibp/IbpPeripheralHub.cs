@@ -53,6 +53,8 @@ public sealed class IbpPeripheralHub : IDisposable
         public byte[] Frame { get; }
         /// <summary>True once the host has taken the LEDs; reset when handed back to firmware.</summary>
         public bool SoftwareMode { get; set; }
+        /// <summary>Last frame the unit accepted, on models that skip unchanged frames; null forces the next one out.</summary>
+        public byte[]? LastSent { get; set; }
         public int Failures { get; set; }
         /// <summary>Stopwatch timestamp of the last frame sent on a capped model; 0 until the first.</summary>
         public long LastSentStamp { get; set; }
@@ -66,10 +68,6 @@ public sealed class IbpPeripheralHub : IDisposable
     }
 
     private const int ConsecutiveWriteFailureThreshold = 5;
-    // A capped frame needs at least this fraction of a period since the last
-    // sent frame: the writer ticks on a jittery timer, so an exact compare
-    // would drop a tick, and a hard minimum gap can never burst.
-    private const double MinGapFraction = 0.9;
     private const double SlowWriteMs = 20;
     private const double StatsWindowSec = 60;
 
@@ -197,16 +195,24 @@ public sealed class IbpPeripheralHub : IDisposable
     /// Takes the LEDs from firmware on the first frame after a connect or a
     /// release. False when the unit is not open or the write failed.
     /// </summary>
-    public bool WriteFrame(string deviceId, ReadOnlySpan<RgbColor> leds)
+    /// <param name="capHz">Frames per second ceiling for this unit; null uses the model's <see cref="IbpPeripheralModel.MaxFrameRateHz"/>, 0 is uncapped.</param>
+    public bool WriteFrame(string deviceId, ReadOnlySpan<RgbColor> leds, int? capHz = null)
     {
         lock (_io)
         {
             var slot = FindLocked(deviceId);
             if (slot is null) return false;
             var model = slot.Info.Model;
+            var cap = capHz ?? model.MaxFrameRateHz;
+            IbpPeripheralProtocol.EncodeFrame(model, leds, slot.Frame);
+            if (model.SendsOnlyOnChange && slot.SoftwareMode && slot.LastSent is not null
+                && slot.Frame.AsSpan().SequenceEqual(slot.LastSent))
+            {
+                return true;
+            }
             var now = _clock();
-            if (model.MaxFrameRateHz > 0 && slot.LastSentStamp != 0
-                && now - slot.LastSentStamp < MinGapStamps(model.MaxFrameRateHz))
+            if (cap > 0 && slot.LastSentStamp != 0
+                && now - slot.LastSentStamp < MinGapStamps(cap))
             {
                 slot.WindowSkipped++;
                 return true;
@@ -220,7 +226,6 @@ public sealed class IbpPeripheralHub : IDisposable
                         return RecordFailureLocked(slot, "software-mode");
                     slot.SoftwareMode = true;
                 }
-                IbpPeripheralProtocol.EncodeFrame(model, leds, slot.Frame);
                 var writeStart = _clock();
                 for (var r = 0; r < model.ReportCount; r++)
                 {
@@ -228,10 +233,15 @@ public sealed class IbpPeripheralHub : IDisposable
                         return RecordFailureLocked(slot, "frame");
                 }
                 var writeEnd = _clock();
+                if (model.SendsOnlyOnChange)
+                {
+                    slot.LastSent ??= new byte[slot.Frame.Length];
+                    slot.Frame.CopyTo(slot.LastSent, 0);
+                }
                 slot.Failures = 0;
                 Nexus.Service.Lighting.LightingWriteHealth.Shared.NoteSuccess(slot.Info.DeviceId, slot.Info.Model.HandlerId);
-                if (model.MaxFrameRateHz > 0) slot.LastSentStamp = now;
-                RecordWriteTimingLocked(slot, writeEnd - writeStart, writeEnd);
+                if (cap > 0) slot.LastSentStamp = now;
+                RecordWriteTimingLocked(slot, cap, writeEnd - writeStart, writeEnd);
                 return true;
             }
             catch (ObjectDisposedException) { return false; }
@@ -243,16 +253,17 @@ public sealed class IbpPeripheralHub : IDisposable
         }
     }
 
-    private static long MinGapStamps(int hz) => (long)(Stopwatch.Frequency / (double)hz * MinGapFraction);
+    // A period between write starts less 1 ms, so timer ticks that land a hair early on a 100 ms boundary still pass.
+    private static long MinGapStamps(int hz) => Stopwatch.Frequency / hz - Stopwatch.Frequency / 1000;
 
     private static double StampsToMs(long stamps) => stamps * 1000.0 / Stopwatch.Frequency;
 
     // Caller must hold _io. Per-unit SetFeature timing: one summary line per
     // stats window while frames flow, and one warning per window on a slow
     // write. Capped models only.
-    private void RecordWriteTimingLocked(Slot slot, long writeStamps, long now)
+    private void RecordWriteTimingLocked(Slot slot, int capHz, long writeStamps, long now)
     {
-        if (slot.Info.Model.MaxFrameRateHz <= 0) return;
+        if (capHz <= 0) return;
         if (slot.WindowStartStamp == 0) slot.WindowStartStamp = now;
         slot.WindowFrames++;
         slot.WindowTotalStamps += writeStamps;
@@ -272,7 +283,7 @@ public sealed class IbpPeripheralHub : IDisposable
         var windowMs = StampsToMs(now - slot.WindowStartStamp);
         if (windowMs < StatsWindowSec * 1000) return;
         var avg = StampsToMs(slot.WindowTotalStamps) / slot.WindowFrames;
-        ServiceLog.Info($"[ibp] write stats {slot.Info.Model.Id} ({slot.Info.Serial}): frames={slot.WindowFrames} skipped={slot.WindowSkipped} "
+        ServiceLog.Info($"[ibp] write stats {slot.Info.Model.Id} ({slot.Info.Serial}): cap={capHz}Hz frames={slot.WindowFrames} skipped={slot.WindowSkipped} "
             + $"avg={avg:F2} ms max={StampsToMs(slot.WindowMaxStamps):F2} ms over{(int)SlowWriteMs}ms={slot.WindowSlow} window={windowMs / 1000:F0}s");
         ResetStatsWindow(slot);
     }
@@ -286,6 +297,15 @@ public sealed class IbpPeripheralHub : IDisposable
         slot.WindowTotalStamps = 0;
         slot.WindowMaxStamps = 0;
         slot.SlowWarned = false;
+    }
+
+    /// <summary>Resends the current frame to every unit on its next write: the keyboards may lose their colors across sleep without re-enumerating.</summary>
+    public void OnSystemResumed()
+    {
+        lock (_io)
+        {
+            foreach (var slot in _slots) slot.LastSent = null;
+        }
     }
 
     /// <summary>Return one unit's LEDs to its onboard animation. No-op unless the host holds them.</summary>
@@ -343,6 +363,7 @@ public sealed class IbpPeripheralHub : IDisposable
     {
         if (!slot.SoftwareMode) return;
         slot.SoftwareMode = false;
+        slot.LastSent = null;
         ResetStatsWindow(slot);
         var give = IbpPeripheralProtocol.FirmwareModeReport(slot.Info.Model);
         if (give is null) return;

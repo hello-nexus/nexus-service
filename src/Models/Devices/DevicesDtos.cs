@@ -246,7 +246,7 @@ public class LightingDevice
     public int Brightness { get; set; }
     public float Hue { get; set; }
     public float Saturation { get; set; }
-    /// <summary>True when the device honors a user update-rate cap (OpenRGB devices only for now).</summary>
+    /// <summary>True when the device honors a user update-rate cap (OpenRGB devices and the MEK 4).</summary>
     public bool RateCapSupported { get; set; }
     /// <summary>The user's cap in updates per second. Null means no cap.</summary>
     public int? MaxRateHz { get; set; }

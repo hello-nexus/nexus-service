@@ -82,10 +82,13 @@ public sealed class IbpPeripheralModel
 
     /// <summary>
     /// Ceiling on lighting frames per second sent to this model; 0 leaves the
-    /// writer's own tick rate in charge. The MEK 4 drops keystrokes while
-    /// Nexus Control streams faster than this.
+    /// writer's own tick rate in charge. The MEK 4 firmware spends about
+    /// 100 ms on every lighting write and misses keys while frames stream.
     /// </summary>
     public int MaxFrameRateHz => Wire == IbpWireFormat.Mek4 ? IbpPeripheralProtocol.Mek4MaxFrameRateHz : 0;
+
+    /// <summary>True when an unchanged frame is not resent: the MEK 4 holds the last frame with no keepalive, and every write costs it typing.</summary>
+    public bool SendsOnlyOnChange => Wire == IbpWireFormat.Mek4;
 
     /// <summary>Stock per-LED positions on the unit square, in frame order.</summary>
     public (float[] U, float[] V) ComputeUv()
@@ -133,7 +136,7 @@ public static class IbpPeripheralProtocol
     public const int Mk9ColorOffset = 8;
 
     public const int Mek4ReportLength = 382;
-    public const int Mek4MaxFrameRateHz = 15;
+    public const int Mek4MaxFrameRateHz = 10;
     public const int Mek4WireSlots = 126;
     public const int Mek4ColorOffset = 4;
 

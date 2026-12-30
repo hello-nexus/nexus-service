@@ -127,6 +127,33 @@ public class IbpPeripheralHandlerAndCardTests
     }
 
     [Fact]
+    public void Mek4_card_offers_a_rate_cap_held_to_its_ceiling_and_other_models_none()
+    {
+        var unit = new IbpAttachedPeripheral(IbpPeripheralProtocol.Mek4Keyboard, "MEK1", "path");
+        var settings = new NexusSettings();
+        var card = Assert.Single(IbpPeripheralLightingDeviceProvider.BuildCards(unit, settings));
+        Assert.True(card.RateCapSupported);
+        Assert.Equal(IbpPeripheralProtocol.Mek4MaxFrameRateHz, card.MaxRateHz);
+        Assert.Equal(IbpPeripheralProtocol.Mek4MaxFrameRateHz, card.DefaultMaxRateHz);
+        Assert.Equal(IbpPeripheralProtocol.Mek4MaxFrameRateHz, card.MaxRateCeilingHz);
+
+        settings.Devices.LightingMaxRates["ibp:mek4-keyboard:MEK1"] = 2;
+        Assert.Equal(2, Assert.Single(IbpPeripheralLightingDeviceProvider.BuildCards(unit, settings)).MaxRateHz);
+        Assert.Equal(2, IbpPeripheralLightingDeviceProvider.RateCapHz(unit, settings));
+
+        settings.Devices.LightingMaxRates["ibp:mek4-keyboard:MEK1"] = 30;
+        Assert.Equal(IbpPeripheralProtocol.Mek4MaxFrameRateHz, IbpPeripheralLightingDeviceProvider.RateCapHz(unit, settings));
+
+        var km7 = new IbpAttachedPeripheral(IbpPeripheralProtocol.Km7Keyboard, "KB1", "path");
+        settings.Devices.LightingMaxRates["ibp:km7-keyboard:KB1"] = 5;
+        var km7Card = Assert.Single(IbpPeripheralLightingDeviceProvider.BuildCards(km7, settings));
+        Assert.False(km7Card.RateCapSupported);
+        Assert.Null(km7Card.MaxRateHz);
+        Assert.Null(km7Card.DefaultMaxRateHz);
+        Assert.Equal(0, IbpPeripheralLightingDeviceProvider.RateCapHz(km7, settings));
+    }
+
+    [Fact]
     public void Card_honours_persisted_prefs_and_power()
     {
         var unit = new IbpAttachedPeripheral(IbpPeripheralProtocol.Mk9Keyboard, "MK1", "path");
