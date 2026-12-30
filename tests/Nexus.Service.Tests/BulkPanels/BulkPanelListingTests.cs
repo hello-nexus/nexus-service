@@ -107,11 +107,11 @@ public sealed class BulkPanelListingTests : IDisposable
         }
     }
 
-    // Both displays are wide, a single-instance surface, so the two hold one record between them.
+    // Both displays are wide, a single-instance surface, but of different types, so each holds a record of its own.
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task A_record_two_wide_panels_share_stays_listed_until_both_are_unplugged(bool lmk100First)
+    public async Task Two_wide_panels_of_different_types_each_stay_listed_until_their_own_is_unplugged(bool lmk100First)
     {
         using var lmk100 = new BulkPanelHub(new ZMatricesPanelDriver(ZMatricesModel.Lmk100));
         using var maxE87 = new BulkPanelHub(new ZMatricesPanelDriver(ZMatricesModel.MaxE87));
@@ -126,12 +126,13 @@ public sealed class BulkPanelListingTests : IDisposable
         try
         {
             coordinator.TickOnce();
-            var panelId = Assert.Single(coordinator.LivePanelDeviceIds());
+            Assert.Equal(2, coordinator.LivePanelDeviceIds().Count);
             var (first, second) = lmk100First ? (lmk100, maxE87) : (maxE87, lmk100);
+            var secondId = new StreamedPanelStore(_storePath).Load()[second.StreamSerial].PanelDeviceId;
 
             first.SetRemoved(true);
             first.Detach();
-            Assert.Equal(panelId, Assert.Single(coordinator.LivePanelDeviceIds()));
+            Assert.Equal(secondId, Assert.Single(coordinator.LivePanelDeviceIds()));
 
             second.SetRemoved(true);
             second.Detach();
