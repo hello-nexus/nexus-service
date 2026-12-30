@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using Nexus.Service.Peripherals.Hid;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Peripherals.BulkPanels;
 
@@ -55,6 +56,36 @@ public sealed class BulkPanelHub : IDisposable
 
     public bool IsConnected => _attached;
 
+    /// <summary>Raised outside the hub lock after <see cref="IsConnected"/> or <see cref="IsRemoved"/> flips.</summary>
+    public event Action? ConnectionChanged;
+
+    private int _removed;
+
+    /// <summary>The device left enumeration; a detach the service makes for a reboot or reopen leaves this false.</summary>
+    public bool IsRemoved => Volatile.Read(ref _removed) == 1;
+
+    public void SetRemoved(bool removed)
+    {
+        // No hub lock: a hung frame write holds it.
+        int value = removed ? 1 : 0;
+        if (Interlocked.Exchange(ref _removed, value) != value)
+        {
+            RaiseConnectionChanged();
+        }
+    }
+
+    private void RaiseConnectionChanged()
+    {
+        try
+        {
+            ConnectionChanged?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[{_driver.HandlerId}] connection change handler threw: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
     /// <summary>Monotonically incremented on each successful attach so loops can detect a detach/re-attach that completes between ticks.</summary>
     public int AttachGeneration => Volatile.Read(ref _attachGeneration);
 
@@ -107,53 +138,80 @@ public sealed class BulkPanelHub : IDisposable
     /// Takes ownership of the pipes and runs the driver's handshake. Returns false when the
     /// panel is not usable, and disposes whatever it was handed so the caller never has to.
     /// </summary>
-    public bool Attach(IBulkUsbPipe pipe, IHidDevice? hid)
-    {
-        lock (_lock)
-        {
-            DetachLocked();
-            _pipe = pipe;
-            _hid = hid;
-            _serial = hid?.Serial;
+    public bool Attach(IBulkUsbPipe pipe, IHidDevice? hid) => NotifyingFlip(() => AttachLocked(pipe, hid));
 
-            var geometry = _driver.Connect(pipe, hid);
-            if (geometry is null)
+    private bool NotifyingFlip(Func<bool> change)
+    {
+        bool was = false;
+        bool now = false;
+        try
+        {
+            lock (_lock)
             {
-                DetachLocked();
-                return false;
+                was = _attached;
+                try
+                {
+                    return change();
+                }
+                finally
+                {
+                    now = _attached;
+                }
             }
-            (_width, _height) = geometry.Value;
-            _attached = _width > 0 && _height > 0;
-            if (!_attached)
+        }
+        finally
+        {
+            if (was != now)
             {
-                DetachLocked();
+                RaiseConnectionChanged();
             }
-            else
-            {
-                Interlocked.Increment(ref _attachGeneration);
-            }
-            return _attached;
         }
     }
 
-    /// <summary>Re-runs the handshake on the open pipe for new geometry, without the release a detach sends; false detaches.</summary>
-    public bool Renegotiate()
+    private bool AttachLocked(IBulkUsbPipe pipe, IHidDevice? hid)
     {
-        lock (_lock)
+        DetachLocked();
+        _pipe = pipe;
+        _hid = hid;
+        _serial = hid?.Serial;
+
+        var geometry = _driver.Connect(pipe, hid);
+        if (geometry is null)
         {
-            if (!_attached || _pipe is null)
-            {
-                return false;
-            }
-            var geometry = _driver.Connect(_pipe, _hid);
-            if (geometry is not { Width: > 0, Height: > 0 })
-            {
-                DetachLocked();
-                return false;
-            }
-            (_width, _height) = geometry.Value;
-            return true;
+            DetachLocked();
+            return false;
         }
+        (_width, _height) = geometry.Value;
+        _attached = _width > 0 && _height > 0;
+        if (!_attached)
+        {
+            DetachLocked();
+        }
+        else
+        {
+            Interlocked.Increment(ref _attachGeneration);
+            Volatile.Write(ref _removed, 0);
+        }
+        return _attached;
+    }
+
+    /// <summary>Re-runs the handshake on the open pipe for new geometry, without the release a detach sends; false detaches.</summary>
+    public bool Renegotiate() => NotifyingFlip(RenegotiateLocked);
+
+    private bool RenegotiateLocked()
+    {
+        if (!_attached || _pipe is null)
+        {
+            return false;
+        }
+        var geometry = _driver.Connect(_pipe, _hid);
+        if (geometry is not { Width: > 0, Height: > 0 })
+        {
+            DetachLocked();
+            return false;
+        }
+        (_width, _height) = geometry.Value;
+        return true;
     }
 
     /// <summary>Pushes a frame rendered at the given size; false once the panel runs another geometry.</summary>
@@ -230,9 +288,15 @@ public sealed class BulkPanelHub : IDisposable
 
     public void Detach()
     {
+        bool was;
         lock (_lock)
         {
+            was = _attached;
             DetachLocked();
+        }
+        if (was)
+        {
+            RaiseConnectionChanged();
         }
     }
 
