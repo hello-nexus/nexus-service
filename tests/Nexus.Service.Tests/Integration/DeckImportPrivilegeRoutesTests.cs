@@ -72,20 +72,33 @@ public sealed class DeckImportPrivilegeRoutesTests : IClassFixture<DeckImportPri
         var file = Package(route, out var imageId);
         var before = Snapshot();
 
-        foreach (var query in new[] { "", "?allowPrivileged=0" })
-        {
-            var res = await Desktop().PostAsync(route + query, new ByteArrayContent(file));
+        var res = await Desktop().PostAsync(route + "?privileged=ask", new ByteArrayContent(file));
 
-            Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
-            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-            Assert.True(doc.RootElement.GetProperty("error").GetBoolean());
-            Assert.Equal("deck_action_requires_desktop", doc.RootElement.GetProperty("msg").GetString());
-            Assert.Equal(
-                new[] { "hotkey", "text" },
-                doc.RootElement.GetProperty("privileged").EnumerateArray().Select(k => k.GetString()!).Order());
-        }
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.True(doc.RootElement.GetProperty("error").GetBoolean());
+        Assert.Equal("deck_action_requires_desktop", doc.RootElement.GetProperty("msg").GetString());
+        Assert.Equal(
+            new[] { "hotkey", "text" },
+            doc.RootElement.GetProperty("privileged").EnumerateArray().Select(k => k.GetString()!).Order());
         Assert.Equal(before, Snapshot());
         Assert.Null(_factory.Images.TryLoad(imageId));
+    }
+
+    // An older client sends no answer; it must keep importing, with the privileged actions dropped.
+    [Theory]
+    [InlineData(ImportDeck, "")]
+    [InlineData(ImportDeck, "?allowPrivileged=0")]
+    [InlineData(ImportPanel, "")]
+    [InlineData(ImportDashboard, "")]
+    public async Task NoAnswer_DropsThePrivilegedActions(string route, string query)
+    {
+        var res = await Desktop().PostAsync(route + query, new ByteArrayContent(Package(route, out var imageId)));
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var slots = Store.Load().StreamDeck.Presets.Single(p => p.Name == "Keys").Deck.Pages[0].Slots;
+        Assert.Equal([null, null, "openUrl"], slots.Select(s => s.Action?.Type));
+        Assert.Equal(imageId, slots[0].Icon!.Value);
     }
 
     [Theory]

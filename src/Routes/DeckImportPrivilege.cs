@@ -18,7 +18,7 @@ public sealed class DeckImportPrivilegedResponse
 
 /// <summary>
 /// The privileged-action decision every import that brings deck keys goes through:
-/// <c>privileged=keep|drop</c>, absent means ask. <c>allowPrivileged=1</c> reads as keep.
+/// <c>privileged=keep|drop|ask</c>, absent means drop so an older client never fails. <c>allowPrivileged=1</c> reads as keep.
 /// </summary>
 internal static class DeckImportPrivilege
 {
@@ -30,16 +30,17 @@ internal static class DeckImportPrivilege
         {
             choice = "keep";
         }
-        drop = choice == "drop";
-        if (drop)
-        {
-            return null;
-        }
+        drop = false;
         if (choice == "keep")
         {
             return ServiceTokenRequests.HasServiceToken(ctx, tokens) && !RemoteAssistRequest.IsRepMarked(ctx)
                 ? null
                 : Results.Json(ApiResponse.Fail("deck_action_requires_desktop"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status403Forbidden);
+        }
+        if (choice != "ask")
+        {
+            drop = true;
+            return null;
         }
         var kinds = privileged.Select(DeckLayoutPolicy.PrivilegedKind).Distinct().ToList();
         return kinds.Count == 0
