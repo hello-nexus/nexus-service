@@ -247,10 +247,12 @@ public static class DeckRoutes
                     return;
                 }
 
-                s.StreamDeck.Presets.RemoveAll(p => p.Id == id);
-                if (inUse && s.StreamDeck.Presets.Count > 0)
+                var index = s.StreamDeck.Presets.IndexOf(preset);
+                s.StreamDeck.Presets.RemoveAt(index);
+                var nextIndex = Nexus.Service.Profiles.PresetListRules.NextAfterDelete(index, s.StreamDeck.Presets.Count);
+                if (inUse && nextIndex >= 0)
                 {
-                    var fallbackId = s.StreamDeck.Presets[0].Id;
+                    var fallbackId = s.StreamDeck.Presets[nextIndex].Id;
                     foreach (var (instanceId, instance) in s.StreamDeck.Instances)
                     {
                         if (instance.ActivePresetId == id)

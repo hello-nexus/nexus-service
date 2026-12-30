@@ -652,11 +652,13 @@ public static class PanelRoutes
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
         });
 
-        app.MapDelete("/panel/devices/{id}/presets/{presetId}", (string id, string presetId, PanelDeviceRegistry registry) =>
+        app.MapDelete("/panel/devices/{id}/presets/{presetId}", (string id, string presetId, PanelDeviceRegistry registry, MultiplexHub hub) =>
         {
             var presets = registry.DeletePreset(id, presetId);
             if (presets is null)
                 return Results.NotFound(ApiResponse.Fail("device not found"));
+            // Deleting the loaded preset loads its neighbor into the live record.
+            BroadcastDeviceChanged(hub, id);
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
         });
 
@@ -686,8 +688,11 @@ public static class PanelRoutes
                 return Results.NotFound(ApiResponse.Fail("device not found"));
 
             var existing = registry.ListPresets(id);
-            if (existing is not null && existing.Presets.Count >= PanelPresets.Cap)
+            if (existing is not null && !Nexus.Service.Profiles.PresetListRules.Fits(
+                    existing.Presets.Count, existing.Presets.Exists(p => p.Id == existing.ActiveId), PanelPresets.Cap))
+            {
                 return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
+            }
 
             using var body = await Nexus.Service.Profiles.PresetPackage.ReadRequestBodyAsync(ctx);
             if (body is null)
@@ -706,7 +711,7 @@ public static class PanelRoutes
 
             Nexus.Service.Profiles.PresetPackage.RestorePanelBgAssets(bgLibrary, id, read.PanelBgAssets);
 
-            var result = registry.ImportPreset(id, read.Manifest!.Panel!, read.Manifest.Name, out var capped);
+            var result = registry.ImportPreset(id, read.Manifest!.Panel!, read.Manifest.Name, out var capped, ctx.Request.Query["liveName"].ToString());
             if (capped)
                 return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
             if (result is null)

@@ -129,7 +129,7 @@ public static class DashboardPresetRoutes
             DashboardPresetsResponse result = new();
             store.Update(s =>
             {
-                imported = DashboardPresets.Import(s.Panel, read.Manifest!.Dashboard!, read.Manifest.Name);
+                imported = DashboardPresets.Import(s.Panel, read.Manifest!.Dashboard!, read.Manifest.Name, ctx.Request.Query["liveName"].ToString());
                 result = DashboardPresets.ToResponse(s.Panel);
             });
             if (!imported)

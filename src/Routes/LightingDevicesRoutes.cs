@@ -220,6 +220,32 @@ public static partial class DevicesRoutes
         return copy;
     }
 
+    private const int LayoutPresetCap = 10;
+
+    /// <summary>Room for one more preset, plus the live setup's own when no preset is active.</summary>
+    private static bool LayoutPresetsFit(Nexus.Service.Persistence.NexusSettings s) =>
+        Nexus.Service.Profiles.PresetListRules.Fits(
+            s.Lighting.LayoutPresets.Count,
+            s.Lighting.LayoutPresets.Exists(p => p.Id == s.Lighting.ActiveLayoutPresetId),
+            LayoutPresetCap);
+
+    /// <summary>Saves the live lighting setup as a new preset and makes it active; runs inside IConfigStore.Update.</summary>
+    internal static Nexus.Service.Persistence.LayoutPreset SaveLiveLayoutPreset(Nexus.Service.Persistence.NexusSettings s, string name)
+    {
+        var preset = new Nexus.Service.Persistence.LayoutPreset
+        {
+            Id = Guid.NewGuid().ToString("n"),
+            Name = name,
+            Layouts = DeepCopyLayouts(s.Lighting.DeviceLayouts),
+            Look = Nexus.Service.Lighting.LightingPresetLooks.Capture(s.Lighting),
+            SceneView = CopySceneView(s.Lighting.SceneView),
+        };
+        CaptureDeviceSlices(s, preset);
+        s.Lighting.LayoutPresets.Add(preset);
+        s.Lighting.ActiveLayoutPresetId = preset.Id;
+        return preset;
+    }
+
     // Every per-device slice a preset carries beyond its layouts, captured
     // together so create / save-current / the live mirror cannot drift apart.
     private static void CaptureDeviceSlices(
@@ -544,48 +570,45 @@ public static partial class DevicesRoutes
             Nexus.Service.Persistence.LayoutPreset? created = null;
             store.Update(s =>
             {
-                if (s.Lighting.LayoutPresets.Count >= 10)
+                if (s.Lighting.LayoutPresets.Count >= LayoutPresetCap)
                 {
                     capped = true;
                     return;
                 }
-                // With no preset active, fresh would discard the only copy of the live look.
-                fresh = body.Fresh && s.Lighting.LayoutPresets.Exists(p => p.Id == s.Lighting.ActiveLayoutPresetId);
+                fresh = Nexus.Service.Profiles.PresetListRules.StartsFresh(
+                    body.Fresh, s.Lighting.LayoutPresets.Exists(p => p.Id == s.Lighting.ActiveLayoutPresetId));
+                if (!fresh)
+                {
+                    created = SaveLiveLayoutPreset(s, body.Name);
+                    return;
+                }
                 var id = Guid.NewGuid().ToString("n");
                 created = new Nexus.Service.Persistence.LayoutPreset
                 {
                     Id = id,
                     Name = body.Name,
                     Layouts = DeepCopyLayouts(s.Lighting.DeviceLayouts),
-                    Look = Nexus.Service.Lighting.LightingPresetLooks.Capture(
-                        fresh ? new Nexus.Service.Persistence.LightingSettings() : s.Lighting),
+                    Look = Nexus.Service.Lighting.LightingPresetLooks.Capture(new Nexus.Service.Persistence.LightingSettings()),
                     SceneView = CopySceneView(s.Lighting.SceneView),
                 };
                 CaptureDeviceSlices(s, created);
-                if (fresh)
+                // Unsaved pins and prefs live only in the settings, so the outgoing preset takes them before the reset.
+                CaptureDeviceSlices(s, s.Lighting.LayoutPresets.Find(p => p.Id == s.Lighting.ActiveLayoutPresetId)!);
+                // A fresh LightingSettings has no template bundles, which captures slot -1 and would keep the user's selected slot.
+                created.Look!.AnimateSlot = 0;
+                created.Look.StaticSlot = 0;
+                created.DevicePins = new();
+                // Color order is a wiring correction, so it survives the reset.
+                created.DevicePrefs = new();
+                foreach (var kv in s.Devices.LightingDevicePrefs)
                 {
-                    // Unsaved pins and prefs live only in the settings, so the outgoing preset takes them before the reset.
-                    CaptureDeviceSlices(s, s.Lighting.LayoutPresets.Find(p => p.Id == s.Lighting.ActiveLayoutPresetId)!);
-                    // A fresh LightingSettings has no template bundles, which captures slot -1 and would keep the user's selected slot.
-                    created.Look!.AnimateSlot = 0;
-                    created.Look.StaticSlot = 0;
-                    created.DevicePins = new();
-                    // Color order is a wiring correction, so it survives the reset.
-                    created.DevicePrefs = new();
-                    foreach (var kv in s.Devices.LightingDevicePrefs)
+                    if (kv.Value?.ColorOrder is { } order)
                     {
-                        if (kv.Value?.ColorOrder is { } order)
-                        {
-                            created.DevicePrefs[kv.Key] = new Nexus.Service.Persistence.LightingDevicePreference { ColorOrder = order };
-                        }
+                        created.DevicePrefs[kv.Key] = new Nexus.Service.Persistence.LightingDevicePreference { ColorOrder = order };
                     }
                 }
-                s.Lighting.LayoutPresets.Add(created);
                 // Fresh keeps the old active id until ActivateLayoutPreset sets it with the look, so no live mirror lands in between.
-                if (!fresh)
-                {
-                    s.Lighting.ActiveLayoutPresetId = id;
-                }
+                s.Lighting.LayoutPresets.Add(created);
             });
             if (capped)
             {
@@ -758,18 +781,39 @@ public static partial class DevicesRoutes
 
         app.MapDelete("/devices/lighting-devices/layout-presets/{id}", (
             string id,
-            Nexus.Service.Persistence.IConfigStore store) =>
+            Nexus.Service.Persistence.IConfigStore store,
+            Nexus.Service.Sockets.MultiplexHub hub,
+            ILightingDeviceProvider lightingProvider,
+            Nexus.Service.Lighting.ILightingProvider lighting,
+            Nexus.Service.Lighting.Rgb.RgbBridge? bridge,
+            Nexus.Service.Lighting.Smart.SmartLightProvider smart,
+            Nexus.Service.Lighting.Engine.LightingEngine engine,
+            FeatureGates gates) =>
         {
-            string? activeId = null;
+            string? next = null;
             store.Update(s =>
             {
-                s.Lighting.LayoutPresets.RemoveAll(p => p.Id == id);
-                if (s.Lighting.ActiveLayoutPresetId == id)
+                var presets = s.Lighting.LayoutPresets;
+                var index = presets.FindIndex(p => p.Id == id);
+                if (index < 0)
                 {
-                    s.Lighting.ActiveLayoutPresetId = null;
+                    return;
                 }
-                activeId = s.Lighting.ActiveLayoutPresetId;
+                presets.RemoveAt(index);
+                if (s.Lighting.ActiveLayoutPresetId != id)
+                {
+                    return;
+                }
+                s.Lighting.ActiveLayoutPresetId = null;
+                var nextIndex = Nexus.Service.Profiles.PresetListRules.NextAfterDelete(index, presets.Count);
+                next = nextIndex >= 0 ? presets[nextIndex].Id : null;
             });
+            // Lighting off cannot apply a look, and an active id over a look it does not hold would get the live setup mirrored into it.
+            if (next is not null && gates.Lighting)
+            {
+                ActivateLayoutPreset(next, store, hub, lightingProvider, lighting, bridge, smart, engine);
+            }
+            var activeId = store.Load().Lighting.ActiveLayoutPresetId;
             return Results.Json(
                 new DeletePresetResponse { ActiveId = activeId },
                 Nexus.Service.Serialization.AppJsonContext.Default.DeletePresetResponse);
@@ -844,10 +888,11 @@ public static partial class DevicesRoutes
             Nexus.Service.Lighting.Engine.LightingEngine engine,
             FeatureGates gates) =>
         {
-            if (store.Load().Lighting.LayoutPresets.Count >= 10)
+            if (!LayoutPresetsFit(store.Load()))
             {
                 return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
             }
+            var liveName = ctx.Request.Query["liveName"].ToString();
             using var body = await Nexus.Service.Profiles.PresetPackage.ReadRequestBodyAsync(ctx);
             if (body is null)
             {
@@ -867,7 +912,7 @@ public static partial class DevicesRoutes
             Nexus.Service.Persistence.LayoutPreset? created = null;
             store.Update(s =>
             {
-                if (s.Lighting.LayoutPresets.Count >= 10)
+                if (!LayoutPresetsFit(s))
                 {
                     capped = true;
                     return;
@@ -875,6 +920,11 @@ public static partial class DevicesRoutes
                 if (s.Lighting.LayoutPresets.Find(p => p.Id == s.Lighting.ActiveLayoutPresetId) is { } outgoing)
                 {
                     CaptureDeviceSlices(s, outgoing);
+                }
+                else
+                {
+                    Nexus.Service.Profiles.PresetListRules.SaveLiveIfNone(
+                        false, liveName, s.Lighting.LayoutPresets.ConvertAll(p => p.Name), name => SaveLiveLayoutPreset(s, name));
                 }
                 var uniqueName = Nexus.Service.Profiles.PresetPackage.DedupeName(
                     read.Manifest!.Name,

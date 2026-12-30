@@ -46,6 +46,15 @@ public static class CoolingPresets
         Mode = cooling.ActivePreset,
     };
 
+    /// <summary>Saves the live configuration as a new preset and makes it active; runs inside IConfigStore.Update.</summary>
+    public static CoolingPreset SaveLive(CoolingSettings cooling, string name)
+    {
+        var preset = Capture(Guid.NewGuid().ToString("n"), name, cooling);
+        cooling.Presets.Add(preset);
+        cooling.ActivePresetId = preset.Id;
+        return preset;
+    }
+
     /// <summary>Overwrite an existing preset with the given configuration, keeping its id and name.</summary>
     public static void CaptureInto(CoolingPreset target, CoolingSettings cooling)
     {

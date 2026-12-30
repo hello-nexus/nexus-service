@@ -198,6 +198,64 @@ public class LogitechSpeakerServiceTests
         Assert.Equal("Bass Boost", _store.Settings.LogitechSpeaker.EqPreset);
     }
 
+    private static float[] Flat(float v) => Enumerable.Repeat(v, 10).ToArray();
+
+    [Fact]
+    public void Import_FromManual_SavesTheManualBandsFirst()
+    {
+        var manual = _apo.Bands!.ToArray();
+        var service = Service();
+        Assert.Null(service.GetState().Preset);
+
+        Assert.True(service.ImportPreset("Imported", Flat(2), "Mine").Ok);
+
+        var state = service.GetState();
+        Assert.Equal(manual, state.Presets.Single(p => p.Name == "Mine").Bands);
+        Assert.Equal("Imported", state.Preset);
+        Assert.Equal(Flat(2), _apo.Bands);
+    }
+
+    [Fact]
+    public void Import_WithAPresetSelected_SavesNothingExtra()
+    {
+        var service = Service();
+        Assert.True(service.SetEq(null, null, "Cinematic").Ok);
+
+        Assert.True(service.ImportPreset("Imported", Flat(2), "Mine").Ok);
+
+        Assert.Equal(new[] { "Imported" }, service.GetState().Presets.Where(p => !p.BuiltIn).Select(p => p.Name));
+    }
+
+    [Theory]
+    [InlineData("B", "C")]
+    [InlineData("C", "B")]
+    public void DeletePreset_Selected_SelectsTheNextThenThePrevious(string deleted, string expected)
+    {
+        var service = Service();
+        Assert.True(service.SavePreset("A", Flat(1)).Ok);
+        Assert.True(service.SavePreset("B", Flat(2)).Ok);
+        Assert.True(service.SavePreset("C", Flat(3)).Ok);
+        Assert.True(service.SetEq(null, null, deleted).Ok);
+
+        Assert.True(service.DeletePreset(deleted).Ok);
+
+        Assert.Equal(expected, service.GetState().Preset);
+        Assert.Equal(Flat(expected == "B" ? 2 : 3), _apo.Bands);
+    }
+
+    [Fact]
+    public void DeletePreset_TheOnlySelectedOne_LeavesManualWithItsBands()
+    {
+        var service = Service();
+        Assert.True(service.SavePreset("Only", Flat(4)).Ok);
+        Assert.True(service.SetEq(null, null, "Only").Ok);
+
+        Assert.True(service.DeletePreset("Only").Ok);
+
+        Assert.Null(service.GetState().Preset);
+        Assert.Equal(Flat(4), _apo.Bands);
+    }
+
     [Fact]
     public void BandsMovedByHand_ClearThePresetName()
     {

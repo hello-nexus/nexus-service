@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
 using Nexus.Service.Models.Devices;
 using Nexus.Service.Persistence;
+using Nexus.Service.Profiles;
 using Nexus.Service.Platform;
 
 namespace Nexus.Service.Peripherals.LogitechAudio;
@@ -359,18 +360,66 @@ public sealed class LogitechSpeakerService : BackgroundService
         return SpeakerStatus.Ok;
     }
 
+    /// <summary>Adds an imported preset under a unique name and selects it, first saving Manual bands (no preset selected) as <paramref name="liveName"/> or "Preset N" so the import never overwrites the only copy.</summary>
+    public SpeakerResult ImportPreset(string? name, IReadOnlyList<float> bands, string? liveName)
+    {
+        var state = GetState();
+        if (state.Present)
+        {
+            var liveSaved = new SpeakerResult(SpeakerStatus.Ok);
+            PresetListRules.SaveLiveIfNone(
+                state.Preset is not null,
+                liveName,
+                state.Presets.Where(p => !p.BuiltIn).Select(p => p.Name).ToList(),
+                n => liveSaved = SavePreset(n, state.Bands));
+            if (!liveSaved.Ok)
+            {
+                return liveSaved;
+            }
+            state = GetState();
+        }
+        var uniqueName = PresetPackage.DedupeName(name, state.Presets.Select(p => p.Name), maxLength: 20);
+        var saved = SavePreset(uniqueName, bands);
+        if (!saved.Ok)
+        {
+            return saved;
+        }
+        SetEq(true, null, uniqueName);
+        return SpeakerStatus.Ok;
+    }
+
+    /// <summary>Deletes one of the user's presets; deleting the selected one selects the next custom preset (else the previous), and Manual only when none are left.</summary>
     public SpeakerResult DeletePreset(string name)
     {
+        var before = GetState();
+        var wasSelected = string.Equals(before.Preset, name, StringComparison.OrdinalIgnoreCase);
         var removed = false;
+        string? next = null;
         UpdateSettings(s =>
         {
-            removed = s.CustomPresets.RemoveAll(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)) > 0;
-            if (removed && string.Equals(s.EqPreset, name, StringComparison.OrdinalIgnoreCase))
+            var index = s.CustomPresets.FindIndex(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+            {
+                return;
+            }
+            s.CustomPresets.RemoveAt(index);
+            removed = true;
+            if (string.Equals(s.EqPreset, name, StringComparison.OrdinalIgnoreCase))
             {
                 s.EqPreset = null;
             }
+            var nextIndex = PresetListRules.NextAfterDelete(index, s.CustomPresets.Count);
+            next = wasSelected && nextIndex >= 0 ? s.CustomPresets[nextIndex].Name : null;
         });
-        return removed ? SpeakerStatus.Ok : SpeakerStatus.NotFound;
+        if (!removed)
+        {
+            return SpeakerStatus.NotFound;
+        }
+        if (next is not null)
+        {
+            SetEq(before.EqEnabled, null, next);
+        }
+        return SpeakerStatus.Ok;
     }
 
     // Detects the simulator starting or stopping; its settings stay apart from the saved ones.

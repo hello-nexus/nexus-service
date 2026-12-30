@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Persistence;
+using Nexus.Service.Profiles;
 
 namespace Nexus.Service.Panel;
 
@@ -46,16 +47,24 @@ public static class DashboardPresets
         panel.DashboardPresets ??= new List<DashboardPreset>();
         if (panel.DashboardPresets.Count >= Cap)
             return false;
-        // With no preset active, fresh would discard the only copy of the live layout.
-        fresh &= panel.DashboardPresets.Exists(p => p.Id == panel.DashboardActivePresetId);
+        fresh = PresetListRules.StartsFresh(fresh, HasActive(panel));
         CaptureActive(panel);
         if (fresh)
             panel.DashboardLayout = PanelLayoutDefaults.ForSurface(PanelSurfaces.Desktop);
-        var preset = new DashboardPreset { Id = NewId(), Name = name, Layout = PanelPresets.CloneLayout(panel.DashboardLayout) };
-        panel.DashboardPresets.Add(preset);
-        panel.DashboardActivePresetId = preset.Id;
+        SaveLive(panel, name);
         return true;
     }
+
+    /// <summary>Saves the live layout as a new preset and makes it active.</summary>
+    private static void SaveLive(PanelSettings panel, string name)
+    {
+        var preset = new DashboardPreset { Id = NewId(), Name = name, Layout = PanelPresets.CloneLayout(panel.DashboardLayout) };
+        panel.DashboardPresets!.Add(preset);
+        panel.DashboardActivePresetId = preset.Id;
+    }
+
+    private static bool HasActive(PanelSettings panel) =>
+        panel.DashboardPresets?.Exists(p => p.Id == panel.DashboardActivePresetId) == true;
 
     public static bool Rename(PanelSettings panel, string presetId, string name)
     {
@@ -80,12 +89,13 @@ public static class DashboardPresets
         presets.RemoveAt(index);
         if (panel.DashboardActivePresetId != presetId)
             return;
-        if (presets.Count == 0)
+        var nextIndex = PresetListRules.NextAfterDelete(index, presets.Count);
+        if (nextIndex < 0)
         {
             panel.DashboardActivePresetId = null;
             return;
         }
-        var next = presets[Math.Min(index, presets.Count - 1)];
+        var next = presets[nextIndex];
         panel.DashboardLayout = PanelPresets.CloneLayout(next.Layout);
         panel.DashboardActivePresetId = next.Id;
     }
@@ -116,12 +126,14 @@ public static class DashboardPresets
         };
     }
 
-    public static bool Import(PanelSettings panel, DashboardPreset imported, string name)
+    /// <summary>Adds <paramref name="imported"/> and loads it, first saving the live layout as <paramref name="liveName"/> (or "Preset N") when no preset is active; false when that would pass <see cref="Cap"/>.</summary>
+    public static bool Import(PanelSettings panel, DashboardPreset imported, string name, string? liveName = null)
     {
         panel.DashboardPresets ??= new List<DashboardPreset>();
-        if (panel.DashboardPresets.Count >= Cap)
+        if (!PresetListRules.Fits(panel.DashboardPresets.Count, HasActive(panel), Cap))
             return false;
         CaptureActive(panel);
+        PresetListRules.SaveLiveIfNone(HasActive(panel), liveName, panel.DashboardPresets.ConvertAll(p => p.Name), n => SaveLive(panel, n));
         var uniqueName = Nexus.Service.Profiles.PresetPackage.DedupeName(
             name,
             panel.DashboardPresets.ConvertAll(p => p.Name),
