@@ -103,18 +103,16 @@ public sealed class PanelDeviceRegistry
             // the user's theme/layout. Reuse the existing record instead.
             if (PanelSurfaces.IsSingleInstance(surface))
             {
-                var existing = s.PanelDevices.Values
+                var pool = s.PanelDevices.Values
                     .Where(d => string.IsNullOrEmpty(d.DisplayId)
                         && SameSurfacePool(d.Capabilities, capabilities)
                         && CanShareRecord(d.Capabilities, capabilities?.Family)
                         && (canReuse is null || canReuse(d)))
                     .OrderByDescending(d => d.LastSeenAt)
-                    .FirstOrDefault();
-                if (existing is not null && keepApart?.Invoke(existing) == true)
-                {
-                    lookFrom = existing;
-                }
-                else if (existing is not null)
+                    .ToList();
+                var existing = pool.FirstOrDefault(d => keepApart?.Invoke(d) != true);
+                lookFrom = existing is null ? pool.FirstOrDefault() : null;
+                if (existing is not null)
                 {
                     existing.LastSeenAt = now;
                     // A Y70 kiosk not yet on its panel, or a Q60 page re-allocating after its record vanished, sends
@@ -130,7 +128,7 @@ public sealed class PanelDeviceRegistry
                 }
             }
 
-            var record = NewRecord(displayName, capabilities, now, lookFrom);
+            var record = NewRecord(s, displayName, capabilities, now, lookFrom);
             s.PanelDevices[record.Id] = record;
             result = Clone(record);
             created = true;
@@ -151,7 +149,7 @@ public sealed class PanelDeviceRegistry
         _store.Update(s =>
         {
             if (!s.PanelDevices.TryGetValue(sourceId, out var source)) return;
-            var record = NewRecord(displayName, capabilities, now, source);
+            var record = NewRecord(s, displayName, capabilities, now, source);
             s.PanelDevices[record.Id] = record;
             result = Clone(record);
         });
@@ -159,7 +157,7 @@ public sealed class PanelDeviceRegistry
         return result;
     }
 
-    private static PanelDeviceRecord NewRecord(string? displayName, PanelDeviceCapabilities? capabilities, long now, PanelDeviceRecord? lookFrom)
+    private static PanelDeviceRecord NewRecord(NexusSettings s, string? displayName, PanelDeviceCapabilities? capabilities, long now, PanelDeviceRecord? lookFrom)
     {
         var record = new PanelDeviceRecord
         {
@@ -175,6 +173,13 @@ public sealed class PanelDeviceRegistry
             PanelProfileData.CopyLook(lookFrom, record);
             // The copied layouts are stored per orientation when the source's are.
             if (lookFrom.LayoutSlots == true) record.LayoutSlots = true;
+            // Both records stay live, and widget state (a deck widget's row) is keyed by widget id.
+            var salt = "/" + record.Id;
+            foreach (var look in new IPanelPersonalization[] { record }.Concat(record.Presets ?? []))
+            {
+                look.Layout = PanelLayoutSlotsMigration.CopyWithFreshIds(s, look.Layout, salt);
+                look.PortraitLayout = PanelLayoutSlotsMigration.CopyWithFreshIds(s, look.PortraitLayout, salt);
+            }
         }
         return record;
     }

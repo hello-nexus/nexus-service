@@ -1234,10 +1234,8 @@ public sealed class StreamedPanelCoordinator : BackgroundService
     }
 
     /// <summary>
-    /// A record that other serials also point at while it carries another device type's stamp (an allocate that
-    /// reused it across types left both on it) is split: the device the record is named for keeps it, unless the
-    /// other device is showing it now; the device that leaves gets its own record with the shared look. The device
-    /// that keeps the record keeps its id, so saved profiles still pair with it.
+    /// Splits a record that serials of two device types share: the device it is named for keeps it (and its id)
+    /// unless the other is showing it now; the device that leaves gets its own record with the shared look.
     /// </summary>
     private void SplitFromOtherType(Dictionary<string, StreamedPanelRecord> records, StreamedPanelDeviceInfo info, StreamedPanelRecord rec, PanelDeviceRecord current)
     {

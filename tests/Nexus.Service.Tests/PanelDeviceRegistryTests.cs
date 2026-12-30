@@ -126,7 +126,7 @@ public sealed class PanelDeviceRegistryTests : IDisposable
         Assert.Equal("arc", apart.Capabilities!.Family);
         Assert.Equal("#abc", apart.AccentColor);
         Assert.Equal("light", apart.ThemeMode);
-        Assert.Equal("w1", Assert.Single(Assert.Single(apart.Layout!.Pages).Widgets).Id);
+        Assert.Equal("clock", Assert.Single(Assert.Single(apart.Layout!.Pages).Widgets).Type);
         Assert.Equal("Desk", Assert.Single(_registry.ListPresets(apart.Id)!.Presets).Name);
         // Hardware settings belong to the glass, not the look.
         Assert.Null(apart.LcdBrightness);
@@ -139,6 +139,50 @@ public sealed class PanelDeviceRegistryTests : IDisposable
         _registry.RenamePreset(apart.Id, _registry.ListPresets(apart.Id)!.Presets[0].Id, "Game");
         Assert.Equal("#abc", _registry.Get(shown.Id)!.AccentColor);
         Assert.Equal("Desk", Assert.Single(_registry.ListPresets(shown.Id)!.Presets).Name);
+    }
+
+    [Fact]
+    public void Allocate_KeepApart_FallsBackToTheNextRecordInThePool()
+    {
+        var older = _registry.Allocate("Cooler screen", Wide("arc"));
+        _registry.Patch(older.Id, new PanelDevicePatch { AccentColor = "#abc" });
+        var shown = _registry.Allocate("Keyboard screen", Wide("lmk100"), keepApart: _ => true);
+        _registry.Patch(shown.Id, new PanelDevicePatch { AccentColor = "#def" });
+
+        var again = _registry.Allocate("Cooler screen", Wide("arc"), keepApart: r => r.Id == shown.Id);
+
+        Assert.Equal(older.Id, again.Id);
+        Assert.Equal("#abc", again.AccentColor);
+        Assert.Equal(2, _registry.List().Count);
+    }
+
+    [Fact]
+    public void Allocate_KeepApart_GivesTheCopiedLayoutsAndPresetsTheirOwnIds_AndTheDeckRowFollows()
+    {
+        var shown = _registry.Allocate("Keyboard screen", Wide("lmk100"));
+        var layout = new PanelLayoutDto
+        {
+            ActivePageId = "p1",
+            ImmersiveOnLoadWidgetId = "w1",
+            Pages = [new PanelPageDto { Id = "p1", Widgets = [new PanelWidgetDto { Id = "w1", Type = "deck", Size = "2x2" }] }],
+        };
+        _registry.Patch(shown.Id, new PanelDevicePatch { Layout = layout });
+        _registry.CreatePreset(shown.Id, "Desk", out _);
+        _store.Update(s => s.StreamDeck.Instances[Nexus.Service.Deck.DeckInstanceResolver.WidgetInstanceId("w1")] = new DeckInstance { Mode = "recentApps" });
+
+        var apart = _registry.Allocate("Cooler screen", Wide("arc"), keepApart: _ => true);
+
+        var stored = _store.Load().PanelDevices[apart.Id];
+        var copied = Assert.Single(Assert.Single(stored.Layout!.Pages).Widgets);
+        Assert.NotEqual("w1", copied.Id);
+        Assert.Equal("deck", copied.Type);
+        Assert.NotEqual("p1", stored.Layout.Pages[0].Id);
+        Assert.Equal(stored.Layout.Pages[0].Id, stored.Layout.ActivePageId);
+        Assert.Equal(copied.Id, stored.Layout.ImmersiveOnLoadWidgetId);
+        var preset = Assert.Single(stored.Presets!);
+        Assert.Equal(copied.Id, Assert.Single(Assert.Single(preset.Layout!.Pages).Widgets).Id);
+        Assert.Equal("recentApps", _store.Load().StreamDeck.Instances[Nexus.Service.Deck.DeckInstanceResolver.WidgetInstanceId(copied.Id)].Mode);
+        Assert.Equal("w1", Assert.Single(Assert.Single(_store.Load().PanelDevices[shown.Id].Layout!.Pages).Widgets).Id);
     }
 
     [Fact]
