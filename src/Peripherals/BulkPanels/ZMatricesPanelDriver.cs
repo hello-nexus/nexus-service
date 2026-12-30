@@ -7,13 +7,16 @@ using Nexus.Service.Platform;
 namespace Nexus.Service.Peripherals.BulkPanels;
 
 /// <summary>One ZMatrices glass on the shared picture protocol, at the size it is streamed.</summary>
-public sealed record ZMatricesModel(string HandlerId, string Name, int ProductId, int Width, int Height, double? Dpi, int Fps, string Category = "cooler", int VendorId = ZMatricesProtocol.VendorId, bool Touch = true)
+public sealed record ZMatricesModel(string HandlerId, string Name, int ProductId, int Width, int Height, double? Dpi, int Fps, string Category = "cooler", int VendorId = ZMatricesProtocol.VendorId, bool Touch = true, int? UnsetBrightness = null, bool ChecksummedBacklight = false)
 {
     /// <summary>Streams at half the glass resolution; the firmware upscales to fill it.</summary>
     public static readonly ZMatricesModel GlacierMatrix = new("zmatrices-lcd", "Aftershock Glacier Matrix LCD", 0x0026, 1120, 540, null, 44);
 
     /// <summary>Bar panel streamed at its native resolution.</summary>
     public static readonly ZMatricesModel MaxE87 = new("zmatrices-max-e87", "ZMatrices MAX E87", 0x0032, 1280, 440, 218, 60, "light");
+
+    /// <summary>iBUYPOWER LMK100 keyboard LCD on the MAX E87 glass under the iBUYPOWER VID.</summary>
+    public static readonly ZMatricesModel Lmk100 = new("lmk100", "LMK100", 0x0C07, 1280, 440, 218, 60, "keyboard", VendorId: 0x3402, Touch: true, UnsetBrightness: 100, ChecksummedBacklight: true);
 
     /// <summary>The Glacier Matrix glass under an OEM VID, streamed at the same half size, without a touch layer, capped at its specified refresh rate.</summary>
     public static readonly ZMatricesModel Arc = new("arc", "Arc", 0x0C08, 1120, 540, null, 30, VendorId: 0x3402, Touch: false);
@@ -52,10 +55,16 @@ public sealed class ZMatricesPanelDriver : IBulkPanelDriver
 
     public bool NeedsHidChannel => false;
 
-    /// <summary>The glass returns to its own animation 10-16 s after the last frame.</summary>
+    /// <summary>
+    /// The glass returns to its own animation 10-16 s after the last frame. LMK100 firmware 1.0.3 turns the
+    /// backlight off 5 s after the last shown picture and applies a new level only while pictures show,
+    /// so this resend is what lights it after a wake from 0.
+    /// </summary>
     public int KeepaliveMs => 1000;
 
     public bool SupportsBrightness => true;
+
+    public int? UnsetBrightness => _model.UnsetBrightness;
 
     public bool SupportsSecondaryMonitor => true;
 
@@ -130,13 +139,17 @@ public sealed class ZMatricesPanelDriver : IBulkPanelDriver
             && pipe.Write(ZMatricesProtocol.FinishFrame);
     }
 
+    // Rotation 0 is the firmware's power-up orientation; Nexus turns the frames itself.
     public bool SetBrightness(IBulkUsbPipe pipe, IHidDevice? hid, int percent) =>
-        pipe.Write(ZMatricesProtocol.CommandPipe, ZMatricesProtocol.EncodeBrightnessCommand(percent));
+        pipe.Write(ZMatricesProtocol.CommandPipe, _model.ChecksummedBacklight
+            ? ZMatricesProtocol.EncodeChecksummedBrightnessCommand(percent, rotation: 0)
+            : ZMatricesProtocol.EncodeBrightnessCommand(percent));
 
+    // The last picture outlives the pipe: after a reattach a static page renders nothing new, and the
+    // keepalive resend is the only picture that follows picture mode and the backlight frame.
     public void Disconnect(IBulkUsbPipe pipe, IHidDevice? hid)
     {
         _jpeg?.Dispose();
         _jpeg = null;
-        _start = null;
     }
 }

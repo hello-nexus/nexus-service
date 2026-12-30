@@ -34,6 +34,8 @@ public sealed class CorsairLinkLcdMediaLibrary
         Directory.CreateDirectory(rootDir);
     }
 
+    public string RootDir => _rootDir;
+
     public static bool IsValidId(string? id)
     {
         if (string.IsNullOrWhiteSpace(id) || id.Length > 64) return false;

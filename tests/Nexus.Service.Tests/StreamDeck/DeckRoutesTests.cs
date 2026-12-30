@@ -533,6 +533,30 @@ public sealed class DeckRoutesTests : IClassFixture<DeckRoutesHostFactory>
         }
     }
 
+    [Theory]
+    [InlineData("p2", "p3")]
+    [InlineData("p3", "p2")]
+    public async Task DeletePreset_ReassignsInstancesToTheNextThenThePreviousPreset(string deleted, string expected)
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            store.Update(s =>
+            {
+                s.StreamDeck.Presets.Add(new DeckPreset { Id = "p1", Name = "One", Cols = 2, Rows = 2 });
+                s.StreamDeck.Presets.Add(new DeckPreset { Id = "p2", Name = "Two", Cols = 2, Rows = 2 });
+                s.StreamDeck.Presets.Add(new DeckPreset { Id = "p3", Name = "Three", Cols = 2, Rows = 2 });
+                s.StreamDeck.Instances["widget:w1"] = new DeckInstance { Mode = "custom", ActivePresetId = deleted };
+            });
+
+            var res = await client.DeleteAsync($"/deck/presets/{deleted}");
+            Assert.True(res.IsSuccessStatusCode);
+
+            Assert.Equal(expected, store.Load().StreamDeck.Instances["widget:w1"].ActivePresetId);
+        }
+    }
+
     [Fact]
     public async Task DeletePreset_ReassignsAPhysicalInstance_ResetsNavAndRepaints()
     {

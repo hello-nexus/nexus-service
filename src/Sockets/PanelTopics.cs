@@ -68,6 +68,8 @@ public static class PanelTopics
     /// out its TTL.
     /// </summary>
     public const string PairQrRefresh = "panel/phone/pair-qr/refresh";
+    /// <summary>Find on Wi-Fi (pair-broadcast) changed; payload is the new state, so every open settings control and pairing prompt follows it.</summary>
+    public const string PairBroadcast = "panel/phone/pair-broadcast";
     /// <summary>
     /// OS accent colour changed (Linux only - the service watches the XDG
     /// portal and pushes the new accent so the dashboard tracks it live).
@@ -400,6 +402,14 @@ public static class PanelTopics
         var frame = new PairQrRefreshFrame { Revision = Now() };
         var env = WsEnvelope.Build(PairQrRefresh, frame, AppJsonContext.Default.PairQrRefreshFrame);
         _ = hub.BroadcastTopicAsync(PairQrRefresh, env);
+    }
+
+    public static void BroadcastPairBroadcast(MultiplexHub hub, PairBroadcastStateResponse state)
+    {
+        if (!hub.TopicHasSubscribers(PairBroadcast))
+            return;
+        var env = WsEnvelope.Build(PairBroadcast, state, AppJsonContext.Default.PairBroadcastStateResponse);
+        _ = hub.BroadcastTopicAsync(PairBroadcast, env);
     }
 
     public static void BroadcastDisplays(MultiplexHub hub)

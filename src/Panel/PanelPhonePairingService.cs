@@ -419,6 +419,8 @@ public sealed class PanelPhonePairingService
                 RemoteAddress = state.PhoneRemoteAddress,
                 UserAgent = state.PhoneUserAgent,
                 ExpiresAt = state.ExpiresAt,
+                Source = state.Source,
+                WifiDiscoveryOn = IsWifiDiscoveryOn(),
             };
         }
         return PanelTopics.BuildPairCodeRequestEnvelope(frame);
@@ -828,6 +830,7 @@ public sealed class PanelPhonePairingService
                     // A relayed claim is E2E-authenticated, like a pinned HTTPS one.
                     ClaimedOverHttps = claimedOverHttps || overRelay,
                     RelayPairToken = overRelay ? pairToken : "",
+                    Source = "qr",
                 };
             }
 
@@ -856,6 +859,8 @@ public sealed class PanelPhonePairingService
                 RemoteAddress = normalizedRemote,
                 UserAgent = userAgent,
                 ExpiresAt = expires,
+                Source = "qr",
+                WifiDiscoveryOn = IsWifiDiscoveryOn(),
             });
 
             return new ClaimResult(
@@ -1395,6 +1400,8 @@ public sealed class PanelPhonePairingService
             s.Auth.PairBroadcast.Mode = normalized.Item1;
             s.Auth.PairBroadcast.UntilUnixSeconds = normalized.Item2;
         });
+        var (storedMode, storedUntil) = GetPairBroadcast();
+        PanelTopics.BroadcastPairBroadcast(_hub, new PairBroadcastStateResponse { Mode = storedMode, UntilUnixSeconds = storedUntil });
 
         // A timed discovery window ("until") is explicit user intent to pair;
         // turning broadcast off ("never") disarms Wi-Fi pairing immediately.
@@ -1491,6 +1498,9 @@ public sealed class PanelPhonePairingService
     private bool IsWifiPairingArmedLocked(long nowMs)
         => _wifiPairArmedUntilMs > nowMs || _wifiPairHoldsUntilMs.Values.Any(until => until > nowMs)
             || GetPairBroadcast().Mode == "always";
+
+    /// <summary>True while Find on Wi-Fi advertises this PC ("always" or an unexpired "until"), the state the settings control shows.</summary>
+    public bool IsWifiDiscoveryOn() => GetPairBroadcast().Mode != "never";
 
     /// <summary>True while Wi-Fi pairing is actively armed on the PC.</summary>
     public bool IsWifiPairingArmed()
@@ -2164,6 +2174,7 @@ public sealed class PanelPhonePairingService
             state.ClaimedOverHttps = context.Request.IsHttps;
             state.HostApproved = false;
             state.PhoneApproved = false;
+            state.Source = "code";
 
             PublishPairCodeFrame(new PanelPhonePairCodeRequestFrame
             {
@@ -2174,6 +2185,8 @@ public sealed class PanelPhonePairingService
                 RemoteAddress = remoteAddress,
                 UserAgent = userAgent,
                 ExpiresAt = state.ExpiresAt,
+                Source = "code",
+                WifiDiscoveryOn = IsWifiDiscoveryOn(),
             });
 
             return new PanelPhonePairCodeSubmitResponse
@@ -2245,7 +2258,8 @@ public sealed class PanelPhonePairingService
             // Unarmed requests carry no secret or code to guess, so they count
             // only toward the separate flood guard and never trip the 5-attempt
             // failed-code lockout.
-            if (!PhoneTunnelPorts.IsTunnelRequest(context) && !IsWifiPairingArmedLocked(nowMs))
+            var overTunnel = PhoneTunnelPorts.IsTunnelRequest(context);
+            if (!overTunnel && !IsWifiPairingArmedLocked(nowMs))
             {
                 RecordUnarmedWifiProbeLocked(remoteAddress, nowMs);
                 return new PanelPhonePairCodeSubmitResponse
@@ -2298,6 +2312,7 @@ public sealed class PanelPhonePairingService
                 PhoneRemoteAddress = remoteAddress,
                 PhoneUserAgent = userAgent,
                 ClaimedOverHttps = context.Request.IsHttps,
+                Source = overTunnel ? "usb" : "wifi",
             };
 
             PublishPairCodeFrame(new PanelPhonePairCodeRequestFrame
@@ -2309,6 +2324,8 @@ public sealed class PanelPhonePairingService
                 RemoteAddress = remoteAddress,
                 UserAgent = userAgent,
                 ExpiresAt = expires,
+                Source = _pairCode.Source,
+                WifiDiscoveryOn = IsWifiDiscoveryOn(),
             });
 
             return new PanelPhonePairCodeSubmitResponse
@@ -2753,6 +2770,8 @@ public sealed class PanelPhonePairingService
         public string DeviceName { get; set; } = "";
         /// <summary>Pair token a relay claim is parked on; empty for every LAN flow.</summary>
         public string RelayPairToken { get; set; } = "";
+        /// <summary>Request source carried on the prompt frame; see <see cref="PanelPhonePairCodeRequestFrame.Source"/>.</summary>
+        public string Source { get; set; } = "";
         public bool PhoneApproved { get; set; }
         public bool HostApproved { get; set; }
         public bool HostDenied { get; set; }

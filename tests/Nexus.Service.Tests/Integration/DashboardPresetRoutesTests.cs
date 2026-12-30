@@ -241,6 +241,24 @@ public sealed class DashboardPresetRoutesTests : IClassFixture<StubDeviceHostFac
     }
 
     [Fact]
+    public async Task Import_with_no_preset_active_saves_the_live_layout_first()
+    {
+        var seeded = await ReadJson(await SeedAsync(("Src", "clock")));
+        var id = seeded.GetProperty("activeId").GetString()!;
+        Store.Update(s => s.Panel.DashboardLayout = Layout("clock"));
+        var file = await _client.GetByteArrayAsync($"/dashboard/presets/{id}/export");
+        await ReadJson(await _client.DeleteAsync($"/dashboard/presets/{id}"));
+        Store.Update(s => s.Panel.DashboardLayout = Layout("weather"));
+
+        var root = await ReadJson(await _client.PostAsync("/dashboard/presets/import?liveName=Mine", new ByteArrayContent(file)));
+
+        var panel = Store.Load().Panel;
+        Assert.Equal("weather", WidgetType(Assert.Single(panel.DashboardPresets!, p => p.Name == "Mine").Layout));
+        Assert.Equal(Assert.Single(panel.DashboardPresets!, p => p.Name == "Src").Id, root.GetProperty("activeId").GetString());
+        Assert.Equal("clock", WidgetType(panel.DashboardLayout));
+    }
+
+    [Fact]
     public async Task Rename_and_activate_return_404_for_an_unknown_preset()
     {
         var rename = await _client.PutAsync("/dashboard/presets/missing", Json("""{"name":"X"}"""));

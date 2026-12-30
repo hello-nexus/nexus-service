@@ -332,8 +332,8 @@ public static class DiagnosticsReportBuilder
             // module detail rather than the XMP flag.
             var paren = memoryValue.IndexOf(" (", StringComparison.Ordinal);
             memoryValue = paren >= 0
-                ? memoryValue[..paren] + ", XMP active" + memoryValue[paren..]
-                : memoryValue + ", XMP active";
+                ? memoryValue[..paren] + ", XMP/EXPO active" + memoryValue[paren..]
+                : memoryValue + ", XMP/EXPO active";
         }
 
         var gpuValue = NonEmpty(s.Specs.GraphicsCard);

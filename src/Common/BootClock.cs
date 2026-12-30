@@ -57,8 +57,8 @@ internal static partial class BootClock
             var (numerator, denominator) = MacTimebase.Value;
             return MachToNanoseconds(MachContinuousTime(), numerator, denominator);
         }
-        // Windows tick count includes sleep; it is also the source when the first native read fails.
-        return Environment.TickCount64 * 1_000_000L;
+        // The Windows boot tick count includes sleep; it is also the source when the first native read fails.
+        return Nexus.Service.Lifecycle.SystemUptime.BootElapsedMs * 1_000_000L;
     }
 
     /// <summary>

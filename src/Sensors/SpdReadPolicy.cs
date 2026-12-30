@@ -15,7 +15,10 @@ public interface ISpdPageReset
     /// <summary>The shutdown pass after the daemon stop: fences sensor walks, then resets inside one hold of the SMBus lock, skipping if the lock stays busy. Same contract as <see cref="ResetSpdPages"/>.</summary>
     int ResetSpdPagesFinal(TimeSpan budget);
 
-    /// <summary>Stops further sensor walks and RAM detection, so what is in progress drains before <see cref="ResetSpdPagesFinal"/> needs the update lock and the bus.</summary>
+    /// <summary>Stops RAM detection for the rest of the process without waiting for it, so its thread lets go of the SMBus lock well before the process ends.</summary>
+    void StopDetection();
+
+    /// <summary>Stops further sensor walks and RAM detection for the rest of the process, so a walk in progress drains before <see cref="ResetSpdPagesFinal"/> needs the update lock.</summary>
     void FenceWalks();
 
     /// <summary>True while RAM temperature reads are on, the only case in which <see cref="ResetSpdPages"/> has work to do.</summary>
@@ -127,22 +130,6 @@ public static class SpdResetUnderLock
     }
 }
 
-/// <summary>Ends RAM detection ahead of the final page reset: a detection pass switches SPD pages, and nothing resets them after that reset.</summary>
-public static class RamDetectionStop
-{
-    /// <summary>Waits for the slot in progress within <paramref name="budget"/>; returns what is left of it for the reset.</summary>
-    public static TimeSpan Run(Func<TimeSpan, bool> stopDetection, TimeSpan budget, Action<string> log)
-    {
-        var clock = Stopwatch.StartNew();
-        if (!stopDetection(budget))
-        {
-            log("[lhm] RAM detection still running at the end of the shutdown budget");
-        }
-        var left = budget - clock.Elapsed;
-        return left > TimeSpan.Zero ? left : TimeSpan.Zero;
-    }
-}
-
 /// <summary>Runs an SPD page reset as a no-op when inactive, within a time budget, and without ever throwing.</summary>
 public static class SpdPageResetRunner
 {
@@ -183,14 +170,14 @@ public static class SpdPageResetRunner
 /// <summary>
 /// Shutdown SPD page-0 resets. The first pass starts at once, parallel with the daemon stop, so a PC is never left
 /// without a reset when a later step hangs. The second pass runs after lights-off, fan hand-back and daemon exit,
-/// fenced and under the SMBus lock; it is skipped at the cap or when the daemon stop fails, since the daemon may still be talking to the RAM.
+/// fenced and under the SMBus lock; it is skipped at the cap or when the daemon stop fails or cannot confirm the exit, since the daemon may still be talking to the RAM.
 /// </summary>
 public static class ShutdownSpdSequence
 {
     public static async Task RunAsync(
         Task lightsOff,
         Task fanRelease,
-        Func<Task> stopDaemon,
+        Func<Task<bool>> stopDaemon,
         Action fenceWalks,
         Action firstPassReset,
         Action<TimeSpan> resetSpdPages,
@@ -216,7 +203,7 @@ public static class ShutdownSpdSequence
     private static async Task SecondPassAsync(
         Task lightsOff,
         Task fanRelease,
-        Func<Task> stopDaemon,
+        Func<Task<bool>> stopDaemon,
         Action fenceWalks,
         Action<TimeSpan> resetSpdPages,
         Func<TimeSpan> elapsed,
@@ -241,7 +228,8 @@ public static class ShutdownSpdSequence
 
         try
         {
-            if (!await FinishesBeforeCap(stopDaemon(), elapsed, teardownCap).ConfigureAwait(false))
+            var stop = stopDaemon();
+            if (!await FinishesBeforeCap(stop, elapsed, teardownCap).ConfigureAwait(false) || !await stop.ConfigureAwait(false))
             {
                 return;
             }

@@ -14,6 +14,7 @@ public sealed class DeviceManager
 {
     private readonly IReadOnlyList<IDeviceHandler> _handlers;
     private readonly IUsbEnumerator _enumerator;
+    private readonly IUsbDeviceStrings _usbStrings;
     private readonly PluginProviderRegistry _registry;
     private readonly DeviceControlGate _gate;
     private readonly Nexus.Service.Lighting.LightingWriteHealth? _writeHealth;
@@ -21,8 +22,10 @@ public sealed class DeviceManager
 
     public DeviceManager(IEnumerable<IDeviceHandler> handlers, IUsbEnumerator enumerator, PluginProviderRegistry registry, DeviceControlGate gate,
         Nexus.Service.Lighting.LightingWriteHealth? writeHealth = null,
-        Nexus.Service.Platform.Displays.TouchPresenceTracker? touchPresence = null)
+        Nexus.Service.Platform.Displays.TouchPresenceTracker? touchPresence = null,
+        IUsbDeviceStrings? usbStrings = null)
     {
+        _usbStrings = usbStrings ?? EntryUsbDeviceStrings.Instance;
         _touchPresence = touchPresence;
         _writeHealth = writeHealth;
         _handlers = handlers.ToList();
@@ -95,29 +98,44 @@ public sealed class DeviceManager
     }
 
     /// <summary>
-    /// Returns every USB device the OS reports, with full details. Backs /devices/usb/all.
-    /// Dedupes by (VID, PID, Name, Manufacturer) so composite-device interface rows that
-    /// share a name don't appear multiple times. Handler matching still runs against the
-    /// full raw enumerator list, so dedupe here has no effect on recognition.
+    /// One row per physical device: a composite's interface nodes fold into its
+    /// device node, which holds the real serial. Display only; handlers match
+    /// on the raw enumerator list.
     /// </summary>
-    public List<UsbDeviceDetail> GetUsbDevices()
+    public List<UsbDeviceDetail> GetUsbDevices() => GetUsbDevices(withDeviceStrings: true);
+
+    /// <summary>False skips the device string reads and leaves Manufacturer and Serial empty, for pollers that need only ids and names.</summary>
+    public List<UsbDeviceDetail> GetUsbDevices(bool withDeviceStrings)
     {
-        var seen = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
-        var result = new List<UsbDeviceDetail>();
+        var rows = new List<UsbDeviceEntry>();
+        var index = new Dictionary<string, int>(System.StringComparer.OrdinalIgnoreCase);
         foreach (var e in _enumerator.Enumerate())
         {
-            var key = $"{e.VendorId:X4}:{e.ProductId:X4}:{e.Name}:{e.Manufacturer}";
-            if (!seen.Add(key))
+            var key = e.DeviceInstanceId.Length > 0
+                ? e.DeviceInstanceId
+                : $"{e.VendorId:X4}:{e.ProductId:X4}:{e.Name}:{e.Manufacturer}";
+            if (!index.TryGetValue(key, out var at))
             {
-                continue;
+                index[key] = rows.Count;
+                rows.Add(e);
             }
+            else if (UsbDeviceEntryBuilder.IsInterfaceNode(rows[at].HardwareId) && !UsbDeviceEntryBuilder.IsInterfaceNode(e.HardwareId))
+            {
+                rows[at] = e;
+            }
+        }
+
+        var result = new List<UsbDeviceDetail>(rows.Count);
+        foreach (var e in rows)
+        {
+            var labels = withDeviceStrings ? _usbStrings.Read(e) : default;
             result.Add(new UsbDeviceDetail
             {
                 VendorId = $"0x{e.VendorId:X4}",
                 ProductId = $"0x{e.ProductId:X4}",
                 Name = e.Name,
-                Manufacturer = e.Manufacturer,
-                Serial = e.Serial,
+                Manufacturer = labels.Manufacturer ?? "",
+                Serial = labels.Serial ?? "",
                 Location = e.Location,
                 Class = e.Class,
                 Speed = e.Speed,

@@ -12,12 +12,16 @@ namespace Nexus.Service.Lighting.Zones;
 /// </summary>
 public static class ZoneStateDrop
 {
-    public static void Drop(NexusSettings settings, IEnumerable<string> zoneIds)
+    /// <param name="keepLayouts">Leaves the canvas layouts, for a caller that just loaded them from a profile file.</param>
+    public static void Drop(NexusSettings settings, IEnumerable<string> zoneIds, bool keepLayouts = false)
     {
         foreach (var id in zoneIds)
         {
             settings.Devices.LightingDevicePrefs.Remove(id);
-            settings.Lighting.DeviceLayouts.Remove(id);
+            if (!keepLayouts)
+            {
+                settings.Lighting.DeviceLayouts.Remove(id);
+            }
             settings.Devices.AppliedMappings.Remove(id);
             settings.Devices.LedGroups.Remove(id);
             settings.Devices.MappingAutoApplyDeclined.Remove(id);

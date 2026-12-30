@@ -55,6 +55,45 @@ public sealed class Nexus2Q60TranslatorTests
         Assert.Equal("caterpillar", config["slot1_design"].GetString());
     }
 
+    private static JsonElement PumpPerformancePage(string activePageId) => JsonDocument.Parse($$"""
+        {
+          "activePageId": "{{activePageId}}",
+          "pages": [
+            {
+              "id": "perf",
+              "front": {
+                "id": "perf",
+                "type": "performance",
+                "slot1": { "sensorId": "pump-out", "device": "q60", "design": "None" },
+                "slot2": { "sensorId": "pump-in", "device": "q60", "design": "WaterLevel" }
+              }
+            }
+          ]
+        }
+        """).RootElement.Clone();
+
+    [Fact]
+    public void TranslateFace_Q60PumpSlotsReadTheConnectedCoolersCoolantSensors()
+    {
+        var face = Nexus2Q60Translator.TranslateFace(PumpPerformancePage("perf"), "qseries:ABC123");
+
+        var config = face.ActiveConfig!;
+        Assert.Equal("cooler", config["slot0_device"].GetString());
+        Assert.Equal("qseries:ABC123:coolant-out", config["slot0_sensor"].GetString());
+        Assert.Equal("cooler", config["slot1_device"].GetString());
+        Assert.Equal("qseries:ABC123:coolant-in", config["slot1_sensor"].GetString());
+        Assert.Equal("waterLevel", config["slot1_design"].GetString());
+    }
+
+    [Fact]
+    public void TranslateFace_Q60PumpSlotsWithoutACoolerKeepTheWidgetDefault()
+    {
+        var config = Nexus2Q60Translator.TranslateFace(PumpPerformancePage("perf")).ActiveConfig!;
+
+        Assert.False(config.ContainsKey("slot0_sensor"));
+        Assert.False(config.ContainsKey("slot1_sensor"));
+    }
+
     [Fact]
     public void TranslateWallpaper_ResolvesAnExistingGallerySourceFile()
     {

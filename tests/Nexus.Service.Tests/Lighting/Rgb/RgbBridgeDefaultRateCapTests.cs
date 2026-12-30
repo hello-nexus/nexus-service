@@ -99,6 +99,70 @@ public sealed class RgbBridgeDefaultRateCapTests : IDisposable
         Assert.Null(cards.First(c => c.Id.StartsWith(other.StableId)).MaxRateHz);
     }
 
+    private static RgbDevice Corsair(int address, string name)
+    {
+        var device = Device(address, "C" + address, "Corsair");
+        device.Name = name;
+        device.Location = "HID: \\\\?\\hid#vid_1b1c";
+        return device;
+    }
+
+    [Fact]
+    public void K70_core_se_defaults_to_fifteen_hz_and_a_faster_stored_choice_reports_fifteen()
+    {
+        var se = Corsair(0, "Corsair K70 Core SE RGB");
+        var settings = new Nexus.Service.Persistence.NexusSettings();
+        _bridge.SyncPhysicalBuffers(new[] { se });
+
+        Assert.Equal(15, _bridge.DefaultRatesHz[se.StableId]);
+        Assert.True(DeviceRateCap.IsValid(RgbDevice.CorsairK70CoreSeDefaultCapHz));
+        var card = OpenRgbZoneSupport.BuildCards(new[] { se }, settings, isInit: true).Devices[0];
+        Assert.Equal(15, card.MaxRateHz);
+        Assert.Equal(15, card.DefaultMaxRateHz);
+
+        var caps = new Dictionary<int, int>();
+        var frames = new[] { new DeviceFrame(0, se.StableId, 4, physicalIndex: 0) };
+        var ids = new HashSet<string> { se.StableId };
+        var phys = new Dictionary<int, string> { [0] = se.StableId };
+        RgbBridge.ComputePhysicalCaps(frames, ids, phys, new Dictionary<string, int>(), caps, _bridge.DefaultRatesHz);
+        Assert.Equal(15, caps[0]);
+
+        settings.Devices.LightingMaxRates[se.StableId] = 30;
+        card = OpenRgbZoneSupport.BuildCards(new[] { se }, settings, isInit: true).Devices[0];
+        Assert.Equal((15, 15), (card.MaxRateHz, card.MaxRateCeilingHz));
+        settings.Devices.LightingMaxRates[se.StableId] = 5;
+        Assert.Equal(5, OpenRgbZoneSupport.BuildCards(new[] { se }, settings, isInit: true).Devices[0].MaxRateHz);
+    }
+
+    [Fact]
+    public void K70_core_se_is_never_written_faster_than_fifteen_hz()
+    {
+        var se = Corsair(0, "Corsair K70 Core SE RGB");
+        _bridge.SyncPhysicalBuffers(new[] { se });
+        var caps = new Dictionary<int, int>();
+        var frames = new[] { new DeviceFrame(0, se.StableId, 4, physicalIndex: 0) };
+        var ids = new HashSet<string> { se.StableId };
+        var phys = new Dictionary<int, string> { [0] = se.StableId };
+
+        RgbBridge.ComputePhysicalCaps(frames, ids, phys, new Dictionary<string, int> { [se.StableId] = 30 }, caps, _bridge.DefaultRatesHz, _bridge.RateCeilingsHz);
+        Assert.Equal(15, caps[0]);
+        RgbBridge.ComputePhysicalCaps(frames, ids, phys, new Dictionary<string, int> { [se.StableId] = 5 }, caps, _bridge.DefaultRatesHz, _bridge.RateCeilingsHz);
+        Assert.Equal(5, caps[0]);
+    }
+
+    [Theory]
+    [InlineData("Corsair K70 Core RGB")]
+    [InlineData("Corsair K70 Core RGB TKL")]
+    [InlineData("Corsair K70 RGB PRO")]
+    [InlineData("Corsair K70 RGB PRO V2")]
+    [InlineData("Corsair K100 RGB Optical")]
+    [InlineData("Corsair M55 RGB PRO")]
+    public void Other_corsair_devices_keep_no_default_cap(string name)
+    {
+        Assert.Null(Corsair(0, name).DefaultMaxRateHz);
+        Assert.Null(Corsair(0, name).MaxRateCeilingHz);
+    }
+
     [Fact]
     public void I2c_bus_controllers_default_to_thirty_hz_and_usb_and_hid_devices_stay_uncapped()
     {
@@ -131,7 +195,7 @@ public sealed class RgbBridgeDefaultRateCapTests : IDisposable
         var ids = new HashSet<string> { "d" };
         var phys = new Dictionary<int, string> { [0] = gpu.StableId };
 
-        RgbBridge.ComputePhysicalCaps(frames, ids, phys, new Dictionary<string, int>(), caps, _bridge.DefaultRatesHz);
+        RgbBridge.ComputePhysicalCaps(frames, ids, phys, new Dictionary<string, int>(), caps, _bridge.DefaultRatesHz, _bridge.RateCeilingsHz);
         Assert.Equal(30, caps[0]);
 
         var buf = new RgbColor[1];
@@ -146,7 +210,7 @@ public sealed class RgbBridgeDefaultRateCapTests : IDisposable
         }
         Assert.InRange(passes, 295, 305);
 
-        RgbBridge.ComputePhysicalCaps(frames, ids, phys, new Dictionary<string, int> { [gpu.StableId] = 15 }, caps, _bridge.DefaultRatesHz);
+        RgbBridge.ComputePhysicalCaps(frames, ids, phys, new Dictionary<string, int> { [gpu.StableId] = 15 }, caps, _bridge.DefaultRatesHz, _bridge.RateCeilingsHz);
         Assert.Equal(15, caps[0]);
     }
 
@@ -160,7 +224,7 @@ public sealed class RgbBridgeDefaultRateCapTests : IDisposable
         var ids = new HashSet<string> { "d" };
         var phys = new Dictionary<int, string> { [0] = raise.StableId };
 
-        RgbBridge.ComputePhysicalCaps(frames, ids, phys, new Dictionary<string, int>(), caps, _bridge.DefaultRatesHz);
+        RgbBridge.ComputePhysicalCaps(frames, ids, phys, new Dictionary<string, int>(), caps, _bridge.DefaultRatesHz, _bridge.RateCeilingsHz);
         Assert.Equal(10, caps.GetValueOrDefault(0));
 
         var buf = new RgbColor[1];
@@ -175,7 +239,7 @@ public sealed class RgbBridgeDefaultRateCapTests : IDisposable
         }
         Assert.InRange(passes, 95, 105);
 
-        RgbBridge.ComputePhysicalCaps(frames, ids, phys, new Dictionary<string, int> { [raise.StableId] = 30 }, caps, _bridge.DefaultRatesHz);
+        RgbBridge.ComputePhysicalCaps(frames, ids, phys, new Dictionary<string, int> { [raise.StableId] = 30 }, caps, _bridge.DefaultRatesHz, _bridge.RateCeilingsHz);
         Assert.Equal(30, caps[0]);
     }
 

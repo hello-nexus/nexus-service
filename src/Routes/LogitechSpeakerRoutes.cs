@@ -81,14 +81,11 @@ public static partial class DevicesRoutes
             {
                 return SpeakerError(PresetPackageError.InvalidFile, StatusCodes.Status400BadRequest);
             }
-            var state = speaker.GetState();
-            var uniqueName = PresetPackage.DedupeName(read.Manifest.Name, state.Presets.Select(p => p.Name), maxLength: 20);
-            var saved = speaker.SavePreset(uniqueName, eq.Bands);
-            if (!saved.Ok)
+            var imported = speaker.ImportPreset(read.Manifest.Name, eq.Bands, ctx.Request.Query["liveName"].ToString());
+            if (!imported.Ok)
             {
-                return Failure(saved.Status);
+                return Failure(imported.Status);
             }
-            speaker.SetEq(true, null, uniqueName);
             return Results.Json(speaker.GetState(), AppJsonContext.Default.LogitechSpeakerStateDto);
         }).LocalhostOnly();
 

@@ -300,6 +300,7 @@ public class SpdReadPolicyTests
                 daemonStarted.SetResult();
                 await releaseDaemon.Task;
                 order.Enqueue("stopDaemon");
+                return true;
             },
             () => order.Enqueue("fenceWalks"),
             () => Interlocked.Increment(ref _firstPass),
@@ -338,7 +339,7 @@ public class SpdReadPolicyTests
         await ShutdownSpdSequence.RunAsync(
             Task.CompletedTask,
             Task.CompletedTask,
-            () => Task.CompletedTask,
+            () => Task.FromResult(true),
             () => { },
             () => Interlocked.Increment(ref _firstPass),
             budget => seenBudget = budget,
@@ -370,7 +371,7 @@ public class SpdReadPolicyTests
         await ShutdownSpdSequence.RunAsync(
             Task.CompletedTask,
             Task.CompletedTask,
-            () => Task.CompletedTask,
+            () => Task.FromResult(true),
             () => { },
             () => Interlocked.Increment(ref _firstPass),
             _ => calledWhenExpired = true,
@@ -381,12 +382,33 @@ public class SpdReadPolicyTests
         Assert.False(calledWhenExpired);
     }
 
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public async Task ShutdownSpdSequence_RunsTheFinalResetOnlyAfterAConfirmedDaemonExit(bool exitConfirmed, int finalResets)
+    {
+        var resets = 0;
+        await ShutdownSpdSequence.RunAsync(
+            Task.CompletedTask,
+            Task.CompletedTask,
+            () => Task.FromResult(exitConfirmed),
+            () => { },
+            () => Interlocked.Increment(ref _firstPass),
+            _ => resets++,
+            () => TimeSpan.FromMilliseconds(300),
+            teardownCap: TimeSpan.FromMilliseconds(4000),
+            maxSpdBudget: TimeSpan.FromMilliseconds(1200));
+
+        Assert.Equal(finalResets, resets);
+        Assert.Equal(1, Volatile.Read(ref _firstPass));
+    }
+
     [Fact]
     public async Task ShutdownSpdSequence_HungDaemonStop_ReturnsAtTheCapWithoutResetting()
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var resetCalled = false;
-        var hung = new TaskCompletionSource();
+        var hung = new TaskCompletionSource<bool>();
 
         await ShutdownSpdSequence.RunAsync(
             Task.CompletedTask,
@@ -414,7 +436,7 @@ public class SpdReadPolicyTests
         await ShutdownSpdSequence.RunAsync(
             Task.CompletedTask,
             new TaskCompletionSource().Task,
-            () => { daemonStopped = true; return Task.CompletedTask; },
+            () => { daemonStopped = true; return Task.FromResult(true); },
             () => { },
             () => Interlocked.Increment(ref _firstPass),
             _ => resetCalled = true,
@@ -439,7 +461,7 @@ public class SpdReadPolicyTests
             await ShutdownSpdSequence.RunAsync(
                 Task.CompletedTask,
                 Task.CompletedTask,
-                () => Task.CompletedTask,
+                () => Task.FromResult(true),
                 () => { },
                 () => release.Wait(TimeSpan.FromSeconds(10)),
                 _ => secondPass = true,
@@ -530,53 +552,7 @@ public class SpdReadPolicyTests
         Assert.False(lockTried);
     }
 
-    [Fact]
-    public void RamDetectionStop_WaitsWithinTheBudget_AndLeavesTheRestForTheReset()
-    {
-        var log = new List<string>();
-        TimeSpan? waited = null;
-
-        var left = RamDetectionStop.Run(w => { waited = w; return true; }, TimeSpan.FromSeconds(30), log.Add);
-
-        Assert.Equal(TimeSpan.FromSeconds(30), waited);
-        Assert.InRange(left, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30));
-        Assert.Empty(log);
-    }
-
-    [Fact]
-    public void RamDetectionStop_DetectionOutlastsTheBudget_LeavesNothingAndSaysSo()
-    {
-        var log = new List<string>();
-
-        var left = RamDetectionStop.Run(w => { Thread.Sleep(w); return false; }, TimeSpan.FromMilliseconds(5), log.Add);
-
-        Assert.Equal(TimeSpan.Zero, left);
-        Assert.Single(log);
-    }
-
 #if WINDOWS
-    [Fact]
-    public void LhmComputer_FenceWalks_StopsRamDetection_AndTheFinalResetWaitsForIt()
-    {
-        Environment.SetEnvironmentVariable("NEXUS_TEST_HOST", "1");
-        var store = new InMemoryConfigStore();
-        using var lhm = new LhmComputer(store, new Nexus.Service.Devices.DeviceControlGate(store));
-        var waits = new List<TimeSpan>();
-        var original = LhmComputer.StopRamDetection;
-        LhmComputer.StopRamDetection = w => { waits.Add(w); return true; };
-        try
-        {
-            lhm.FenceWalks();
-            lhm.ResetSpdPagesFinal(TimeSpan.FromMilliseconds(300));
-        }
-        finally
-        {
-            LhmComputer.StopRamDetection = original;
-        }
-
-        Assert.Equal(new[] { TimeSpan.Zero, TimeSpan.FromMilliseconds(300) }, waits);
-    }
-
     [Fact]
     public async Task LhmComputer_FenceWalks_StopsLaterSensorWalks()
     {

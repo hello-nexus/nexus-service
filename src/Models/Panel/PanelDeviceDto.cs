@@ -148,6 +148,11 @@ public sealed class PanelDeviceRecord : IPanelPersonalization, System.Text.Json.
     /// </summary>
     public List<string>? SiblingDisplayIds { get; set; }
     /// <summary>
+    /// The record was last seen on a display with the Meridian's EDID id that is not a Meridian. With no family and
+    /// without this, which of the two the record was made for is unknown.
+    /// </summary>
+    public bool? Lmk100Monitor { get; set; }
+    /// <summary>
     /// Per-panel "keep panel clear of other windows": the overlay evicts
     /// foreign windows from this panel's monitor while its kiosk is up.
     /// Display-bound (monitor) records only; null = default (true). The Y70

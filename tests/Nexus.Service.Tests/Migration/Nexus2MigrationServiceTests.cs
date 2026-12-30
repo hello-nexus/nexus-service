@@ -16,6 +16,7 @@ using Nexus.Service.Gallery;
 using Nexus.Service.Media;
 using Nexus.Service.Migration;
 using Nexus.Service.Models.Displays;
+using Nexus.Service.Models.Gallery;
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Panel;
 using Nexus.Service.Persistence;
@@ -32,6 +33,7 @@ namespace Nexus.Service.Tests.Integration;
 /// types (see plan doc); it must be superseded by a capture from a real
 /// install before the importer ships beyond dev.
 /// </summary>
+[Collection(GalleryUserAccessCollection.Name)]
 public sealed class Nexus2MigrationServiceTests : IDisposable
 {
     private static string FixtureDir => Path.Combine(AppContext.BaseDirectory, "Fixtures", "Nexus2");
@@ -40,6 +42,9 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
     private readonly NexusAppFactory _baseFactory;
     private readonly WebApplicationFactory<Program> _factory;
     private readonly HttpClient _client;
+    private readonly Nexus.Service.Tests.Migration.FakeNexus2ConfigReader _reader;
+    private readonly string _pictures;
+    private bool _inUserContext;
 
     public Nexus2MigrationServiceTests()
     {
@@ -49,6 +54,17 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
         var configText = File.ReadAllText(Path.Combine(FixtureDir, "nexus2-config.json"))
             .Replace("__FIXTURE_DIR__", FixtureDir.Replace("\\", "\\\\"));
         var reader = new Nexus.Service.Tests.Migration.FakeNexus2ConfigReader { ConfigText = configText, ConfigDir = FixtureDir };
+        _reader = reader;
+
+        // The user's Pictures folder resolves only inside RunAsUser, as it does for a SYSTEM service.
+        _pictures = Path.Combine(_tempDir, "Pictures");
+        GalleryUserAccess.TestRunner = (_, _, action) =>
+        {
+            _inUserContext = true;
+            try { return action(); }
+            finally { _inUserContext = false; }
+        };
+        GalleryUserAccess.TestPicturesFolder = () => _inUserContext ? _pictures : null;
 
         _baseFactory = new NexusAppFactory();
         _factory = _baseFactory.WithWebHostBuilder(builder =>
@@ -68,6 +84,8 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
 
     public void Dispose()
     {
+        GalleryUserAccess.TestRunner = null;
+        GalleryUserAccess.TestPicturesFolder = null;
         _client.Dispose();
         _factory.Dispose();
         _baseFactory.Dispose();
@@ -140,18 +158,26 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
         Assert.NotNull(Panels.Get(existing.Id)!.Layout);
     }
 
-    [Fact]
-    public async Task Apply_WithAY70_TurnsOffAlwaysOnTopAndKeepPanelClear()
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Apply_FirstImportWithAY70_KeepsNexus3sPanelFlags(bool alwaysOnTop, bool reserveMonitor)
     {
         Panels.Allocate(null, new PanelDeviceCapabilities { Surface = PanelSurfaces.Y70 });
-        Assert.True(Store.Load().Panel.AlwaysOnTop);
-        Assert.True(Store.Load().Panel.ReserveMonitor);
+        Store.Update(s =>
+        {
+            s.Panel.AlwaysOnTop = alwaysOnTop;
+            s.Panel.ReserveMonitor = reserveMonitor;
+        });
+        Assert.False(Store.Load().Nexus2MigrationCompleted);
 
-        var res = await PostApply(new[] { "y70Layout" }, replaceCustomizedLayout: false);
+        var res = await PostApply(new[] { "appearance", "y70Layout", "gallerySources", "rotation", "language" }, replaceCustomizedLayout: false);
         Assert.True(res.IsSuccessStatusCode);
+        Assert.True(Store.Load().Nexus2MigrationCompleted);
 
-        Assert.False(Store.Load().Panel.AlwaysOnTop);
-        Assert.False(Store.Load().Panel.ReserveMonitor);
+        Assert.Equal(alwaysOnTop, Store.Load().Panel.AlwaysOnTop);
+        Assert.Equal(reserveMonitor, Store.Load().Panel.ReserveMonitor);
     }
 
     [Fact]
@@ -285,6 +311,133 @@ public sealed class Nexus2MigrationServiceTests : IDisposable
 
         var sources = _factory.Services.GetRequiredService<GalleryLibrary>().ListSources();
         Assert.Equal(2, sources.Count);
+    }
+
+    /// <summary>Points the reader at a copy of the fixture under the test's temp dir, so a test can delete it the way the onboarding uninstall deletes Nexus 2's AppData.</summary>
+    private string UseDisposableNexus2Dir()
+    {
+        var n2Dir = Path.Combine(_tempDir, "nexus2-appdata");
+        Directory.CreateDirectory(n2Dir);
+        foreach (var name in new[] { "existing-a.jpg", "existing-b.jpg" })
+        {
+            File.Copy(Path.Combine(FixtureDir, name), Path.Combine(n2Dir, name));
+        }
+        _reader.ConfigText = File.ReadAllText(Path.Combine(FixtureDir, "nexus2-config.json"))
+            .Replace("__FIXTURE_DIR__", n2Dir.Replace("\\", "\\\\"));
+        _reader.ConfigDir = n2Dir;
+        return n2Dir;
+    }
+
+    [Fact]
+    public async Task Apply_GallerySources_PhotosSurviveNexus2Uninstall()
+    {
+        var n2Dir = UseDisposableNexus2Dir();
+        var res = await PostApply(new[] { "gallerySources" }, false);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Equal("applied", doc.RootElement.GetProperty("results")[0].GetProperty("status").GetString());
+
+        Directory.Delete(n2Dir, recursive: true);
+
+        var gallery = _factory.Services.GetRequiredService<GalleryLibrary>();
+        var sources = gallery.ListSources();
+        Assert.Equal(2, sources.Count);
+        Assert.All(sources, s => Assert.StartsWith(Path.Combine(_pictures, Nexus2MigrationService.GalleryImportFolder), s.Path));
+        Assert.Equal(2, gallery.EnumerateItems().Count);
+    }
+
+    [Fact]
+    public async Task Apply_GallerySources_ReimportReusesCopiesAndDropsReferencesIntoNexus2()
+    {
+        var n2Dir = UseDisposableNexus2Dir();
+        var gallery = _factory.Services.GetRequiredService<GalleryLibrary>();
+        // What an earlier import left: a reference into Nexus 2's own folder.
+        Assert.NotNull(gallery.AddReference(Path.Combine(n2Dir, "existing-a.jpg"), GallerySourceKinds.File).Source);
+
+        await PostApply(new[] { "gallerySources" }, false);
+        var res = await PostApply(new[] { "gallerySources" }, false);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Equal("already-added", doc.RootElement.GetProperty("results")[0].GetProperty("detail").GetString());
+
+        var sources = gallery.ListSources();
+        Assert.Equal(2, sources.Count);
+        Assert.DoesNotContain(sources, s => s.Path.StartsWith(n2Dir, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(2, Directory.GetFiles(Path.Combine(_pictures, Nexus2MigrationService.GalleryImportFolder)).Length);
+    }
+
+    [Fact]
+    public async Task Apply_GallerySources_ReferencesPhotosOutsideNexus2sFoldersInPlace()
+    {
+        var n2Dir = UseDisposableNexus2Dir();
+        _reader.ConfigDir = Path.Combine(_tempDir, "other-appdata");
+
+        await PostApply(new[] { "gallerySources" }, false);
+
+        var gallery = _factory.Services.GetRequiredService<GalleryLibrary>();
+        var sources = gallery.ListSources();
+        Assert.Equal(2, sources.Count);
+        Assert.All(sources, s => Assert.StartsWith(n2Dir, s.Path));
+        Assert.False(Directory.Exists(Path.Combine(_pictures, Nexus2MigrationService.GalleryImportFolder)));
+    }
+
+    [Fact]
+    public async Task Apply_GallerySources_ReportsAFailedAddAsAFailure()
+    {
+        UseDisposableNexus2Dir();
+        _reader.ConfigDir = Path.Combine(_tempDir, "other-appdata");
+        GalleryUserAccess.TestRunner = (_, _, _) => throw new UnauthorizedAccessException("user cannot read the file");
+
+        var res = await PostApply(new[] { "gallerySources" }, false);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        var result = doc.RootElement.GetProperty("results")[0];
+        Assert.Equal("failed", result.GetProperty("status").GetString());
+        Assert.Equal("photos-failed", result.GetProperty("detail").GetString());
+        Assert.Empty(_factory.Services.GetRequiredService<GalleryLibrary>().ListSources());
+    }
+
+    [Fact]
+    public async Task Apply_GallerySources_FailsWhenTheUsersPicturesFolderIsUnknown()
+    {
+        UseDisposableNexus2Dir();
+        GalleryUserAccess.TestPicturesFolder = () => null;
+
+        var res = await PostApply(new[] { "gallerySources" }, false);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        var result = doc.RootElement.GetProperty("results")[0];
+        Assert.Equal("failed", result.GetProperty("status").GetString());
+        Assert.Equal("photos-failed", result.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public void PickQSeriesDeviceId_PrefersTheQ60AndIgnoresOtherDevices()
+    {
+        var fan = new Nexus.Service.Models.Cooling.FanChannel { Id = "mb:fan1", DeviceId = null };
+        var q80 = new Nexus.Service.Models.Cooling.FanChannel { Id = "qseries:B:pump", DeviceId = "qseries:B", DeviceName = "HYTE Q80" };
+        var q60 = new Nexus.Service.Models.Cooling.FanChannel { Id = "qseries:A:pump", DeviceId = "qseries:A", DeviceName = "My loop", OriginalDeviceName = "HYTE Q60" };
+
+        Assert.Equal("qseries:A", Nexus2MigrationService.PickQSeriesDeviceId(new[] { fan, q80, q60 }));
+        Assert.Equal("qseries:B", Nexus2MigrationService.PickQSeriesDeviceId(new[] { fan, q80 }));
+        Assert.Null(Nexus2MigrationService.PickQSeriesDeviceId(new[] { fan }));
+    }
+
+    [Fact]
+    public void CopyIntoFolder_ReusesOnlyAByteIdenticalCopy()
+    {
+        var folder = Path.Combine(_tempDir, "copies");
+        Directory.CreateDirectory(folder);
+        var a = Path.Combine(_tempDir, "a", "IMG.jpg");
+        var b = Path.Combine(_tempDir, "b", "IMG.jpg");
+        Directory.CreateDirectory(Path.GetDirectoryName(a)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(b)!);
+        File.WriteAllBytes(a, new byte[] { 1, 2, 3 });
+        File.WriteAllBytes(b, new byte[] { 1, 2, 4 });
+
+        var first = Nexus2MigrationService.CopyIntoFolder(a, folder);
+        var again = Nexus2MigrationService.CopyIntoFolder(a, folder);
+        var other = Nexus2MigrationService.CopyIntoFolder(b, folder);
+
+        Assert.Equal(first, again);
+        Assert.Equal(Path.Combine(folder, "IMG (2).jpg"), other);
+        Assert.Equal(new byte[] { 1, 2, 4 }, File.ReadAllBytes(other));
     }
 
     [Fact]

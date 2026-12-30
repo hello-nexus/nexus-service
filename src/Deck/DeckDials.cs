@@ -34,6 +34,13 @@ public static class DeckDials
         {
             yield return new DeckAction { Type = "monitoring", Press = action.Press };
         }
+        if (action is { Type: DeckDialTypes.Media })
+        {
+            yield return MediaAction("right")!;
+            yield return MediaAction("left")!;
+            yield return MediaAction("push")!;
+            yield break;
+        }
         if (action is null || action.Type != "custom")
         {
             yield break;
@@ -55,6 +62,17 @@ public static class DeckDials
             yield return action.Touch;
         }
     }
+
+    /// <summary>The key action a media dial runs for a turn ("right", "left") or a press ("push"); null for anything else.</summary>
+    public static DeckAction? MediaAction(string kind) => kind switch
+    {
+        "right" => SystemOp("mediaNext"),
+        "left" => SystemOp("mediaPrev"),
+        "push" => SystemOp("mediaPlayPause"),
+        _ => null,
+    };
+
+    private static DeckAction SystemOp(string op) => new() { Type = "system", SystemAction = new DeckSystemAction { Op = op } };
 
     /// <summary>Every key action reachable from the dials.</summary>
     public static IEnumerable<DeckAction> AllActions(IEnumerable<DeckDial>? dials)
