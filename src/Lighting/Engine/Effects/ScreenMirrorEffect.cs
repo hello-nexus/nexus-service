@@ -11,7 +11,7 @@ using Silk.NET.OpenGL;
 
 namespace Nexus.Service.Lighting.Engine.Effects;
 
-public sealed class ScreenMirrorEffect : IEffect
+public sealed class ScreenMirrorEffect : IEffect, IContentPendingEffect
 {
     public string Name => "screen";
     private readonly string _monitorId;
@@ -22,6 +22,7 @@ public sealed class ScreenMirrorEffect : IEffect
     private byte[]? _latestFrame;
     private int _captureW, _captureH;
     private bool _started;
+    private volatile bool _placeholder = true;
 #if WINDOWS
     private bool _hasFrame;
     private int _frameCount, _acquireHits;
@@ -48,8 +49,12 @@ public sealed class ScreenMirrorEffect : IEffect
     private Capture.DxgiScreenCapture? _dxgi;
 #endif
 
+    /// <summary>True while the last frame was the stand-in fill or the reactive glow is still compiling.</summary>
+    public bool ContentPending => _placeholder || (_postProcess.Reactive && _glow is { IsRenderPending: true });
+
     public void RenderFrame(CanvasBuffer canvas, double tickMs)
     {
+        _placeholder = false;
         if (!_started)
         {
             EnsureStarted(canvas.Width, canvas.Height);
@@ -64,6 +69,7 @@ public sealed class ScreenMirrorEffect : IEffect
             if (helperFrame is null || helperW <= 0 || helperH <= 0)
             {
                 canvas.Fill(20, 20, 24);
+                _placeholder = true;
                 return;
             }
             BlitToCanvas(canvas, helperFrame, helperW, helperH);
@@ -122,6 +128,7 @@ public sealed class ScreenMirrorEffect : IEffect
                 return;
             }
             canvas.Fill(20, 20, 24);
+            _placeholder = true;
             return;
         }
 #endif
@@ -130,7 +137,7 @@ public sealed class ScreenMirrorEffect : IEffect
         lock (_frameLock)
         { frame = _latestFrame; fw = _captureW; fh = _captureH; }
         if (frame is null)
-        { canvas.Fill(20, 20, 24); return; }
+        { canvas.Fill(20, 20, 24); _placeholder = true; return; }
         BlitToCanvas(canvas, frame, fw, fh);
         if (_postProcess.Reactive && _glow is not null)
         {

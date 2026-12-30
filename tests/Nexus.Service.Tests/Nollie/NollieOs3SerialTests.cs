@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Lighting;
@@ -431,7 +432,7 @@ public class NollieOs3SerialTests : IDisposable
 
     /// <summary>A board that stops reading blocks only its own sender: the frame writer, other Nollies and the detach go on.</summary>
     [Fact]
-    public void A_stalled_serial_board_delays_neither_other_controllers_nor_its_detach()
+    public async Task A_stalled_serial_board_delays_neither_other_controllers_nor_its_detach()
     {
         var link = new FakeLink("COM6", CustomerSerial);
         link.Block();
@@ -458,19 +459,19 @@ public class NollieOs3SerialTests : IDisposable
                 }
             }
         });
-        Assert.True(ticks.Wait(Bound));
+        await ticks.WaitAsync(Bound);
         Assert.Equal(20, hid.Writes.Count);
         Assert.Empty(link.Writes);
 
         var detach = System.Threading.Tasks.Task.Run(() => hub.Detach(stalled.DeviceId));
-        Assert.True(detach.Wait(Bound));
+        await detach.WaitAsync(Bound);
         Assert.False(stalled.IsAttached);
         Assert.False(stalled.SendLatch());
         Assert.False(link.Disposed);
         Assert.True(hub.IsClosing("COM6"));
 
         link.ReleaseDispose();
-        Assert.True(stalled.Closed.Wait(Bound));
+        await stalled.Closed.WaitAsync(Bound);
         Assert.True(link.Disposed);
         Assert.False(hub.IsClosing("COM6"));
     }
@@ -720,7 +721,7 @@ public class NollieOs3SerialTests : IDisposable
     }
 
     [Fact]
-    public void A_board_detached_for_failed_writes_is_not_reopened_until_its_port_has_closed()
+    public async Task A_board_detached_for_failed_writes_is_not_reopened_until_its_port_has_closed()
     {
         PlugOs3Eight();
         var link = new FakeLink("COM6", CustomerSerial) { WriteResult = false };
@@ -746,7 +747,7 @@ public class NollieOs3SerialTests : IDisposable
         Assert.Empty(_hub.Controllers);
 
         link.ReleaseDispose();
-        Assert.True(c.Closed.Wait(Bound));
+        await c.Closed.WaitAsync(Bound);
         worker.Tick();
         Assert.Equal("COM6", Assert.Single(_hub.Controllers).Path);
         Assert.True(_ports.Links.ContainsKey("COM6"));
@@ -819,7 +820,7 @@ public class NollieOs3SerialTests : IDisposable
     // ── Hub close tracking ──
 
     [Fact]
-    public void A_pending_close_leaves_the_closing_list_once_it_finishes_with_no_lookup()
+    public async Task A_pending_close_leaves_the_closing_list_once_it_finishes_with_no_lookup()
     {
         using var hub = new NollieHub();
         var link = new FakeLink("COM6", CustomerSerial);
@@ -830,12 +831,12 @@ public class NollieOs3SerialTests : IDisposable
         Assert.Equal(1, hub.ClosingCount);
 
         link.ReleaseDispose();
-        Assert.True(c.Closed.Wait(Bound));
+        await c.Closed.WaitAsync(Bound);
         Assert.True(SpinWait.SpinUntil(() => hub.ClosingCount == 0, Bound));
     }
 
     [Fact]
-    public void Disposing_the_hub_clears_pending_closes()
+    public async Task Disposing_the_hub_clears_pending_closes()
     {
         var hub = new NollieHub();
         var link = new FakeLink("COM6", CustomerSerial);
@@ -848,11 +849,11 @@ public class NollieOs3SerialTests : IDisposable
         hub.Dispose();
         Assert.Equal(0, hub.ClosingCount);
         link.ReleaseDispose();
-        Assert.True(c.Closed.Wait(Bound));
+        await c.Closed.WaitAsync(Bound);
     }
 
     [Fact]
-    public void A_close_still_pending_past_the_bound_is_logged_once()
+    public async Task A_close_still_pending_past_the_bound_is_logged_once()
     {
         using var hub = new NollieHub(TimeSpan.FromMilliseconds(1));
         var link = new FakeLink("COM-hung", CustomerSerial);
@@ -875,7 +876,7 @@ public class NollieOs3SerialTests : IDisposable
             Assert.True(hub.IsClosing("COM-hung"));
 
             link.ReleaseDispose();
-            Assert.True(c.Closed.Wait(Bound));
+            await c.Closed.WaitAsync(Bound);
             Assert.True(SpinWait.SpinUntil(() => hub.ClosingCount == 0, Bound));
         }
         finally

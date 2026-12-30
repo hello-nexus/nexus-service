@@ -11,9 +11,10 @@ public enum IbpPeripheralKind
 }
 
 /// <summary>
-/// Wire dialects the iBUYPOWER keyboards and mice speak. All four stream a
-/// full frame through HID feature reports (report id in byte 0); they differ
-/// in header, report length and how many reports a frame spans.
+/// Wire dialects the iBUYPOWER keyboards and mice speak. Each streams a full
+/// frame as HID reports (report id in byte 0), feature reports except an MK11
+/// whose descriptor offers only an output report; they differ in header,
+/// report length and how many reports a frame spans.
 /// </summary>
 public enum IbpWireFormat
 {
@@ -25,6 +26,15 @@ public enum IbpWireFormat
     Mk9,
     /// <summary>MEK 4: one 382-byte report, <c>08 0A 7A 01</c>, 126 wire slots.</summary>
     Mek4,
+    /// <summary>MK11: seven 64-byte reports, 19 LEDs each, <c>04 B1 00 00 &lt;seq&gt;</c>, 126 wire slots.</summary>
+    Mk11,
+}
+
+/// <summary>How frames reach the opened collection: HID feature reports or interrupt-OUT output reports.</summary>
+public enum IbpReportTransport
+{
+    Feature,
+    Output,
 }
 
 /// <summary>One physical LED: its position on the model's board grid and the slot it occupies on the wire.</summary>
@@ -38,7 +48,8 @@ public readonly record struct IbpLed(int Column, int Row, int WireSlot);
 public sealed class IbpPeripheralModel
 {
     public IbpPeripheralModel(string id, string name, IbpPeripheralKind kind, int productId, IbpWireFormat wire,
-        int reportLength, int wireSlots, int gridWidth, int gridHeight, IbpLed[] leds)
+        int reportLength, int wireSlots, int gridWidth, int gridHeight, IbpLed[] leds,
+        int maxFrameRateHz = 0, bool rateCapPicker = false, bool staticOnly = false)
     {
         Id = id;
         Name = name;
@@ -50,6 +61,9 @@ public sealed class IbpPeripheralModel
         GridWidth = gridWidth;
         GridHeight = gridHeight;
         Leds = leds;
+        MaxFrameRateHz = maxFrameRateHz;
+        RateCapPicker = rateCapPicker;
+        StaticOnly = staticOnly;
     }
 
     /// <summary>Stable slug used in device ids ("km7-keyboard").</summary>
@@ -75,17 +89,30 @@ public sealed class IbpPeripheralModel
     public string HandlerId => Kind == IbpPeripheralKind.Keyboard ? IbpPeripheralProtocol.KeyboardHandlerId : IbpPeripheralProtocol.MouseHandlerId;
 
     /// <summary>Reports one frame spans.</summary>
-    public int ReportCount => Wire == IbpWireFormat.ChimeraKeyboard ? IbpPeripheralProtocol.ChimeraKeyboardReports : 1;
+    public int ReportCount => Wire switch
+    {
+        IbpWireFormat.ChimeraKeyboard => IbpPeripheralProtocol.ChimeraKeyboardReports,
+        IbpWireFormat.Mk11 => IbpPeripheralProtocol.Mk11Reports,
+        _ => 1,
+    };
 
     /// <summary>Bytes one encoded frame occupies (<see cref="ReportCount"/> × <see cref="ReportLength"/>).</summary>
     public int FrameBytes => ReportCount * ReportLength;
 
-    /// <summary>
-    /// Ceiling on lighting frames per second sent to this model; 0 leaves the
-    /// writer's own tick rate in charge. The MEK 4 drops keystrokes while
-    /// Nexus Control streams faster than this.
-    /// </summary>
-    public int MaxFrameRateHz => Wire == IbpWireFormat.Mek4 ? IbpPeripheralProtocol.Mek4MaxFrameRateHz : 0;
+    /// <summary>Ceiling on lighting frames per second sent to this model; 0 leaves the writer's own tick rate in charge.</summary>
+    public int MaxFrameRateHz { get; }
+
+    /// <summary>True when Customize device offers the Frame cap picker, up to <see cref="MaxFrameRateHz"/>.</summary>
+    public bool RateCapPicker { get; }
+
+    /// <summary>True when the model shows one paused frame of an animated look instead of streaming it, rewritten only when the look or its settings change.</summary>
+    public bool StaticOnly { get; }
+
+    /// <summary>The MK11 spec leaves the report type open, so an output report of <see cref="ReportLength"/> on <see cref="IbpPeripheralProtocol.ReportIdMk11"/> is accepted too.</summary>
+    public bool AcceptsOutputReport => Wire == IbpWireFormat.Mk11;
+
+    /// <summary>True when an unchanged frame is not resent: the MEK 4 holds the last frame with no keepalive (seen on T1), and every write costs it typing.</summary>
+    public bool SendsOnlyOnChange => MaxFrameRateHz > 0 || StaticOnly;
 
     /// <summary>Stock per-LED positions on the unit square, in frame order.</summary>
     public (float[] U, float[] V) ComputeUv()
@@ -107,7 +134,8 @@ public sealed class IbpPeripheralModel
 /// <see cref="IbpPeripheralHub"/> owns the HID handles. Transcribed from the
 /// Nexus 2 LightDancing controllers (RedragonKeeb / RedragonMouse /
 /// RedragonKM10* / MK9 / MK9Pro / RedragonMK4): report headers, LED grids and
-/// wire-slot order are byte-for-byte theirs.
+/// wire-slot order are byte-for-byte theirs. The MK11 follows the vendor's
+/// MK11 streaming-mode spec.
 /// </summary>
 public static class IbpPeripheralProtocol
 {
@@ -133,9 +161,15 @@ public static class IbpPeripheralProtocol
     public const int Mk9ColorOffset = 8;
 
     public const int Mek4ReportLength = 382;
-    public const int Mek4MaxFrameRateHz = 15;
     public const int Mek4WireSlots = 126;
     public const int Mek4ColorOffset = 4;
+
+    public const byte ReportIdMk11 = 0x04;
+    public const int Mk11ReportLength = 64;
+    public const int Mk11Reports = 7;
+    public const int Mk11LedsPerReport = 19;
+    public const int Mk11ColorOffset = 5;
+    public const int Mk11WireSlots = 126;
 
     // ── Model catalog ──
 
@@ -172,13 +206,38 @@ public static class IbpPeripheralProtocol
     public static readonly IbpPeripheralModel Mek4Keyboard = new(
         "mek4-keyboard", "iBUYPOWER MEK 4 Keyboard", IbpPeripheralKind.Keyboard, 0x0302,
         IbpWireFormat.Mek4, Mek4ReportLength, Mek4WireSlots,
-        gridWidth: 21, gridHeight: 6, Mek4Leds());
+        gridWidth: 21, gridHeight: 6, Mek4Leds(),
+        // Every write costs the firmware about 100 ms and keys typed meanwhile are missed, even at 1 Hz (T1).
+        maxFrameRateHz: 10, staticOnly: true);
+
+    public static readonly IbpPeripheralModel Mk11Keyboard = new(
+        "mk11-keyboard", "iBUYPOWER MK11 Keyboard", IbpPeripheralKind.Keyboard, 0x0306,
+        IbpWireFormat.Mk11, Mk11ReportLength, Mk11WireSlots,
+        gridWidth: 21, gridHeight: 6, Mk11Leds(),
+        // Keystroke tolerance under streaming is unmeasured.
+        maxFrameRateHz: 30, rateCapPicker: true);
 
     public static readonly IReadOnlyList<IbpPeripheralModel> Models = new[]
     {
-        Km7Keyboard, Km10Keyboard, Mk9Keyboard, Mk9ProKeyboard, Mek4Keyboard,
+        Km7Keyboard, Km10Keyboard, Mk9Keyboard, Mk9ProKeyboard, Mek4Keyboard, Mk11Keyboard,
         Km7Mouse, Km10Mouse,
     };
+
+    /// <summary>True when <paramref name="deviceId"/> names a unit of a static-only model, attached or not.</summary>
+    public static bool IsStaticOnlyDeviceId(string deviceId)
+    {
+        if (!deviceId.StartsWith(DeviceIdPrefix, StringComparison.Ordinal)) return false;
+        var rest = deviceId.AsSpan(DeviceIdPrefix.Length);
+        foreach (var m in Models)
+        {
+            if (m.StaticOnly && rest.StartsWith(m.Id, StringComparison.Ordinal)
+                && rest.Length > m.Id.Length && rest[m.Id.Length] == ':')
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     public static IbpPeripheralModel? ForProductId(int productId)
     {
@@ -225,6 +284,9 @@ public static class IbpPeripheralProtocol
         IbpWireFormat.ChimeraMouse => ChimeraMouseColorOffset + wireSlot * 3,
         IbpWireFormat.Mk9 => Mk9ColorOffset + wireSlot * 3,
         IbpWireFormat.Mek4 => Mek4ColorOffset + wireSlot * 3,
+        IbpWireFormat.Mk11 =>
+            (wireSlot / Mk11LedsPerReport) * Mk11ReportLength
+            + Mk11ColorOffset + (wireSlot % Mk11LedsPerReport) * 3,
         _ => throw new ArgumentOutOfRangeException(nameof(model)),
     };
 
@@ -260,15 +322,25 @@ public static class IbpPeripheralProtocol
                 frame[2] = 0x7A;
                 frame[3] = 0x01;
                 break;
+            case IbpWireFormat.Mk11:
+                // Byte 2 (effect index) and byte 3 (reserved) stay zero.
+                for (var r = 0; r < Mk11Reports; r++)
+                {
+                    var report = frame.Slice(r * Mk11ReportLength, Mk11ReportLength);
+                    report[0] = ReportIdMk11;
+                    report[1] = 0xB1;
+                    report[4] = (byte)r;
+                }
+                break;
         }
     }
 
     // ── Mode switching ──
 
     /// <summary>
-    /// Feature report that hands the LEDs to the host before the first
+    /// Report that hands the LEDs to the host before the first
     /// streamed frame, or null when the model switches on the first frame by
-    /// itself (MK9, MEK 4).
+    /// itself (MK9, MEK 4, MK11).
     /// </summary>
     public static byte[]? SoftwareModeReport(IbpPeripheralModel model) => model.Wire switch
     {
@@ -278,8 +350,9 @@ public static class IbpPeripheralProtocol
     };
 
     /// <summary>
-    /// Feature report that returns the LEDs to the onboard animation once
-    /// streaming stops, or null when the firmware has no such command (MK9).
+    /// Report that returns the LEDs to the onboard animation once
+    /// streaming stops, or null when the firmware has no such command (MK9) or
+    /// its spec documents none (MK11).
     /// </summary>
     public static byte[]? FirmwareModeReport(IbpPeripheralModel model) => model.Wire switch
     {
@@ -367,6 +440,22 @@ public static class IbpPeripheralProtocol
             leds[slot] = new IbpLed(slot / 6, slot % 6, slot);
         }
         return leds;
+    }
+
+    // MK11: one wire slot per grid cell, row-major. Slots with no key on the
+    // ANSI board stay black and out of frame order: the spec's keyless slots
+    // plus its ISO/JIS-only keys EUR_K42, EUR_K45 and JAP_1_K56.
+    // The knob and the four indicator LEDs have no slot.
+    private static IbpLed[] Mk11Leds()
+    {
+        int[] empty = { 1, 17, 18, 19, 20, 75, 77, 78, 79, 83, 85, 96, 98, 100, 108, 109, 110, 112, 113, 114, 123, 125 };
+        var leds = new List<IbpLed>(Mk11WireSlots - empty.Length);
+        for (var slot = 0; slot < Mk11WireSlots; slot++)
+        {
+            if (Array.IndexOf(empty, slot) >= 0) continue;
+            leds.Add(new IbpLed(slot % 21, slot / 21, slot));
+        }
+        return leds.ToArray();
     }
 
     private static IbpLed[] Sequential((int C, int R)[] cells)

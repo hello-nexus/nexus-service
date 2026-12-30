@@ -263,6 +263,7 @@ public static class LightingDevicesCatalog
         Native("iBUYPOWER", "MK9 Keyboard",         "keyboard", "0x3402", "0x0303"),
         Native("iBUYPOWER", "MK9 Pro Keyboard",     "keyboard", "0x3402", "0x0304"),
         Native("iBUYPOWER", "MEK 4 Keyboard",       "keyboard", "0x3402", "0x0302"),
+        Native("iBUYPOWER", "MK11 Keyboard",        "keyboard", "0x3402", "0x0306"),
 
         // Lian Li - PIDs from src/Peripherals/LianLi*, Strimer, Galahad2, LianLiTl,
         // LianLiWireless. SL/TL-LCD are the fan-mounted LCD screens.
@@ -394,6 +395,7 @@ public static class LightingDevicesCatalog
         Native("ASUS",       "ROG Ryujin II",       "aio",      "0x0B05", "0x1988", screen: false, rgb: false),
         Native("ASUS",       "ROG STRIX LC III LCD","aio",      "0x0B05", "0x1B4F", screen: true, rgb: false),
         Native("Lian Li",    "Universal Screen 8.8","light",    "0x1CBE", "0xA088", screen: true, rgb: false),
+        Native("Lian Li",    "9.2 LCD Kit",         "light",    "0x1CBE", "0xA092", screen: true, rgb: false),
         Native("ASUS",       "ROG Crosshair X870E Glacial LCD", "light", "0x0B05", "0x1D93", screen: true, rgb: false),
         Native("DeepCool",   "Mystique",            "aio",      "0x3633", "0x0009", screen: true, rgb: false),
 
