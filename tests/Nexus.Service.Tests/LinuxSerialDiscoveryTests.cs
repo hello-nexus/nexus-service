@@ -124,6 +124,7 @@ public class LinuxSerialDiscoveryTests
     }
 
     [UnprivilegedUnixFact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     public void Strict_FindIn_throws_on_an_unreadable_id_where_the_lenient_one_drops_the_port()
     {
         using var t = new TempDir();
