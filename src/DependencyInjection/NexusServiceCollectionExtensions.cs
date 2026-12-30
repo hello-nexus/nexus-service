@@ -1026,10 +1026,12 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Lighting.SmartHubLightingFrameWriter>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Lighting.SmartHubLightingFrameWriter>());
 
-        // Nollie: multi-channel ARGB controllers driven natively over HID.
-        // Several attach at once, so the hub holds a set. Channels are always
-        // resizable - the protocol reports no LED count.
+        // Nollie: multi-channel ARGB controllers driven natively over HID, or
+        // over the CDC serial port on NollieOS 3 firmware. Several attach at
+        // once, so the hub holds a set. Channels are always resizable - the
+        // protocol reports no LED count.
         services.AddSingleton<Nexus.Service.Peripherals.Nollie.NollieHub>();
+        services.AddSingleton<Nexus.Service.Peripherals.Nollie.INollieSerialPorts, Nexus.Service.Peripherals.Nollie.NollieSerialPorts>();
         services.AddSingleton<Nexus.Service.Lighting.NollieLightingDeviceProvider>();
         services.AddSingleton<Nexus.Service.Lighting.ILightingFrameContributor>(
             sp => sp.GetRequiredService<Nexus.Service.Lighting.NollieLightingDeviceProvider>());

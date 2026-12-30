@@ -62,7 +62,10 @@ public static class PresetDeckBundle
     }
 
     /// <summary>Uploaded image ids shown by page icons, inline widget decks and the bundled deck presets.</summary>
-    public static IEnumerable<string> ImageIds(PresetPackageManifest manifest, IReadOnlyList<PanelLayoutDto?> layouts)
+    public static IEnumerable<string> ImageIds(PresetPackageManifest manifest, IReadOnlyList<PanelLayoutDto?> layouts) =>
+        ImageIds((manifest.DeckPresets ?? []).Select(p => p.Deck), layouts);
+
+    public static IEnumerable<string> ImageIds(IEnumerable<DeckConfig> presetDecks, IReadOnlyList<PanelLayoutDto?> layouts)
     {
         var pageIcons = layouts
             .SelectMany(l => l?.Pages ?? [])
@@ -71,7 +74,7 @@ public static class PresetDeckBundle
         var decks = DeckWidgets(layouts)
             .Select(DeckLayoutPolicy.ReadDeckConfig)
             .OfType<DeckConfig>()
-            .Concat((manifest.DeckPresets ?? []).Select(p => p.Deck));
+            .Concat(presetDecks);
         return pageIcons.Concat(decks.SelectMany(DeckPresetPackage.ImageIconIds)).Distinct(StringComparer.Ordinal).ToList();
     }
 

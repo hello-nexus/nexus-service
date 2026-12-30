@@ -570,6 +570,8 @@ public static class OpenRgbZoneSupport
         {
             board.Zones.Add(new RgbZone { Name = z.Name, ZoneType = z.ZoneType, LedCount = z.LedCount, LedsMin = z.LedsMin, LedsMax = z.LedsMax, Flags = z.Flags });
         }
+        // A Linux i2c board excluded after its keys moved is keyed by its bus-less id.
+        board.DropsBusNumber = OpenRgbSmbusIds.BuslessId(board) == key;
         return IsSplitMotherboard(board) && board.StableId == key ? board : null;
     }
 
