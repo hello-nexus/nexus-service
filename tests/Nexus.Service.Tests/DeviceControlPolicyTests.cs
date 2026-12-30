@@ -60,6 +60,7 @@ public class DeviceControlPolicyTests
     [InlineData("lianli-hydroshift-lcd")]
     [InlineData("lianli-galahad2-lcd")]
     [InlineData("lianli-screen88")]
+    [InlineData("lianli-screen92")]
     [InlineData("lianli-hydroshift2")]
     [InlineData("lianli-hydroshift2-curve")]
     [InlineData("lianli-edge-hub-adv")]

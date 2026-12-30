@@ -43,6 +43,9 @@ internal static class DesktopBrowserCatalog
     {
         "chromium", "chromium-browser", "chromium-freeworld", "ungoogled-chromium",
         "google-chrome", "google-chrome-stable", "brave", "brave-browser",
+        // Brave's own rpm/deb channel links; Brave Origin is a separate package.
+        "brave-browser-stable", "brave-browser-beta", "brave-browser-nightly",
+        "brave-origin", "brave-origin-stable", "brave-origin-beta", "brave-origin-nightly",
         "microsoft-edge", "microsoft-edge-stable", "vivaldi", "vivaldi-stable",
         "thorium-browser", "helium", "yandex-browser", "yandex-browser-stable",
     };
