@@ -1,32 +1,58 @@
+using System.Collections.Concurrent;
 using System.Net;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Nexus.Service.Auth;
+using Nexus.Service.Models.Clipboard;
+using Nexus.Service.Platform.Clipboard.History;
 
 namespace Nexus.Service.Tests.Integration;
 
 /// <summary>
-/// Clipboard history is desktop dashboard only: a LAN caller or a paired phone
-/// session never reaches /clipboard/history*.
+/// Clipboard history is local to this PC: the dashboard and the panels this PC
+/// renders (kiosks, the USB-glass stream host) reach every route on loopback with
+/// the desktop token; a LAN caller or a paired phone session never reaches one.
 /// </summary>
-public sealed class ClipboardHistoryAccessTests : IClassFixture<NexusAppFactory>
+public sealed class ClipboardHistoryAccessTests : IClassFixture<ClipboardHistoryAccessTests.RecordingHostFactory>
 {
-    private readonly NexusAppFactory _factory;
+    private readonly RecordingHostFactory _factory;
 
-    public ClipboardHistoryAccessTests(NexusAppFactory factory) => _factory = factory;
+    public ClipboardHistoryAccessTests(RecordingHostFactory factory)
+    {
+        _factory = factory;
+        _factory.History.Calls.Clear();
+    }
 
     private string Token => _factory.Services.GetRequiredService<TokenService>().Token;
 
-    [Theory]
-    [InlineData("GET", "/clipboard/history")]
-    [InlineData("GET", "/clipboard/history/abc/thumbnail")]
-    [InlineData("POST", "/clipboard/history/abc/copy")]
-    [InlineData("DELETE", "/clipboard/history/abc")]
-    [InlineData("DELETE", "/clipboard/history")]
-    [InlineData("PUT", "/clipboard/history/paused")]
-    public async Task A_lan_caller_with_the_desktop_token_gets_404(string method, string path)
+    public static TheoryData<string, string, string> Routes => new()
     {
+        { "GET", "/clipboard/history", "get" },
+        { "GET", "/clipboard/history/abc/thumbnail", "thumbnail abc" },
+        { "POST", "/clipboard/history/abc/copy", "copy abc" },
+        { "DELETE", "/clipboard/history/abc", "remove abc" },
+        { "DELETE", "/clipboard/history", "clear" },
+        { "PUT", "/clipboard/history/paused", "paused True" },
+    };
+
+    private static HttpRequestMessage Request(string method, string path)
+    {
+        var req = new HttpRequestMessage(new HttpMethod(method), path);
+        if (method == "PUT")
+        {
+            req.Content = new StringContent("""{"paused":true}""", System.Text.Encoding.UTF8, "application/json");
+        }
+        return req;
+    }
+
+    [Theory]
+    [MemberData(nameof(Routes))]
+    public async Task A_lan_caller_with_the_desktop_token_gets_404_and_never_reaches_the_history(string method, string path, string _)
+    {
+        // A raw context: the HttpClient path cannot set the remote address.
         var ctx = await _factory.Server.SendAsync(c =>
         {
             c.Request.Method = method;
@@ -36,40 +62,98 @@ public sealed class ClipboardHistoryAccessTests : IClassFixture<NexusAppFactory>
         });
 
         Assert.Equal(StatusCodes.Status404NotFound, ctx.Response.StatusCode);
+        Assert.Empty(_factory.History.Calls);
     }
 
     [Theory]
-    [InlineData("GET", "/clipboard/history")]
-    [InlineData("GET", "/clipboard/history/abc/thumbnail")]
-    [InlineData("POST", "/clipboard/history/abc/copy")]
-    [InlineData("DELETE", "/clipboard/history/abc")]
-    [InlineData("DELETE", "/clipboard/history")]
-    [InlineData("PUT", "/clipboard/history/paused")]
-    public async Task A_paired_phone_session_is_refused(string method, string path)
+    [MemberData(nameof(Routes))]
+    public async Task A_paired_phone_session_is_refused_and_never_reaches_the_history(string method, string path, string _)
     {
         using var phone = TestPhoneSession.CreateClient(_factory);
-        using var req = new HttpRequestMessage(new HttpMethod(method), path);
-        if (method == "PUT")
-        {
-            req.Content = new StringContent("""{"paused":true}""", System.Text.Encoding.UTF8, "application/json");
-        }
 
+        using var req = Request(method, path);
         var res = await phone.SendAsync(req);
 
         Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+        Assert.Empty(_factory.History.Calls);
     }
 
-    [Fact]
-    public async Task The_desktop_dashboard_on_loopback_still_reads_the_history()
+    [Theory]
+    [MemberData(nameof(Routes))]
+    public async Task A_loopback_caller_without_the_desktop_token_never_reaches_the_history(string method, string path, string _)
     {
-        var ctx = await _factory.Server.SendAsync(c =>
-        {
-            c.Request.Method = "GET";
-            c.Request.Path = "/clipboard/history";
-            c.Request.Headers.Authorization = "Bearer " + Token;
-            c.Connection.RemoteIpAddress = IPAddress.Loopback;
-        });
+        using var anon = _factory.CreateClient();
 
-        Assert.Equal(StatusCodes.Status200OK, ctx.Response.StatusCode);
+        using var req = Request(method, path);
+        var res = await anon.SendAsync(req);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
+        Assert.Empty(_factory.History.Calls);
+    }
+
+    [Theory]
+    [MemberData(nameof(Routes))]
+    public async Task A_panel_this_pc_renders_reaches_every_route_on_loopback(string method, string path, string call)
+    {
+        using var desktop = _factory.CreateClient();
+        desktop.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token);
+
+        using var req = Request(method, path);
+        var res = await desktop.SendAsync(req);
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal(new[] { call }, _factory.History.Calls.ToArray());
+    }
+
+    /// <summary>The app host with <see cref="IClipboardHistory"/> swapped for a recorder.</summary>
+    public sealed class RecordingHostFactory : NexusAppFactory
+    {
+        public RecordingClipboardHistory History { get; } = new();
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            base.ConfigureWebHost(builder);
+            builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<IClipboardHistory>();
+                services.AddSingleton<IClipboardHistory>(History);
+            });
+        }
+    }
+
+    /// <summary>Records each call the routes make and answers success.</summary>
+    public sealed class RecordingClipboardHistory : IClipboardHistory
+    {
+        public ConcurrentQueue<string> Calls { get; } = new();
+
+        public event Action? Changed { add { } remove { } }
+
+        private static ClipboardHistoryPayload Payload => new() { Supported = true };
+
+        private Task<ClipboardHistoryOutcome> Record(string call)
+        {
+            Calls.Enqueue(call);
+            return Task.FromResult(new ClipboardHistoryOutcome(Payload));
+        }
+
+        public Task<ClipboardHistoryPayload> GetAsync()
+        {
+            Calls.Enqueue("get");
+            return Task.FromResult(Payload);
+        }
+
+        public Task<byte[]?> GetThumbnailAsync(string id)
+        {
+            Calls.Enqueue("thumbnail " + id);
+            return Task.FromResult<byte[]?>(new byte[] { 0x89, 0x50, 0x4E, 0x47 });
+        }
+
+        public Task<ClipboardHistoryOutcome> CopyAsync(string id) => Record("copy " + id);
+
+        public Task<ClipboardHistoryOutcome> RemoveAsync(string id) => Record("remove " + id);
+
+        public Task<ClipboardHistoryOutcome> ClearAsync() => Record("clear");
+
+        public Task<ClipboardHistoryOutcome> SetPausedAsync(bool paused) => Record("paused " + paused);
     }
 }
