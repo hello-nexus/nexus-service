@@ -95,7 +95,7 @@ public sealed class WindowsVirtualCamera : IVirtualCamera
             {
                 ring = _rings.Create(VCamProtocol.DefaultWidth, VCamProtocol.DefaultHeight, VCamProtocol.SlotCount);
                 var writer = new VCamRingWriter(ring.Mapping, VCamProtocol.DefaultWidth, VCamProtocol.DefaultHeight, VCamProtocol.SlotCount);
-                writer.InitializeHeader((uint)Environment.ProcessId, Environment.TickCount64);
+                writer.InitializeHeader((uint)Environment.ProcessId, Nexus.Service.Lifecycle.SystemUptime.BootElapsedMs);
                 decoder = _decoders.Create(format.Codec, format.Width, format.Height);
 
                 // AllUsers needs an elevated or LocalSystem caller (the service
@@ -170,7 +170,7 @@ public sealed class WindowsVirtualCamera : IVirtualCamera
             try
             {
                 if (_decoder!.TryDecode(payload.Span, info.TimestampMs, out var frame)
-                    && _writer!.TryWriteFrame(frame.Data.Span, frame.Width, frame.Height, Environment.TickCount64))
+                    && _writer!.TryWriteFrame(frame.Data.Span, frame.Width, frame.Height, Nexus.Service.Lifecycle.SystemUptime.BootElapsedMs))
                 {
                     _ring!.SignalFrameReady();
                 }
