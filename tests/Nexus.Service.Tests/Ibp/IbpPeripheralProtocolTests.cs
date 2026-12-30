@@ -17,10 +17,10 @@ namespace Nexus.Service.Tests.Ibp;
 public class IbpPeripheralProtocolTests
 {
     [Fact]
-    public void Catalog_has_seven_models_with_unique_pids_on_the_hyte_vid()
+    public void Catalog_has_eight_models_with_unique_pids_on_the_hyte_vid()
     {
         var models = IbpPeripheralProtocol.Models;
-        Assert.Equal(7, models.Count);
+        Assert.Equal(8, models.Count);
         Assert.Equal(models.Count, models.Select(m => m.ProductId).Distinct().Count());
         Assert.Equal(models.Count, models.Select(m => m.Id).Distinct().Count());
         Assert.Equal(0x3402, IbpPeripheralProtocol.VendorId);
@@ -47,6 +47,7 @@ public class IbpPeripheralProtocolTests
     [InlineData(0x0303, IbpPeripheralKind.Keyboard, "mk9-keyboard", 103, 520, 1)]
     [InlineData(0x0304, IbpPeripheralKind.Keyboard, "mk9pro-keyboard", 103, 520, 1)]
     [InlineData(0x0302, IbpPeripheralKind.Keyboard, "mek4-keyboard", 126, 382, 1)]
+    [InlineData(0x0306, IbpPeripheralKind.Keyboard, "mk11-keyboard", 107, 64, 7)]
     public void Model_identity_led_count_and_report_shape(int pid, IbpPeripheralKind kind, string id, int leds, int reportLength, int reports)
     {
         var m = IbpPeripheralProtocol.ForProductId(pid)!;
@@ -158,6 +159,52 @@ public class IbpPeripheralProtocolTests
     }
 
     [Fact]
+    public void Mk11_frame_is_seven_reports_of_nineteen_row_major_slots()
+    {
+        var m = IbpPeripheralProtocol.Mk11Keyboard;
+        var leds = Ramp(m.LedCount);
+        var frame = new byte[m.FrameBytes];
+        IbpPeripheralProtocol.EncodeFrame(m, leds, frame);
+        Assert.Equal(7 * 64, frame.Length);
+        for (var r = 0; r < 7; r++)
+        {
+            var report = frame.AsSpan(r * 64, 64);
+            Assert.Equal(new byte[] { 0x04, 0xB1, 0x00, 0x00, (byte)r }, report.Slice(0, 5).ToArray());
+            Assert.Equal(0, report[62]);
+            Assert.Equal(0, report[63]);
+        }
+
+        // Slots the spec leaves keyless: out of frame order, streamed black.
+        var gaps = new[] { 1, 17, 18, 19, 20, 77, 78, 79, 83, 98, 100, 108, 109, 110, 112, 113, 114, 123, 125 };
+        foreach (var slot in gaps)
+        {
+            Assert.DoesNotContain(m.Leds, l => l.WireSlot == slot);
+            Assert.All(frame.AsSpan(SlotOffset(slot), 3).ToArray(), b => Assert.Equal(0, b));
+        }
+
+        // Spec key names at their slots: ESC 0, F1 2, PAUSE 16, SWUNG 21, KP_MINS 41,
+        // TAB 42, KP_PLUS 62, RETURN 76, KP_ENTR 104, SPACE 111, ALT_R 115, KP_DEL 124.
+        (int Slot, int Col, int Row)[] keys =
+        {
+            (0, 0, 0), (2, 2, 0), (16, 16, 0), (21, 0, 1), (41, 20, 1), (42, 0, 2),
+            (62, 20, 2), (76, 13, 3), (104, 20, 4), (111, 6, 5), (115, 10, 5), (124, 19, 5),
+        };
+        foreach (var (slot, col, row) in keys)
+        {
+            var i = m.Leds.ToList().FindIndex(l => l.WireSlot == slot);
+            Assert.Equal(new IbpLed(col, row, slot), m.Leds[i]);
+            AssertColor(frame, SlotOffset(slot), leds[i]);
+        }
+
+        // Report 0 ends with slot 18 (bytes 59..61); report 1 starts with slot 19 at byte 5.
+        Assert.Equal(64 + 5, SlotOffset(19));
+        Assert.Equal(59, SlotOffset(18));
+        Assert.Equal(124, m.Leds[^1].WireSlot);
+
+        static int SlotOffset(int slot) => (slot / 19) * 64 + 5 + (slot % 19) * 3;
+    }
+
+    [Fact]
     public void Short_or_long_led_spans_never_corrupt_the_header()
     {
         var m = IbpPeripheralProtocol.Km7Keyboard;
@@ -193,6 +240,9 @@ public class IbpPeripheralProtocolTests
         var mek = IbpPeripheralProtocol.FirmwareModeReport(IbpPeripheralProtocol.Mek4Keyboard)!;
         Assert.Equal(382, mek.Length);
         Assert.Equal(new byte[] { 0x08, 0xF9, 0x01 }, mek.AsSpan(0, 3).ToArray());
+
+        Assert.Null(IbpPeripheralProtocol.SoftwareModeReport(IbpPeripheralProtocol.Mk11Keyboard));
+        Assert.Null(IbpPeripheralProtocol.FirmwareModeReport(IbpPeripheralProtocol.Mk11Keyboard));
     }
 
     [Fact]
