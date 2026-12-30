@@ -233,6 +233,89 @@ public class UniversalScreen88Tests
         Assert.Equal(225, profile.BuildCapabilities().Dpi);
     }
 
+    // ── 8.8 golden output: commands, params and payloads (not timestamps or the clock), from an independent rotation ──
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Screen88_sends_its_connect_sequence_and_frames_byte_for_byte(bool portrait)
+    {
+        var driver = new UniversalScreen88Driver();
+        driver.BindPortrait(() => portrait);
+        var pipe = new GlassPipe();
+
+        driver.Connect(pipe, null);
+
+        using var empty = Nexus.Service.Rendering.RenderKit.NewImage(480, 1920);
+        var overlay = Nexus.Service.Rendering.RenderKit.EncodePng(empty);
+        Assert.Equal(
+            new byte[]
+            {
+                UniversalScreen88Protocol.CommandGetVersion,
+                UniversalScreen88Protocol.CommandStopPlay,
+                UniversalScreen88Protocol.CommandRotate,
+                UniversalScreen88Protocol.CommandSetClock,
+                UniversalScreen88Protocol.CommandStopClock,
+                UniversalScreen88Protocol.CommandPushPng,
+            },
+            pipe.Commands);
+        Assert.Equal(overlay, pipe.Payloads.Single());
+        Assert.Equal(new byte[32], pipe.Params[0]);
+        Assert.Equal(new byte[32], pipe.Params[1]);
+        Assert.Equal(Params(portrait ? UniversalScreen88Protocol.RotatePortrait : UniversalScreen88Protocol.RotateLandscape), pipe.Params[2]);
+        Assert.Equal(new byte[32], pipe.Params[4]);
+        Assert.Equal(Params(BigEndian(overlay.Length)), pipe.Params[5]);
+
+        var (width, height) = portrait ? (480, 1920) : (1920, 480);
+        var frame = Gradient(width, height);
+        pipe.Clear();
+        Assert.True(driver.SendFrame(pipe, null, frame));
+
+        // Landscape turns a quarter clockwise into the native portrait framebuffer; portrait goes as is.
+        var native = new byte[480 * 1920 * 4];
+        for (int ny = 0; ny < 1920; ny++)
+        {
+            for (int nx = 0; nx < 480; nx++)
+            {
+                var src = portrait ? ((ny * 480) + nx) * 4 : (((479 - nx) * 1920) + ny) * 4;
+                frame.AsSpan(src, 4).CopyTo(native.AsSpan(((ny * 480) + nx) * 4));
+            }
+        }
+        using var encoder = new Nexus.Service.Peripherals.JpegPanels.BgraJpegEncoder(480, 1920, 85);
+        var jpeg = encoder.Encode(native).ToArray();
+        Assert.Equal(new[] { UniversalScreen88Protocol.CommandPushJpeg }, pipe.Commands);
+        Assert.Equal(Params(BigEndian(jpeg.Length)), pipe.Params.Single());
+        Assert.Equal(jpeg, pipe.Payloads.Single());
+    }
+
+    private static byte[] Params(params byte[] head)
+    {
+        var all = new byte[32];
+        head.CopyTo(all, 0);
+        return all;
+    }
+
+    private static byte[] BigEndian(int value) =>
+        new[] { (byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value };
+
+    /// <summary>Varies along both axes, so a wrong turn or flip changes the bytes.</summary>
+    private static byte[] Gradient(int width, int height)
+    {
+        var frame = new byte[width * height * 4];
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                var i = ((y * width) + x) * 4;
+                frame[i] = (byte)x;
+                frame[i + 1] = (byte)y;
+                frame[i + 2] = (byte)((x * 7) + (y * 3));
+                frame[i + 3] = 255;
+            }
+        }
+        return frame;
+    }
+
     // ── 9.2 LCD Kit (1CBE:A092): the same protocol on its own native portrait glass ──
 
     [Fact]
