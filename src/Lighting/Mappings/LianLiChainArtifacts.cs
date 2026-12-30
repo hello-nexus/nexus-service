@@ -54,5 +54,6 @@ public static class LianLiChainArtifacts
     }
 
     // 5 decimals matches the packed catalog.
-    private static float Round(float value) => MathF.Round(value, 5);
+    // Scale then round: the digits overload rounds exactly and flips near-ties, changing registered hashes.
+    private static float Round(float value) => MathF.Round(value * 100000f) / 100000f;
 }

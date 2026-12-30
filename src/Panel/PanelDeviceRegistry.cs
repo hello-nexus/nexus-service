@@ -916,7 +916,8 @@ public sealed class PanelDeviceRegistry
             if (!PanelRotation.IsFirmwareRotatedFamily(record.Capabilities?.Family)
                 && PanelRotation.TryResolve(record, patch, out var rotation) && rotation is { } turn)
             {
-                record.Rotation = turn == 0 ? null : turn;
+                // Null follows the glass's default, so a turn away from it is stored even when it is 0.
+                record.Rotation = turn == PanelRotation.DefaultFor(record.Capabilities) ? null : turn;
                 record.Flip180 = null;
                 record.Portrait = null;
             }
@@ -1493,7 +1494,7 @@ public sealed class PanelDeviceRegistry
             Capabilities = r.Capabilities,
             LayoutSlots = r.LayoutSlots,
             // A response clone always carries a number and what the glass supports; neither is a user's choice.
-            Rotation = r.Rotation == 0 ? 0 : null,
+            Rotation = r.Rotation == PanelRotation.DefaultFor(r.Capabilities) ? r.Rotation : null,
             SupportedRotations = r.SupportedRotations,
             RenderWidth = r.RenderWidth,
             RenderHeight = r.RenderHeight,

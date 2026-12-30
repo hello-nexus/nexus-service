@@ -41,7 +41,7 @@ internal sealed class StartupDelayGate
     /// from the first wait.
     /// </summary>
     public void ArmForBootStart(int seconds) =>
-        ArmForBootStart(seconds, TimeSpan.FromMilliseconds(Environment.TickCount64));
+        ArmForBootStart(seconds, TimeSpan.FromMilliseconds(SystemUptime.BootElapsedMs));
 
     internal void ArmForBootStart(int seconds, TimeSpan sinceBoot)
     {

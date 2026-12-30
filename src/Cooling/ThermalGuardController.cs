@@ -202,7 +202,7 @@ public sealed class ThermalGuardController
     /// <summary>Monotonic millisecond clock for the watchdog; tests substitute it.</summary>
     internal Func<long> MonotonicMs { get; set; } = AwakeMs;
 
-    // Must stop while the machine sleeps, or a resume reads as a stall; TickCount64 does not on Windows.
+    // Must stop while the machine sleeps, or a resume reads as a stall.
     internal static long AwakeMs()
     {
 #if WINDOWS

@@ -27,12 +27,14 @@ public readonly record struct ZMatricesTouchReport(byte TrackId, TouchPhase Phas
 /// opening with 0xAE and carrying big-endian coordinates:
 /// v1, 11 bytes: AE track event w h x y.
 /// v2, 16 bytes: AE 5A 02 event track _ w h x y _ xor, where xor covers bytes 0-14.
+/// The LMK100 sends the v2 layout with version byte 03.
 /// </summary>
 public sealed class ZMatricesTouchParser : IPanelTouchDecoder
 {
     private const byte Header = 0xAE;
     private const byte V2Magic = 0x5A;
     private const byte V2Version = 2;
+    private const byte V3Version = 3;
     private const int V1Length = 11;
     private const int V2Length = 16;
 
@@ -100,7 +102,7 @@ public sealed class ZMatricesTouchParser : IPanelTouchDecoder
 
     private static void ParseV2(ReadOnlySpan<byte> p, List<ZMatricesTouchReport> reports)
     {
-        if (p[2] != V2Version)
+        if (p[2] is not (V2Version or V3Version))
         {
             return;
         }
