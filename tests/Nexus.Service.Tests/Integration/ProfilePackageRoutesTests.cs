@@ -77,11 +77,7 @@ public sealed class ProfilePackageRoutesTests : IDisposable
         var imageId = Seed();
         var file = await Export();
 
-        foreach (var library in new[] { "panel-bg", "media", "slv3", "corsair", "deck-images" })
-        {
-            Directory.Delete(Dir(library), recursive: true);
-            Directory.CreateDirectory(Dir(library));
-        }
+        DeleteLibraries();
 
         var res = await Desktop().PostAsync("/profiles/import?replace=true", new ByteArrayContent(file));
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
@@ -109,6 +105,47 @@ public sealed class ProfilePackageRoutesTests : IDisposable
         Assert.True(File.Exists(Path.Combine(Dir("corsair"), corsair, "frame-0000.jpg")));
 
         Assert.NotNull(_factory.Services.GetRequiredService<DeckImageStore>().TryLoad(imageId));
+    }
+
+    [Fact]
+    public async Task NewProfile_CarriesItsDecksImagesAndRemappedIds_WhenDeviceIsPerProfile()
+    {
+        var imageId = Seed();
+        Profiles.SetCategoryShared(ProfileSharing.Device, false);
+        var original = Profiles.ActiveProfileId;
+        var file = await Export();
+        Profiles.RenameProfile(original, "Original");
+        Store.Update(s => s.StreamDeck.Presets = []);
+        DeleteLibraries();
+
+        var id = await ImportAsNew(file);
+        Profiles.SwitchProfile(id);
+
+        var s = Store.Load();
+        var preset = Assert.Single(s.StreamDeck.Presets);
+        Assert.Equal(imageId, preset.Deck.Pages[0].Slots[0].Icon!.Value);
+        Assert.NotNull(_factory.Services.GetRequiredService<DeckImageStore>().TryLoad(imageId));
+        var background = s.PanelDevices[PanelId].BackgroundMediaId!;
+        Assert.NotEqual("bg-live", background);
+        Assert.True(File.Exists(Path.Combine(Dir("panel-bg"), PanelId, background, "media.png")));
+        Assert.NotEqual("light-live", s.Lighting.LastMediaId);
+        Assert.True(File.Exists(Path.Combine(Dir("media"), s.Lighting.LastMediaId, "frames.bin")));
+    }
+
+    // Device is shared by default: every profile holds the live decks, so a new profile's own are replaced on the next flush.
+    [Fact]
+    public async Task NewProfile_TakesTheLiveDecks_WhenDeviceIsShared()
+    {
+        Seed();
+        var original = Profiles.ActiveProfileId;
+        var file = await Export();
+        Profiles.RenameProfile(original, "Original");
+        Store.Update(s => s.StreamDeck.Presets = [new DeckPreset { Id = "mine", Name = "Mine" }]);
+
+        var id = await ImportAsNew(file);
+        Profiles.SwitchProfile(id);
+
+        Assert.Equal("mine", Assert.Single(Store.Load().StreamDeck.Presets).Id);
     }
 
     [Fact]
@@ -274,6 +311,23 @@ public sealed class ProfilePackageRoutesTests : IDisposable
 
     private IEnumerable<string?> LiveKeys(string preset) =>
         Store.Load().StreamDeck.Presets.Single(p => p.Name == preset).Deck.Pages[0].Slots.Select(s => s.Action?.Type);
+
+    private void DeleteLibraries()
+    {
+        foreach (var library in new[] { "panel-bg", "media", "slv3", "corsair", "deck-images" })
+        {
+            Directory.Delete(Dir(library), recursive: true);
+            Directory.CreateDirectory(Dir(library));
+        }
+    }
+
+    private async Task<string> ImportAsNew(byte[] file)
+    {
+        var res = await Desktop().PostAsync("/profiles/import", new ByteArrayContent(file));
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        return doc.RootElement.GetProperty("profile").GetProperty("id").GetString()!;
+    }
 
     private List<string> Items() => Directory.Exists(_factory.Root)
         ? Directory.EnumerateFiles(_factory.Root, "*", SearchOption.AllDirectories)
