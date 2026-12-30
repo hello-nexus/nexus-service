@@ -145,10 +145,11 @@ public sealed class ZMatricesPanelDriver : IBulkPanelDriver
             ? ZMatricesProtocol.EncodeChecksummedBrightnessCommand(percent, rotation: 0)
             : ZMatricesProtocol.EncodeBrightnessCommand(percent));
 
+    // The last picture outlives the pipe: after a reattach a static page renders nothing new, and the
+    // keepalive resend is the only picture that follows picture mode and the backlight frame.
     public void Disconnect(IBulkUsbPipe pipe, IHidDevice? hid)
     {
         _jpeg?.Dispose();
         _jpeg = null;
-        _start = null;
     }
 }

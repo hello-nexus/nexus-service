@@ -107,7 +107,8 @@ public class ZMatricesTouchTests
         Assert.False(ZMatricesTouchParser.TryMapToFrame(new ZMatricesTouchReport(0, TouchPhase.Move, 480, 0, 480, 1280), 1280, 440, out _, out _));
     }
 
-    // Captured off an LMK100 on its pre-1.0.3 firmware, streamed at a half turn, tapped at each corner as its user sees it: the v2 layout with version byte 03.
+    // Captured off an LMK100 before it was flashed to firmware 1.0.3 (both firmwares report bcdDevice 1003), streamed at a
+    // half turn, tapped at each corner as its user sees it: the v2 layout with version byte 03.
     private static readonly byte[] Lmk100TopLeftDown = Convert.FromHexString("AE5A0302000401E00500005004D30597");
     private static readonly byte[] Lmk100TopLeftUp = Convert.FromHexString("AE5A030100BE01E00500005004D3042F");
     private static readonly byte[] Lmk100TopRightDown = Convert.FromHexString("AE5A030200BF01E00500002C002605A1");

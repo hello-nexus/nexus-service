@@ -82,8 +82,9 @@ public class BulkPanelStreamTransportTests
             Assert.True(hub.Attach(pipe, null));
             transport.ApplyBrightness();
 
-            var commands = pipe.PipeWrites.Select(w => Convert.ToHexString(w.Data, 0, 4)).ToArray();
-            Assert.Equal(new[] { "AA2E0501", "AA2E0400" }, commands);
+            // As captured from the vendor app on firmware 1.0.3, with the level at 40.
+            var commands = pipe.PipeWrites.Select(w => Convert.ToHexString(w.Data)).ToArray();
+            Assert.Equal(new[] { "AA2E0501" + new string('0', 74) + "DE00", "AA2E040028" + new string('0', 78) + "2C00" }, commands);
         }
     }
 
@@ -108,11 +109,40 @@ public class BulkPanelStreamTransportTests
         Assert.True(SpinWait.SpinUntil(() =>
         {
             var writes = pipe.Sequence.ToArray();
-            int wake = Array.FindIndex(writes, w => w.Pipe == ZMatricesProtocol.CommandPipe && w.Data[2] == 0x04 && w.Data[4] == 100);
+            int wake = Array.FindIndex(writes, w => w.Pipe == ZMatricesProtocol.CommandPipe && w.Data.Length == 46 && w.Data[2] == 0x04 && w.Data[4] == 100);
             return wake >= 0 && writes.Skip(wake + 1).Any(w => w.Pipe == 0 && w.Data.AsSpan().StartsWith("Start"u8));
         }, 5000));
         var levels = pipe.PipeWrites.Where(w => w.Data[2] == 0x04).Select(w => w.Data[4]).ToArray();
         Assert.Equal(new byte[] { 0, 100 }, levels);
+    }
+
+    [Theory]
+    [InlineData("lmk100")]
+    [InlineData("zmatrices-max-e87")]
+    [InlineData("zmatrices-lcd")]
+    [InlineData("arc")]
+    public void A_replugged_panel_on_a_static_page_gets_a_picture_after_its_backlight(string handlerId)
+    {
+        var model = new[] { ZMatricesModel.Lmk100, ZMatricesModel.MaxE87, ZMatricesModel.GlacierMatrix, ZMatricesModel.Arc }.Single(m => m.HandlerId == handlerId);
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver(model));
+        Assert.True(hub.Attach(new RecordingPipe(), null));
+        using var transport = new BulkPanelStreamTransport(hub, "serial");
+        transport.BindBrightness(() => 40);
+        transport.Open();
+        transport.Write(new byte[hub.FrameBytes]);
+
+        hub.Detach();
+        var pipe = new RecordingPipe();
+        Assert.True(hub.Attach(pipe, null));
+
+        // The page renders nothing after the replug: the picture has to come from the transport itself.
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var writes = pipe.Sequence.ToArray();
+            int backlight = Array.FindIndex(writes, w => w.Pipe == ZMatricesProtocol.CommandPipe && w.Data[2] == 0x04 && w.Data[4] == 40);
+            return backlight >= 0 && writes.Skip(backlight + 1).Any(w => w.Pipe == 0 && w.Data.AsSpan().StartsWith("Start"u8));
+        }, 5000));
+        Assert.Equal(0x05, pipe.Sequence.First().Data[2]);
     }
 
     [Theory]
