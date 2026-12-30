@@ -32,6 +32,87 @@ public class BulkPanelStreamTransportTests
     }
 
     [Fact]
+    public void A_reattached_panel_gets_the_backlight_command_again()
+    {
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver(ZMatricesModel.Lmk100));
+        Assert.True(hub.Attach(new RecordingPipe(), null));
+        using var transport = new BulkPanelStreamTransport(hub, "serial");
+        transport.BindBrightness(() => 40);
+        transport.ApplyBrightness();
+
+        hub.Detach();
+        var pipe = new RecordingPipe();
+        Assert.True(hub.Attach(pipe, null));
+        var frame = new byte[hub.FrameBytes];
+        transport.Write(frame);
+        // An explicit apply skips the re-read delay, so only the sent-attach guard holds the command back.
+        transport.ApplyBrightness();
+
+        var command = Assert.Single(pipe.PipeWrites, w => w.Data[2] == 0x04).Data;
+        Assert.Equal(0, command[3]);
+        Assert.Equal(40, command[4]);
+    }
+
+    [Fact]
+    public void A_static_page_still_re_sends_the_backlight_after_a_reattach()
+    {
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver(ZMatricesModel.Lmk100));
+        Assert.True(hub.Attach(new RecordingPipe(), null));
+        using var transport = new BulkPanelStreamTransport(hub, "serial");
+        transport.BindBrightness(() => 40);
+        transport.ApplyBrightness();
+        transport.Open();
+
+        hub.Detach();
+        var pipe = new RecordingPipe();
+        Assert.True(hub.Attach(pipe, null));
+
+        Assert.True(SpinWait.SpinUntil(() => pipe.PipeWrites.ToArray().Any(w => w.Data[2] == 0x04), 5000));
+    }
+
+    [Theory]
+    [InlineData(true, 100)]
+    [InlineData(false, null)]
+    public void An_unset_backlight_is_sent_only_to_the_lmk100(bool lmk100, int? expected)
+    {
+        var pipe = new RecordingPipe();
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver(lmk100 ? ZMatricesModel.Lmk100 : ZMatricesModel.MaxE87));
+        Assert.True(hub.Attach(pipe, null));
+        using var transport = new BulkPanelStreamTransport(hub, "serial");
+        transport.BindBrightness(() => null);
+
+        transport.ApplyBrightness();
+
+        var sent = pipe.PipeWrites.Where(w => w.Data[2] == 0x04).Select(w => (int?)w.Data[4]).SingleOrDefault();
+        Assert.Equal(expected, sent);
+    }
+
+    [Fact]
+    public void The_hub_reports_each_connection_flip_once()
+    {
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver());
+        var seen = new List<bool>();
+        new BulkPanelDiscovery(hub).ConnectionChanged += () => seen.Add(hub.IsConnected);
+
+        Assert.True(hub.Attach(new RecordingPipe(), null));
+        hub.Renegotiate();
+        hub.Detach();
+        hub.Detach();
+
+        Assert.Equal(new[] { true, false }, seen);
+    }
+
+    [Fact]
+    public void A_throwing_connection_handler_does_not_replace_the_attach_result()
+    {
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver());
+        hub.ConnectionChanged += () => throw new InvalidOperationException("handler");
+
+        Assert.True(hub.Attach(new RecordingPipe(), null));
+        hub.Detach();
+    }
+
+    [Fact]
     public void Panel_without_a_backlight_command_never_gets_one()
     {
         var pipe = new RecordingPipe();

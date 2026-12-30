@@ -710,6 +710,138 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public void An_unplugged_panel_is_unlisted_and_announced_while_its_session_lingers()
+    {
+        var discovery = new PluggableDiscovery(_discovery);
+        _coordinator = new StreamedPanelCoordinator(
+            new[] { discovery }, _store, _registry, _gate,
+            notifyOverlay: null, nowMs: () => _nowMs, notifyPanelChanged: _panelChanges.Add);
+        _discovery.Devices.Add(Device());
+        _coordinator.TickOnce();
+        var panelId = Assert.Single(_coordinator.LivePanelDeviceIds());
+        _panelChanges.Clear();
+
+        discovery.Detach(removed: false);
+
+        Assert.Equal(panelId, Assert.Single(_coordinator.LivePanelDeviceIds()));
+        _panelChanges.Clear();
+
+        discovery.Detach(removed: true);
+
+        Assert.Empty(_coordinator.LivePanelDeviceIds());
+        Assert.Equal(new[] { panelId }, _panelChanges);
+        Assert.Single(_coordinator.GetAssignments().Assignments);
+
+        discovery.Reattach();
+
+        Assert.Equal(panelId, Assert.Single(_coordinator.LivePanelDeviceIds()));
+        Assert.Equal(new[] { panelId, panelId }, _panelChanges);
+    }
+
+    [Theory]
+    [InlineData(false, 40)]
+    [InlineData(true, 0)]
+    public void A_reattached_panel_gets_its_backlight_without_a_frame(bool locked, int expected)
+    {
+        var discovery = new PluggableDiscovery(_discovery);
+        _coordinator = new StreamedPanelCoordinator(
+            new[] { discovery }, _store, _registry, _gate,
+            notifyOverlay: null, nowMs: () => _nowMs, lockState: _lock);
+        _coordinator.FadeRunner.AutoRun = false;
+        _discovery.UseBrightnessTransport = true;
+        _discovery.Devices.Add(Device(dimmable: true));
+        _coordinator.TickOnce();
+        var panelId = Assert.Single(_coordinator.LivePanelDeviceIds());
+        _registry.Patch(panelId, new PanelDevicePatch { LcdBrightness = 40 });
+        if (locked)
+        {
+            _lock.Set(true);
+            _nowMs += 60_000;
+            _coordinator.StepFades();
+        }
+        discovery.Detach(removed: false);
+        var transport = Assert.Single(_discovery.BrightnessTransports);
+        var calls = transport.ApplyCalls;
+
+        discovery.Reattach();
+
+        Assert.Equal(calls + 1, transport.ApplyCalls);
+        Assert.Equal(expected, transport.LastApplied);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_reattach_keeps_the_restore_level_when_a_lock_lands_before_it_is_cleared(bool lockLands)
+    {
+        var discovery = new PluggableDiscovery(_discovery);
+        _coordinator = new StreamedPanelCoordinator(
+            new[] { discovery }, _store, _registry, _gate,
+            notifyOverlay: null, nowMs: () => _nowMs, lockState: _lock);
+        _coordinator.FadeRunner.AutoRun = false;
+        _discovery.UseBrightnessTransport = true;
+        _discovery.Devices.Add(Device(dimmable: true));
+        _coordinator.TickOnce();
+        var panelId = Assert.Single(_coordinator.LivePanelDeviceIds());
+        _registry.SetLockRestoreBrightness(panelId, 60);
+        discovery.Detach(removed: false);
+        if (lockLands)
+        {
+            _coordinator.TestHookBeforeMarkerClear = () => _lock.Set(true);
+        }
+
+        discovery.Reattach();
+
+        Assert.Equal(lockLands ? 60 : null, _registry.Get(panelId)!.LockRestoreBrightness);
+    }
+
+    [Fact]
+    public void A_removal_announced_before_the_detach_writes_nothing_to_the_panel()
+    {
+        var discovery = new PluggableDiscovery(_discovery);
+        _coordinator = new StreamedPanelCoordinator(
+            new[] { discovery }, _store, _registry, _gate, notifyOverlay: null, nowMs: () => _nowMs);
+        _discovery.UseBrightnessTransport = true;
+        _discovery.Devices.Add(Device(dimmable: true));
+        _coordinator.TickOnce();
+        var transport = Assert.Single(_discovery.BrightnessTransports);
+        var calls = transport.ApplyCalls;
+
+        discovery.Remove();
+
+        Assert.Equal(calls, transport.ApplyCalls);
+    }
+
+    private sealed class PluggableDiscovery : IConnectionAwareDiscovery
+    {
+        private readonly FakeDiscovery _inner;
+        public PluggableDiscovery(FakeDiscovery inner) => _inner = inner;
+        public string HandlerId => _inner.HandlerId;
+        public bool IsConnected { get; private set; } = true;
+        public event Action? ConnectionChanged;
+        public bool IsRemoved { get; private set; }
+        public void Detach(bool removed)
+        {
+            IsConnected = false;
+            IsRemoved = removed;
+            ConnectionChanged?.Invoke();
+        }
+        public void Remove()
+        {
+            IsRemoved = true;
+            ConnectionChanged?.Invoke();
+        }
+        public void Reattach()
+        {
+            IsConnected = true;
+            IsRemoved = false;
+            ConnectionChanged?.Invoke();
+        }
+        public IReadOnlyList<StreamedPanelDeviceInfo> Discover() => _inner.Discover();
+        public IStreamedPanelTransport CreateTransport(StreamedPanelDeviceInfo info) => _inner.CreateTransport(info);
+    }
+
+    [Fact]
     public void A_panel_withheld_before_any_session_after_a_restart_is_still_listed()
     {
         _discovery.Devices.Add(Device());
