@@ -1431,6 +1431,7 @@ public sealed class RgbBridge : IDisposable
     /// </summary>
     private void PinFallbackIds(IReadOnlyList<RgbDevice> devices)
     {
+        SettleSmbusIds(devices);
         var added = OpenRgbPinnedIds.Assign(devices, _store.Load().Devices.OpenRgbPinnedIds);
         if (added.Count == 0)
         {
@@ -1445,6 +1446,24 @@ public sealed class RgbBridge : IDisposable
             }
             s.Devices.OpenRgbPinnedIds = next;
         });
+    }
+
+    private readonly SmbusIdSettlement.Session _smbusIds = new();
+
+    /// <summary>Profile files the Linux i2c id move rewrites; it waits until this is set.</summary>
+    public ProfileManager? Profiles { get; set; }
+
+    private void SettleSmbusIds(IReadOnlyList<RgbDevice> devices)
+    {
+        try
+        {
+            SmbusIdSettlement.Apply(devices, _store, _sceneStore, Profiles, _smbusIds, DetectionInProgress());
+        }
+        catch (Exception ex)
+        {
+            _smbusIds.Failed = true;
+            ServiceLog.Warn($"[openrgb] Linux i2c id move failed: {ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     /// <summary>Whether the OS is going down; replaceable so a test need not flip the process-wide flag.</summary>
@@ -3365,9 +3384,10 @@ public sealed class RgbBridge : IDisposable
             {
                 var zone = d.Zones[z];
                 var zoneId = $"{d.StableId}-{z}";
-                if (persisted.ContainsKey(zoneId))
-                    continue;
                 if (!CanSeedDefaultZoneCount(zone))
+                    continue;
+                Nexus.Service.Lighting.Zones.ZoneSeedCounts.Note(zoneId, DefaultArgbZoneLedCount);
+                if (persisted.ContainsKey(zoneId))
                     continue;
                 toDefault.Add((d.Address, z, zoneId));
             }

@@ -411,6 +411,136 @@ public sealed class CoolingRoutesIntegrationTests
         }
     }
 
+    private static async Task<string> CreateWithOffset(HttpClient client, IConfigStore store, string name, int offset)
+    {
+        store.Update(s => s.Cooling.FanOffsets["fan1"] = offset);
+        var res = await client.PostAsJsonAsync("/cooling/presets", new { name });
+        Assert.True(res.IsSuccessStatusCode);
+        return store.Load().Cooling.ActivePresetId!;
+    }
+
+    [Fact]
+    public async Task ImportPreset_WithNoPresetActive_SavesTheLiveConfigurationFirst()
+    {
+        var (factory, client) = Boot(new FakeFanProvider());
+        using (factory)
+        {
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            var src = await CreateWithOffset(client, store, "Src", 3);
+            var file = await client.GetByteArrayAsync($"/cooling/presets/{src}/export");
+            Assert.True((await client.DeleteAsync($"/cooling/presets/{src}")).IsSuccessStatusCode);
+            Assert.Null(store.Load().Cooling.ActivePresetId);
+            store.Update(s => s.Cooling.FanOffsets["fan1"] = 7);
+
+            var res = await client.PostAsync("/cooling/presets/import?liveName=Mine", new ByteArrayContent(file));
+
+            Assert.True(res.IsSuccessStatusCode);
+            var cooling = store.Load().Cooling;
+            Assert.Equal(7, Assert.Single(cooling.Presets, p => p.Name == "Mine").FanOffsets["fan1"]);
+            Assert.Equal(Assert.Single(cooling.Presets, p => p.Name == "Src").Id, cooling.ActivePresetId);
+        }
+    }
+
+    [Fact]
+    public async Task ImportPreset_WithNoPresetActive_IsRefusedWhenTheLiveSaveWouldPassTheCap()
+    {
+        var (factory, client) = Boot(new FakeFanProvider());
+        using (factory)
+        {
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            var src = await CreateWithOffset(client, store, "Src", 3);
+            var file = await client.GetByteArrayAsync($"/cooling/presets/{src}/export");
+            store.Update(s =>
+            {
+                s.Cooling.Presets.Clear();
+                for (var i = 0; i < CoolingPresets.Cap - 1; i++)
+                {
+                    s.Cooling.Presets.Add(new CoolingPreset { Id = "p" + i, Name = "P" + i });
+                }
+                s.Cooling.ActivePresetId = null;
+                s.Cooling.FanOffsets["fan1"] = 7;
+            });
+
+            var res = await client.PostAsync("/cooling/presets/import", new ByteArrayContent(file));
+
+            Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+            var cooling = store.Load().Cooling;
+            Assert.Equal(CoolingPresets.Cap - 1, cooling.Presets.Count);
+            Assert.Equal(7, cooling.FanOffsets["fan1"]);
+        }
+    }
+
+    [Theory]
+    [InlineData(1, 2)]
+    [InlineData(2, 1)]
+    public async Task DeletePreset_Active_LoadsTheNextThenThePrevious(int deleted, int expected)
+    {
+        var (factory, client) = Boot(new FakeFanProvider());
+        using (factory)
+        {
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            var ids = new[]
+            {
+                await CreateWithOffset(client, store, "A", 1),
+                await CreateWithOffset(client, store, "B", 2),
+                await CreateWithOffset(client, store, "C", 3),
+            };
+            Assert.True((await client.PostAsync($"/cooling/presets/{ids[deleted]}/activate", null)).IsSuccessStatusCode);
+
+            var res = await client.DeleteAsync($"/cooling/presets/{ids[deleted]}");
+
+            Assert.True(res.IsSuccessStatusCode);
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            Assert.Equal(ids[expected], doc.RootElement.GetProperty("activeId").GetString());
+            var cooling = store.Load().Cooling;
+            Assert.Equal(ids[expected], cooling.ActivePresetId);
+            Assert.Equal(expected + 1, cooling.FanOffsets["fan1"]);
+        }
+    }
+
+    [Fact]
+    public async Task DeletePreset_ActiveWithCoolingGateOff_Returns409AndKeepsBoth()
+    {
+        var (factory, client) = Boot(new FakeFanProvider());
+        using (factory)
+        {
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            store.Update(s =>
+            {
+                s.Features.Cooling = false;
+                s.Cooling.Presets.Add(new CoolingPreset { Id = "a", Name = "A" });
+                s.Cooling.Presets.Add(new CoolingPreset { Id = "b", Name = "B" });
+                s.Cooling.ActivePresetId = "a";
+            });
+
+            var res = await client.DeleteAsync("/cooling/presets/a");
+
+            Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+            var cooling = store.Load().Cooling;
+            Assert.Equal(2, cooling.Presets.Count);
+            Assert.Equal("a", cooling.ActivePresetId);
+        }
+    }
+
+    [Fact]
+    public async Task DeletePreset_TheOnlyOne_LeavesNoPresetAndKeepsTheLiveConfiguration()
+    {
+        var (factory, client) = Boot(new FakeFanProvider());
+        using (factory)
+        {
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            var id = await CreateWithOffset(client, store, "Only", 5);
+
+            var res = await client.DeleteAsync($"/cooling/presets/{id}");
+
+            Assert.True(res.IsSuccessStatusCode);
+            var cooling = store.Load().Cooling;
+            Assert.Empty(cooling.Presets);
+            Assert.Null(cooling.ActivePresetId);
+            Assert.Equal(5, cooling.FanOffsets["fan1"]);
+        }
+    }
+
     [Fact]
     public async Task CreatePreset_FreshWithCoolingGateOff_Returns409AndCreatesNothing()
     {

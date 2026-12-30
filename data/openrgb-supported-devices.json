@@ -1,5 +1,5 @@
 {
-  "count": 2093,
+  "count": 2094,
   "devices": [
     {
       "name": "Bloody B820R",
@@ -2264,6 +2264,14 @@
       "controller": "ColorfulGPUController",
       "kind": "i2c",
       "type": "gpu"
+    },
+    {
+      "name": "Colorful ARGB",
+      "vid": "0x2F4C",
+      "pid": "0x1013",
+      "controller": "ColorfulMBoardController",
+      "kind": "hid",
+      "type": "motherboard"
     },
     {
       "name": "iGame GeForce RTX 2070 SUPER Advanced OC-V",

@@ -94,10 +94,12 @@ public class ProfileResponse : ApiResponse
 
 public sealed class WiringImportOutcome
 {
-    /// <summary>"applied", or "skipped_new_profile" (a file imported as a new profile never touches the wiring).</summary>
+    /// <summary>"applied" (a replace), or "filled" (a new profile: only devices with no wiring on this PC took the file's).</summary>
     public string Outcome { get; set; } = "applied";
-    /// <summary>Devices whose wiring was restored.</summary>
+    /// <summary>Devices whose wiring was restored or filled in.</summary>
     public int Restored { get; set; }
+    /// <summary>Present devices a new-profile import left alone because they already have wiring.</summary>
+    public List<string> Kept { get; set; } = new();
     /// <summary>Devices the file covers that this PC does not show, so they were skipped.</summary>
     public List<string> Absent { get; set; } = new();
     /// <summary>Devices on this PC whose wiring in the file is malformed, so they kept theirs.</summary>
@@ -150,7 +152,7 @@ public sealed class ProfileInspectResponse : ApiResponse
     public string Name { get; set; } = "";
     public List<string> AppIds { get; set; } = new();
 
-    /// <summary>"json" for a bundle or a legacy bare JSON file, "archive" for a legacy zip.</summary>
+    /// <summary>"json" for a JSON bundle or a legacy bare JSON file, "archive" for a zip.</summary>
     public string Format { get; set; } = "json";
 }
 

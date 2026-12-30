@@ -1,5 +1,8 @@
 using Nexus.Service.Auth;
+using Nexus.Service.Models;
 using Nexus.Service.Models.Clipboard;
+using Nexus.Service.Models.Transfer;
+using Nexus.Service.Platform.Clipboard;
 using Nexus.Service.Platform.Clipboard.History;
 using Nexus.Service.Serialization;
 
@@ -13,6 +16,9 @@ namespace Nexus.Service.Routes;
 /// </summary>
 public static class ClipboardHistoryRoutes
 {
+    /// <summary>Widgets copy short values (a calculator result); longer text goes through the Transfer widget.</summary>
+    internal const int MaxTextChars = 4096;
+
     public static void MapClipboardHistoryEndpoints(this WebApplication app)
     {
         app.MapGet("/clipboard/history", async (IClipboardHistory history) =>
@@ -35,6 +41,18 @@ public static class ClipboardHistoryRoutes
 
         app.MapPut("/clipboard/history/paused", async (ClipboardPausedBody body, IClipboardHistory history)
             => ToResult(await history.SetPausedAsync(body.Paused))).LocalhostOnly();
+
+        // Sets the PC clipboard for a widget on a surface this PC renders (Y70 kiosk, USB glass), whose page has no focus for navigator.clipboard.
+        app.MapPost("/clipboard/text", (TransferClipboardBody body, IClipboardProvider clipboard) => SetText(body.Text, clipboard)).LocalhostOnly();
+    }
+
+    internal static IResult SetText(string? text, IClipboardProvider clipboard)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length > MaxTextChars)
+            return Results.Json(ApiResponse.Fail($"text required, at most {MaxTextChars} characters"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
+        return clipboard.SetText(text)
+            ? Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse)
+            : Results.Json(ApiResponse.Fail("clipboard unavailable"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status503ServiceUnavailable);
     }
 
     /// <summary>The updated payload on success, else <c>{ error, msg }</c> with the outcome's status.</summary>
