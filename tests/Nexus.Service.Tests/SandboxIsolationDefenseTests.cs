@@ -248,6 +248,10 @@ public class SandboxIsolationDefenseTests
             Assert.Contains("sandbox allow-scripts", csp);
             Assert.Contains("default-src 'none'", csp);
             Assert.DoesNotContain("'self'", csp);
+            // The sandbox boots its worker from a data: URL so the worker stays a secure context; web public/sandbox.html must match.
+            Assert.Equal(
+                "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob: 'wasm-unsafe-eval'; worker-src blob: data:; connect-src blob: data:;",
+                csp);
         }
 
         // 5. Slash/backslash spellings normalize to /sandbox.html
