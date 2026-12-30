@@ -32,14 +32,28 @@ public static class SmbusIdMigration
     private static bool RewriteObject(JsonObject o, SmbusIdMap map)
     {
         var changed = false;
+        var keysMoved = false;
+        // Moved keys rank by bus number (the winning one first), a key already there next, a copy last.
+        var entries = new List<(string Mapped, int Rank, JsonNode? Value)>();
         foreach (var (key, value) in o.ToList())
         {
+            if (map.Variants(key) is { } variants)
+            {
+                foreach (var variant in variants)
+                {
+                    entries.Add((variant.Rewrite(key), 3, RewriteDetached(value?.DeepClone(), variant)));
+                }
+                keysMoved = changed = true;
+                continue;
+            }
+            var current = value;
             if (AsString(value) is { } text)
             {
-                var mapped = map.Rewrite(text);
-                if (!ReferenceEquals(mapped, text))
+                var mappedText = map.Rewrite(text);
+                if (!ReferenceEquals(mappedText, text))
                 {
-                    o[key] = JsonValue.Create(mapped);
+                    current = JsonValue.Create(mappedText);
+                    o[key] = current;
                     changed = true;
                 }
             }
@@ -47,21 +61,12 @@ public static class SmbusIdMigration
             {
                 changed |= Rewrite(value, map);
             }
-        }
-
-        // Moved keys rank by bus number (current first); a key already there ranks last.
-        List<(string Key, string Mapped, int Rank, JsonNode? Value)>? entries = null;
-        foreach (var (key, value) in o)
-        {
             var mapped = map.Rewrite(key);
-            if (entries is null && ReferenceEquals(mapped, key))
-            {
-                continue;
-            }
-            entries ??= o.TakeWhile(kv => kv.Key != key).Select(kv => (kv.Key, kv.Key, 2, kv.Value)).ToList();
-            entries.Add((key, mapped, ReferenceEquals(mapped, key) ? 2 : map.Rank(key), value));
+            var moved = !ReferenceEquals(mapped, key);
+            keysMoved |= moved;
+            entries.Add((mapped, moved ? map.Rank(key) : 2, current));
         }
-        if (entries is null)
+        if (!keysMoved)
         {
             return changed;
         }
@@ -84,15 +89,46 @@ public static class SmbusIdMigration
         return true;
     }
 
+    /// <summary>A detached copy rewritten for one numbered id.</summary>
+    private static JsonNode? RewriteDetached(JsonNode? node, SmbusIdMap map)
+    {
+        if (AsString(node) is { } text)
+        {
+            return JsonValue.Create(map.Rewrite(text));
+        }
+        Rewrite(node, map);
+        return node;
+    }
+
     private static bool RewriteArray(JsonArray a, SmbusIdMap map)
     {
         var changed = false;
         HashSet<string>? seen = null;
         for (var i = 0; i < a.Count; i++)
         {
-            if (AsString(a[i]) is not { } text)
+            var element = a[i];
+            // An element naming a copied id becomes one element per device it was copied to.
+            if (element is not null && map.HasCopies && map.Variants(AsString(element) ?? element.ToJsonString()) is { } variants)
             {
-                changed |= Rewrite(a[i], map);
+                a.RemoveAt(i);
+                seen ??= a.Select(AsString).OfType<string>().ToHashSet(StringComparer.Ordinal);
+                var at = i;
+                foreach (var variant in variants)
+                {
+                    var copy = RewriteDetached(element.DeepClone(), variant);
+                    if (AsString(copy) is { } id && !seen.Add(id))
+                    {
+                        continue;
+                    }
+                    a.Insert(at++, copy);
+                }
+                i = at - 1;
+                changed = true;
+                continue;
+            }
+            if (AsString(element) is not { } text)
+            {
+                changed |= Rewrite(element, map);
                 continue;
             }
             var mapped = map.Rewrite(text);
@@ -145,7 +181,7 @@ public static class SmbusIdMigration
                 break;
         }
     }
-    /// <summary>The bus-less ids <paramref name="numbered"/> shows saved under more than one bus number; every move leaves these numbered.</summary>
+
     /// <summary>The bus-less ids <paramref name="numbered"/> shows saved under more than one bus number.</summary>
     public static List<string> Ambiguous(Dictionary<string, HashSet<string>> numbered) =>
         numbered.Where(kv => kv.Value.Count > 1).Select(kv => kv.Key).Order(StringComparer.Ordinal).ToList();
@@ -162,7 +198,17 @@ public static class SmbusIdMigration
         {
             CollectNumbered(doc, map, numbered);
         }
-        return map.Without(Ambiguous(numbered).Where(id => !map.Merges(id)));
+        var left = Ambiguous(numbered).Where(id => !map.Merges(id)).ToList();
+        foreach (var (id, saved) in numbered)
+        {
+            // A heal moves only bus numbers the pair was known under at its move; another may be a second device.
+            if (saved.FirstOrDefault(n => map.Refuses(id, n)) is { } other)
+            {
+                left.Add(id);
+                OpenRgbSmbusIds.LogOnce("pinned:" + id, $"[openrgb] a file holds {other}, a bus number {id} was never known under; those keys stay bus-numbered", warn: true);
+            }
+        }
+        return map.Without(left);
     }
 
     /// <summary>Removes the recorded Linux i2c id state from a serialized settings document: it names ids on purpose, so no move reads or rewrites it.</summary>
@@ -286,7 +332,7 @@ public static class SmbusIdMigration
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            ServiceLog.Warn($"[openrgb] could not keep a copy of {Path.GetFileName(path)} ({ex.Message}); its i2c device ids stay bus-numbered");
+            OpenRgbSmbusIds.LogOnce("backup:" + path, $"[openrgb] could not keep a copy of {Path.GetFileName(path)} ({ex.Message}); its i2c device ids stay as they are", warn: true);
             return false;
         }
     }

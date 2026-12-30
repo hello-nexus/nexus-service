@@ -1149,7 +1149,7 @@ public sealed partial class ProfileManager : IDisposable
             }
 
             var filePath = ProfileFilePath(profileId);
-            if (TryReadProfile(filePath, out var settings) != ProfileRead.Ok)
+            if (TryReadProfile(filePath, out var settings, out var text) != ProfileRead.Ok)
             {
                 return null;
             }
@@ -1160,6 +1160,10 @@ public sealed partial class ProfileManager : IDisposable
                 Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(settings);
                 Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(settings, _store.Load().UsbMonitorPanelPairs);
                 Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(settings, _store.Load().Ui.LightingDashboardMode);
+                if (settings is not null)
+                {
+                    HealSmbusIds(filePath, settings, text);
+                }
                 return settings is null ? null : ProfileSharing.ExtractShareable(settings);
             }
             catch { return null; }
@@ -2168,7 +2172,8 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>Returns the raw deserialized contents of a profile file, or null if missing/corrupt. Used by sharing-aware load and copy paths.</summary>
     private NexusSettings? ReadProfileFile(string profileId)
     {
-        if (TryReadProfile(ProfileFilePath(profileId), out var data) != ProfileRead.Ok)
+        var path = ProfileFilePath(profileId);
+        if (TryReadProfile(path, out var data, out var text) != ProfileRead.Ok)
         {
             return null;
         }
@@ -2180,13 +2185,31 @@ public sealed partial class ProfileManager : IDisposable
         {
             return null;
         }
-        // A file the Linux i2c id move missed (unreadable then, restored since, or edited by an older build) moves here.
-        var smbusIds = Nexus.Service.Lighting.Rgb.SmbusIdMap.Heal(Nexus.Service.Lighting.Rgb.SmbusIdState.Of(_store.Load().Devices));
-        if (!smbusIds.IsEmpty && Nexus.Service.Lighting.Rgb.SmbusIdMigration.Apply(data!, smbusIds))
-        {
-            Nexus.Service.Lighting.Rgb.SmbusIdMigration.TryKeepFirstBackup(ProfileFilePath(profileId));
-        }
+        HealSmbusIds(path, data!, text);
         return data;
+    }
+
+    /// <summary>Moved pairs seen on several devices this run whose keys are not copied out yet; a heal leaves them numbered.</summary>
+    internal IReadOnlySet<string> SmbusPending { get; set; } = new HashSet<string>();
+
+    /// <summary>Moves the Linux i2c ids of a file the move missed (unreadable then, restored since, or edited by an older build), only once the file has a copy.</summary>
+    private void HealSmbusIds(string path, NexusSettings data, string? text)
+    {
+        var map = Nexus.Service.Lighting.Rgb.SmbusIdMap.Heal(Nexus.Service.Lighting.Rgb.SmbusIdState.Of(_store.Load().Devices)).Without(SmbusPending);
+        if (map.IsEmpty || text is null || !map.MightMatch(text) || data.Unread is not null)
+        {
+            return;
+        }
+        var probe = JsonSerializer.SerializeToNode(data, PersistenceJsonContext.Default.NexusSettings);
+        Nexus.Service.Lighting.Rgb.SmbusIdMigration.DropState(probe);
+        if (!Nexus.Service.Lighting.Rgb.SmbusIdMigration.Rewrite(probe, Nexus.Service.Lighting.Rgb.SmbusIdMigration.Unambiguous(map, probe)))
+        {
+            return;
+        }
+        if (Nexus.Service.Lighting.Rgb.SmbusIdMigration.TryKeepFirstBackup(path))
+        {
+            Nexus.Service.Lighting.Rgb.SmbusIdMigration.Apply(data, map);
+        }
     }
 
     /// <summary>Profile files never pass through JsonConfigStore.Load, so a pre-pin file is folded into pins here (a no-op once migrated). Throws when a migration cannot run.</summary>
@@ -2225,10 +2248,12 @@ public sealed partial class ProfileManager : IDisposable
     /// JSON object (or cannot be opened): callers must not write it, since the write would replace what is there. A file
     /// with some bad sections is <see cref="ProfileRead.Ok"/> with those sections kept in <see cref="NexusSettings.Unread"/>.
     /// </summary>
-    private static ProfileRead TryReadProfile(string path, out NexusSettings? data)
+    private static ProfileRead TryReadProfile(string path, out NexusSettings? data) => TryReadProfile(path, out data, out _);
+
+    private static ProfileRead TryReadProfile(string path, out NexusSettings? data, out string? json)
     {
         data = null;
-        string? json;
+        json = null;
         try
         {
             json = SafeJsonFile.ReadText(path);

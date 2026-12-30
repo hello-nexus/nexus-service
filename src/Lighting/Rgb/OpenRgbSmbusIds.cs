@@ -84,32 +84,33 @@ public static partial class OpenRgbSmbusIds
         return counts;
     }
 
-    internal static void LogMergedOnce(string id, string current)
-    {
-        lock (s_logLock)
-        {
-            if (!s_loggedShared.Add("merged:" + id))
-            {
-                return;
-            }
-        }
-        ServiceLog.Info($"[openrgb] {id} held RAM settings under several /dev/i2c bus numbers; merged, {current} winning");
-    }
+    internal static void LogMergedOnce(string id, string current) =>
+        LogOnce("merged:" + id, $"[openrgb] {id} held RAM settings under several /dev/i2c bus numbers; merged, {current} winning");
 
-    internal static void LogSharedOnce(string id)
+    internal static void LogSharedOnce(string id) =>
+        LogOnce(id, $"[openrgb] {id} names more than one device (same i2c adapter name and address); they keep their /dev/i2c bus-numbered ids");
+
+    internal static void LogOnce(string key, string message, bool warn = false)
     {
         lock (s_logLock)
         {
-            if (!s_loggedShared.Add(id))
+            if (!s_loggedShared.Add(key))
             {
                 return;
             }
         }
-        ServiceLog.Info($"[openrgb] {id} names more than one device (same i2c adapter name and address); they keep their /dev/i2c bus-numbered ids");
+        if (warn)
+        {
+            ServiceLog.Warn(message);
+        }
+        else
+        {
+            ServiceLog.Info(message);
+        }
     }
 }
 
-/// <summary>Moves saved Linux i2c keys: bus-numbered ones to the bus-less id of a forward pair, and a bus-less id back to the numbered id its keys came from.</summary>
+/// <summary>Moves saved Linux i2c keys: bus-numbered ones to the bus-less id of a forward pair, and the keys of a bus-less id that turned shared to the numbered id of each of its devices.</summary>
 public sealed partial class SmbusIdMap
 {
     // A sanitized id is letters, digits, '_' and '-'; the bus token is " (/dev/i2c-N)" sanitized.
@@ -119,89 +120,98 @@ public sealed partial class SmbusIdMap
     [GeneratedRegex(@"(?<![\p{L}\p{Nd}_-])openrgb-l-I2C__[\p{L}\p{Nd}_-]*")]
     private static partial Regex LocationId();
 
-    private readonly HashSet<string> _forward;
-    private readonly Dictionary<string, string> _back;
-    /// <summary>Forward pair to the numbered id its one live device has on this boot.</summary>
-    private readonly Dictionary<string, string> _current;
-    /// <summary>Forward pairs whose keys under several bus numbers merge, the current bus number's winning.</summary>
-    private readonly HashSet<string> _merge;
+    private readonly HashSet<string> _forward = new(StringComparer.Ordinal);
+    /// <summary>Bus-less id to the numbered ids its keys are copied to.</summary>
+    private readonly Dictionary<string, List<string>> _copy = new(StringComparer.Ordinal);
+    /// <summary>Forward pair to the numbered id whose keys win: the live device's now, or the recorded one.</summary>
+    private readonly Dictionary<string, string> _current = new(StringComparer.Ordinal);
+    /// <summary>Forward pairs whose keys under several bus numbers merge, <see cref="_current"/>'s winning.</summary>
+    private readonly HashSet<string> _merge = new(StringComparer.Ordinal);
+    /// <summary>Forward pairs that move only from the numbered ids they were known under: a file holding another keeps those keys.</summary>
+    private readonly Dictionary<string, HashSet<string>> _pinned = new(StringComparer.Ordinal);
 
-    public static readonly SmbusIdMap Empty = new(new HashSet<string>(StringComparer.Ordinal), new Dictionary<string, string>(StringComparer.Ordinal));
-
-    private SmbusIdMap(HashSet<string> forward, Dictionary<string, string> back, Dictionary<string, string>? current = null, HashSet<string>? merge = null)
-    {
-        _forward = forward;
-        _back = back;
-        _current = current ?? new Dictionary<string, string>(StringComparer.Ordinal);
-        _merge = merge ?? new HashSet<string>(StringComparer.Ordinal);
-    }
+    public static readonly SmbusIdMap Empty = new();
 
     /// <summary>A forward map for <paramref name="ids"/>, keeping each that exactly one of <paramref name="devices"/> has.</summary>
     public static SmbusIdMap For(IReadOnlyList<RgbDevice> devices, IEnumerable<string> ids)
     {
         var wanted = ids.ToHashSet(StringComparer.Ordinal);
         var counts = OpenRgbSmbusIds.CountLocationIds(devices);
-        var forward = new HashSet<string>(StringComparer.Ordinal);
-        var current = new Dictionary<string, string>(StringComparer.Ordinal);
+        var map = new SmbusIdMap();
         foreach (var d in devices)
         {
             if (OpenRgbSmbusIds.BuslessId(d) is { } id && wanted.Contains(id) && counts[id] == 1)
             {
-                forward.Add(id);
-                current[id] = OpenRgbSmbusIds.NumberedId(d);
+                map._forward.Add(id);
+                map._current[id] = OpenRgbSmbusIds.NumberedId(d);
+                if (d.Type == OpenRgbSmbusIds.DramType)
+                {
+                    map._merge.Add(id);
+                }
             }
         }
-        return new SmbusIdMap(forward, new Dictionary<string, string>(StringComparer.Ordinal), current);
+        return map;
     }
 
-    /// <summary>A map moving each bus-less id in <paramref name="back"/> to its numbered id.</summary>
-    public static SmbusIdMap Back(IEnumerable<KeyValuePair<string, string>> back) =>
-        new(new HashSet<string>(StringComparer.Ordinal), new Dictionary<string, string>(back, StringComparer.Ordinal));
+    /// <summary>A map copying the keys of each bus-less id in <paramref name="copies"/> to its numbered ids.</summary>
+    public static SmbusIdMap Copy(IEnumerable<KeyValuePair<string, List<string>>> copies)
+    {
+        var map = new SmbusIdMap();
+        foreach (var (id, targets) in copies)
+        {
+            map._copy[id] = [.. targets];
+        }
+        return map;
+    }
 
-    /// <summary>What every document on this PC should hold, from the persisted state: moved pairs forward, moved pairs that turned shared back.</summary>
+    /// <summary>What every document on this PC should hold, from the persisted state.</summary>
     public static SmbusIdMap Heal(SmbusIdState state)
     {
-        var forward = new HashSet<string>(StringComparer.Ordinal);
-        var back = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (id, origin) in state.Busless)
+        var map = new SmbusIdMap();
+        foreach (var (id, moved) in state.Busless)
         {
-            if (state.Shared.Contains(id))
+            if (moved.CopiedTo is { Count: > 0 } targets)
             {
-                back[id] = origin;
+                map._copy[id] = [.. targets];
             }
-            else
+            else if (!state.Shared.Contains(id))
             {
-                forward.Add(id);
+                map._forward.Add(id);
+                map._current[id] = moved.Origin;
+                if (moved.Ram)
+                {
+                    map._merge.Add(id);
+                }
+                else
+                {
+                    map._pinned[id] = new HashSet<string>([moved.Origin, .. moved.MovedFrom ?? []], StringComparer.Ordinal);
+                }
             }
         }
-        return new SmbusIdMap(forward, back);
+        return map;
     }
 
     /// <summary>Both maps' moves; <paramref name="other"/> wins where they name the same id.</summary>
     public SmbusIdMap Merge(SmbusIdMap other)
     {
-        var next = Copy();
-        foreach (var id in other._forward)
+        var next = Clone();
+        foreach (var id in other._forward.Concat(other._copy.Keys))
         {
-            next._back.Remove(id);
-            next._forward.Add(id);
-            next._current.Remove(id);
-            next._merge.Remove(id);
-            if (other._current.TryGetValue(id, out var current))
-            {
-                next._current[id] = current;
-            }
-            if (other._merge.Contains(id))
-            {
-                next._merge.Add(id);
-            }
+            next.Remove(id);
         }
-        foreach (var (id, origin) in other._back)
+        next._forward.UnionWith(other._forward);
+        next._merge.UnionWith(other._merge);
+        foreach (var (id, allowed) in other._pinned)
         {
-            next._forward.Remove(id);
-            next._current.Remove(id);
-            next._merge.Remove(id);
-            next._back[id] = origin;
+            next._pinned[id] = new HashSet<string>(allowed, StringComparer.Ordinal);
+        }
+        foreach (var (id, current) in other._current)
+        {
+            next._current[id] = current;
+        }
+        foreach (var (id, targets) in other._copy)
+        {
+            next._copy[id] = [.. targets];
         }
         return next;
     }
@@ -209,35 +219,121 @@ public sealed partial class SmbusIdMap
     /// <summary>This map without <paramref name="ids"/> in either direction.</summary>
     public SmbusIdMap Without(IEnumerable<string> ids)
     {
-        var next = Copy();
+        var next = Clone();
         foreach (var id in ids)
         {
-            next._forward.Remove(id);
-            next._back.Remove(id);
-            next._current.Remove(id);
-            next._merge.Remove(id);
+            next.Remove(id);
         }
         return next;
     }
 
-    /// <summary>This map with <paramref name="ids"/>, forward pairs with a live device, merging keys saved under several bus numbers.</summary>
-    public SmbusIdMap WithMerge(IEnumerable<string> ids)
+    /// <summary>This map where keys of <paramref name="ids"/> under several bus numbers do not merge.</summary>
+    public SmbusIdMap WithoutMerge(IEnumerable<string> ids)
     {
-        var next = Copy();
-        next._merge.UnionWith(ids.Where(next._current.ContainsKey));
+        var next = Clone();
+        next._merge.ExceptWith(ids);
         return next;
     }
+
+    private void Remove(string id)
+    {
+        _forward.Remove(id);
+        _copy.Remove(id);
+        _current.Remove(id);
+        _merge.Remove(id);
+        _pinned.Remove(id);
+    }
+
+    private SmbusIdMap Clone()
+    {
+        var next = new SmbusIdMap();
+        next._forward.UnionWith(_forward);
+        next._merge.UnionWith(_merge);
+        foreach (var (id, allowed) in _pinned)
+        {
+            next._pinned[id] = new HashSet<string>(allowed, StringComparer.Ordinal);
+        }
+        foreach (var (id, current) in _current)
+        {
+            next._current[id] = current;
+        }
+        foreach (var (id, targets) in _copy)
+        {
+            next._copy[id] = [.. targets];
+        }
+        return next;
+    }
+
+    /// <summary>The bus-less ids this map moves bus-numbered keys to.</summary>
+    public IReadOnlyCollection<string> Ids => _forward;
 
     /// <summary>True when keys of <paramref name="id"/> saved under several bus numbers merge instead of staying numbered.</summary>
     public bool Merges(string id) => _merge.Contains(id);
 
-    private SmbusIdMap Copy() => new(
-        new HashSet<string>(_forward, StringComparer.Ordinal),
-        new Dictionary<string, string>(_back, StringComparer.Ordinal),
-        new Dictionary<string, string>(_current, StringComparer.Ordinal),
-        new HashSet<string>(_merge, StringComparer.Ordinal));
+    /// <summary>The numbered id whose keys win for a forward pair, or null.</summary>
+    public string? CurrentOf(string id) => _current.GetValueOrDefault(id);
 
-    /// <summary>Where keys meet on one bus-less id, the lowest rank wins: 0 a key under the device's current bus number, 1 any other moved key.</summary>
+    /// <summary>True when <paramref name="id"/> is pinned to the numbered ids it was known under and <paramref name="numbered"/> is not one of them.</summary>
+    public bool Refuses(string id, string numbered) => _pinned.TryGetValue(id, out var allowed) && !allowed.Contains(numbered);
+
+    /// <summary>True when some bus-less id's keys are copied to several numbered ids.</summary>
+    public bool HasCopies => _copy.Count > 0;
+
+    /// <summary>True when no key can move.</summary>
+    public bool IsEmpty => _forward.Count == 0 && _copy.Count == 0;
+
+    /// <summary>Cheap pre-check on raw file text before parsing it.</summary>
+    public bool MightMatch(string text) =>
+        (_forward.Count > 0 && text.Contains("___dev_i2c-", StringComparison.Ordinal))
+        || _copy.Keys.Any(id => text.Contains(id, StringComparison.Ordinal));
+
+    /// <summary><paramref name="value"/> with every id this map moves replaced (a copied id by its first numbered id), or the same instance when none is.</summary>
+    public string Rewrite(string value)
+    {
+        var result = value;
+        if (_forward.Count > 0 && value.Contains("___dev_i2c-", StringComparison.Ordinal))
+        {
+            result = NumberedId().Replace(result, m =>
+            {
+                var candidate = m.Groups["pre"].Value + m.Groups["post"].Value;
+                return BaseOf(_forward, candidate) is null ? m.Value : candidate;
+            });
+        }
+        if (_copy.Count > 0 && _copy.Keys.Any(id => result.Contains(id, StringComparison.Ordinal)))
+        {
+            result = LocationId().Replace(result, m => BaseOf(_copy.Keys, m.Value) is { } id ? _copy[id][0] + m.Value[id.Length..] : m.Value);
+        }
+        return string.Equals(result, value, StringComparison.Ordinal) ? value : result;
+    }
+
+    /// <summary>One map per copy of <paramref name="text"/>'s copied ids, each moving them to a single numbered id; null when it holds none.</summary>
+    public List<SmbusIdMap>? Variants(string text)
+    {
+        if (_copy.Count == 0 || !_copy.Keys.Any(id => text.Contains(id, StringComparison.Ordinal)))
+        {
+            return null;
+        }
+        var named = LocationId().Matches(text).Select(m => BaseOf(_copy.Keys, m.Value)).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+        if (named.Count == 0)
+        {
+            return null;
+        }
+        var count = named.Max(id => _copy[id].Count);
+        var variants = new List<SmbusIdMap>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var variant = Clone();
+            foreach (var id in named)
+            {
+                var targets = _copy[id];
+                variant._copy[id] = [targets[Math.Min(i, targets.Count - 1)]];
+            }
+            variants.Add(variant);
+        }
+        return variants;
+    }
+
+    /// <summary>Where keys meet on one bus-less id, the lowest rank wins: 0 a key under the winning bus number, 1 any other moved key.</summary>
     public int Rank(string key)
     {
         foreach (Match m in NumberedId().Matches(key))
@@ -250,36 +346,6 @@ public sealed partial class SmbusIdMap
             }
         }
         return 1;
-    }
-
-    /// <summary>The bus-less ids this map moves bus-numbered keys to.</summary>
-    public IReadOnlyCollection<string> Ids => _forward;
-
-    /// <summary>True when no key can move.</summary>
-    public bool IsEmpty => _forward.Count == 0 && _back.Count == 0;
-
-    /// <summary>Cheap pre-check on raw file text before parsing it.</summary>
-    public bool MightMatch(string text) =>
-        (_forward.Count > 0 && text.Contains("___dev_i2c-", StringComparison.Ordinal))
-        || _back.Keys.Any(id => text.Contains(id, StringComparison.Ordinal));
-
-    /// <summary><paramref name="value"/> with every id this map moves replaced, or the same instance when none is.</summary>
-    public string Rewrite(string value)
-    {
-        var result = value;
-        if (_forward.Count > 0 && value.Contains("___dev_i2c-", StringComparison.Ordinal))
-        {
-            result = NumberedId().Replace(result, m =>
-            {
-                var candidate = m.Groups["pre"].Value + m.Groups["post"].Value;
-                return BaseOf(_forward, candidate) is null ? m.Value : candidate;
-            });
-        }
-        if (_back.Count > 0 && _back.Keys.Any(id => result.Contains(id, StringComparison.Ordinal)))
-        {
-            result = LocationId().Replace(result, m => BaseOf(_back.Keys, m.Value) is { } id ? _back[id] + m.Value[id.Length..] : m.Value);
-        }
-        return string.Equals(result, value, StringComparison.Ordinal) ? value : result;
     }
 
     /// <summary>Adds each bus-numbered id in <paramref name="value"/> that moves forward, as bus-less id to numbered id.</summary>
@@ -322,9 +388,9 @@ public sealed partial class SmbusIdMap
     }
 }
 
-/// <summary>The persisted Linux i2c id state: moved pairs with the numbered id their keys came from, and pairs that keep numbered ids.</summary>
-public readonly record struct SmbusIdState(IReadOnlyDictionary<string, string> Busless, IReadOnlySet<string> Shared)
+/// <summary>The persisted Linux i2c id state: moved pairs and pairs that keep numbered ids.</summary>
+public readonly record struct SmbusIdState(IReadOnlyDictionary<string, Nexus.Service.Persistence.SmbusMovedId> Busless, IReadOnlySet<string> Shared)
 {
     public static SmbusIdState Of(Nexus.Service.Persistence.DevicesSettings d) =>
-        new(new Dictionary<string, string>(d.SmbusBuslessIds, StringComparer.Ordinal), d.SmbusSharedIds.ToHashSet(StringComparer.Ordinal));
+        new(d.SmbusBuslessIds.ToDictionary(kv => kv.Key, kv => kv.Value.Clone(), StringComparer.Ordinal), d.SmbusSharedIds.ToHashSet(StringComparer.Ordinal));
 }

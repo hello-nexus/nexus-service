@@ -27,8 +27,8 @@ public static class SmbusIdSettlement
     /// <summary>One service run's settlement state.</summary>
     public sealed class Session
     {
-        /// <summary>Moved pairs seen on two devices whose keys have not moved back yet; they stay numbered meanwhile.</summary>
-        internal readonly HashSet<string> PendingBack = new(StringComparer.Ordinal);
+        /// <summary>Moved pairs seen on several devices whose keys are not copied out yet, with every numbered id seen for them; they stay numbered meanwhile.</summary>
+        internal readonly Dictionary<string, HashSet<string>> PendingBack = new(StringComparer.Ordinal);
         /// <summary>True once every document was checked against the recorded state this run.</summary>
         internal bool Healed;
         internal bool Failed;
@@ -39,7 +39,7 @@ public static class SmbusIdSettlement
     {
         var state = Snapshot(store);
         var shared = new HashSet<string>(state.Shared, StringComparer.Ordinal);
-        shared.UnionWith(session.PendingBack);
+        shared.UnionWith(session.PendingBack.Keys);
         var newlyShared = OpenRgbSmbusIds.Assign(devices, state.Busless.Keys.ToList(), shared);
         // A pair whose keys never moved stays numbered with no document change, so even a partial list records it.
         var plain = newlyShared.Where(id => !state.Busless.ContainsKey(id)).ToList();
@@ -48,7 +48,18 @@ public static class SmbusIdSettlement
             store.Update(s => s.Devices.SmbusSharedIds = s.Devices.SmbusSharedIds.Union(plain, StringComparer.Ordinal).ToList());
             shared.UnionWith(plain);
         }
-        session.PendingBack.UnionWith(newlyShared.Except(plain, StringComparer.Ordinal));
+        foreach (var id in newlyShared.Except(plain, StringComparer.Ordinal))
+        {
+            session.PendingBack[id] = new HashSet<string>(StringComparer.Ordinal);
+        }
+        foreach (var d in devices)
+        {
+            if (OpenRgbSmbusIds.BuslessId(d) is { } id && session.PendingBack.TryGetValue(id, out var seen))
+            {
+                seen.Add(OpenRgbSmbusIds.NumberedId(d));
+            }
+        }
+        profiles?.SmbusPending = session.PendingBack.Keys.ToHashSet(StringComparer.Ordinal);
 
         if (detecting || session.Failed)
         {
@@ -58,7 +69,7 @@ public static class SmbusIdSettlement
             .Where(id => !state.Busless.ContainsKey(id) && !shared.Contains(id))
             .Distinct(StringComparer.Ordinal).ToList();
         var forward = SmbusIdMap.For(devices, candidates);
-        if (forward.IsEmpty && session.PendingBack.Count == 0 && session.Healed)
+        if (forward.IsEmpty && session.PendingBack.Count == 0 && (session.Healed || state.Busless.Count == 0))
         {
             return Outcome.None;
         }
@@ -82,15 +93,17 @@ public static class SmbusIdSettlement
         {
             session.Failed = true;
         }
+        profiles.SmbusPending = session.PendingBack.Keys.ToHashSet(StringComparer.Ordinal);
         return outcome;
     }
 
-    /// <summary>The ids an imported file's keys move to on this PC; a RAM pair on one of <paramref name="devices"/> merges keys saved under several bus numbers, as a move does.</summary>
+    /// <summary>The ids an imported file's keys move to on this PC, as a move or a heal would move them; a pair on several of <paramref name="devices"/> keeps its keys.</summary>
     public static SmbusIdMap ImportMap(NexusSettings settings, IReadOnlyList<RgbDevice> devices)
     {
         var heal = SmbusIdMap.Heal(SmbusIdState.Of(settings.Devices));
-        var live = SmbusIdMap.For(devices, heal.Ids);
-        return heal.Merge(live.WithMerge(live.Ids.Where(id => devices.Any(d => OpenRgbSmbusIds.BuslessId(d) == id && d.Type == OpenRgbSmbusIds.DramType))));
+        var counts = OpenRgbSmbusIds.CountLocationIds(devices);
+        var several = heal.Ids.Where(id => counts.GetValueOrDefault(id) > 1).ToList();
+        return heal.Merge(SmbusIdMap.For(devices, heal.Ids)).Without(several);
     }
 
     private static SmbusIdState Snapshot(IConfigStore store)
@@ -105,20 +118,19 @@ public static class SmbusIdSettlement
         SmbusIdState state, SmbusIdMap forward, out Action? afterUnlock)
     {
         afterUnlock = null;
-        var heal = session.Healed ? SmbusIdMap.Empty : SmbusIdMap.Heal(state).Without(session.PendingBack);
-        var back = new Dictionary<string, string>(StringComparer.Ordinal);
-        var dropped = new List<string>();
-        foreach (var id in session.PendingBack)
+        var heal = session.Healed ? SmbusIdMap.Empty : SmbusIdMap.Heal(state).Without(session.PendingBack.Keys);
+        // Identical devices cannot be told apart: each device the id now names gets a copy of its keys.
+        var copies = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var (id, seen) in session.PendingBack.ToList())
         {
-            var origin = state.Busless[id];
-            if (devices.Any(d => OpenRgbSmbusIds.BuslessId(d) == id && OpenRgbSmbusIds.NumberedId(d) == origin))
+            if (!state.Busless.ContainsKey(id))
             {
-                back[id] = origin;
+                session.PendingBack.Remove(id);
+                continue;
             }
-            else
+            if (seen.Count > 0)
             {
-                dropped.Add(id);
-                ServiceLog.Warn($"[openrgb] {id} now names more than one device and none is {origin}; its saved settings stay under the bus-less id");
+                copies[id] = seen.Order(StringComparer.Ordinal).ToList();
             }
         }
 
@@ -136,7 +148,7 @@ public static class SmbusIdSettlement
             return Outcome.Failed;
         }
         var sceneNode = scene is null ? null : JsonSerializer.SerializeToNode(scene.Load(), PersistenceJsonContext.Default.LightingSceneDoc);
-        var files = profiles.ReadSmbusProfiles(heal.Merge(SmbusIdMap.Back(back)).Merge(forward));
+        var files = profiles.ReadSmbusProfiles(heal.Merge(SmbusIdMap.Copy(copies)).Merge(forward));
 
         var numbered = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         SmbusIdMigration.CollectNumbered(settingsNode, forward, numbered);
@@ -149,21 +161,19 @@ public static class SmbusIdSettlement
         }
         // RAM merges keys saved under several bus numbers, the current one winning; any other pair saved under two may be two devices, one missing on this boot, and stays numbered for good.
         var ambiguous = SmbusIdMigration.Ambiguous(numbered);
-        var merged = ambiguous.Where(id => devices.Any(d => OpenRgbSmbusIds.BuslessId(d) == id && d.Type == OpenRgbSmbusIds.DramType)).ToList();
+        var merged = ambiguous.Where(forward.Merges).ToList();
         ambiguous = ambiguous.Except(merged, StringComparer.Ordinal).ToList();
         foreach (var id in ambiguous)
         {
             OpenRgbSmbusIds.LogSharedOnce(id);
         }
-        forward = forward.Without(ambiguous).WithMerge(merged);
-        // The device the keys now belong to, by the numbered id it has on this boot.
-        var origins = forward.Ids.ToDictionary(id => id, id => OpenRgbSmbusIds.NumberedId(devices.First(d => OpenRgbSmbusIds.BuslessId(d) == id)), StringComparer.Ordinal);
-        var map = heal.Merge(SmbusIdMap.Back(back)).Merge(forward);
+        forward = forward.Without(ambiguous);
+        var map = heal.Merge(SmbusIdMap.Copy(copies)).Merge(forward);
 
         var settingsChanged = SmbusIdMigration.Rewrite(settingsNode, SmbusIdMigration.Unambiguous(map, settingsNode));
         var sceneChanged = sceneNode is not null && SmbusIdMigration.Rewrite(sceneNode, SmbusIdMigration.Unambiguous(map, sceneNode));
         var changedFiles = files.Where(f => SmbusIdMigration.Apply(f.Data, map)).ToList();
-        if (!settingsChanged && !sceneChanged && changedFiles.Count == 0 && origins.Count + back.Count + dropped.Count + ambiguous.Count == 0)
+        if (!settingsChanged && !sceneChanged && changedFiles.Count == 0 && forward.Ids.Count + copies.Count + ambiguous.Count == 0)
         {
             session.Healed = true;
             return Outcome.None;
@@ -188,17 +198,25 @@ public static class SmbusIdSettlement
             }
             SmbusIdMigration.Apply(s, map);
             // Replaced, never edited in place: profile reads copy it without the store lock.
-            var busless = new Dictionary<string, string>(s.Devices.SmbusBuslessIds, StringComparer.Ordinal);
-            foreach (var (id, origin) in origins)
+            var busless = s.Devices.SmbusBuslessIds.ToDictionary(kv => kv.Key, kv => kv.Value.Clone(), StringComparer.Ordinal);
+            foreach (var id in forward.Ids)
             {
-                busless[id] = origin;
+                busless[id] = new SmbusMovedId
+                {
+                    Origin = forward.CurrentOf(id)!,
+                    MovedFrom = numbered.TryGetValue(id, out var saved) ? saved.Order(StringComparer.Ordinal).ToList() : null,
+                    Ram = forward.Merges(id),
+                };
             }
-            foreach (var id in dropped)
+            foreach (var (id, targets) in copies)
             {
-                busless.Remove(id);
+                if (busless.TryGetValue(id, out var moved))
+                {
+                    moved.CopiedTo = [.. targets];
+                }
             }
             s.Devices.SmbusBuslessIds = busless;
-            s.Devices.SmbusSharedIds = s.Devices.SmbusSharedIds.Union(ambiguous.Concat(back.Keys).Concat(dropped), StringComparer.Ordinal).ToList();
+            s.Devices.SmbusSharedIds = s.Devices.SmbusSharedIds.Union(ambiguous.Concat(copies.Keys), StringComparer.Ordinal).ToList();
             return true;
         });
         if (!committed)
@@ -209,22 +227,22 @@ public static class SmbusIdSettlement
         session.PendingBack.Clear();
         foreach (var d in devices)
         {
-            if (OpenRgbSmbusIds.BuslessId(d) is { } id && origins.ContainsKey(id))
+            if (OpenRgbSmbusIds.BuslessId(d) is { } id && forward.Ids.Contains(id))
             {
                 d.DropsBusNumber = true;
             }
         }
-        if (origins.Count > 0)
+        if (forward.Ids.Count > 0)
         {
-            ServiceLog.Info($"[openrgb] {origins.Count} Linux i2c device(s) now keyed without their /dev/i2c bus number");
+            ServiceLog.Info($"[openrgb] {forward.Ids.Count} Linux i2c device(s) now keyed without their /dev/i2c bus number");
         }
         foreach (var id in merged)
         {
-            OpenRgbSmbusIds.LogMergedOnce(id, origins[id]);
+            OpenRgbSmbusIds.LogMergedOnce(id, forward.CurrentOf(id)!);
         }
-        if (back.Count > 0)
+        foreach (var (id, targets) in copies)
         {
-            ServiceLog.Info($"[openrgb] {back.Count} Linux i2c id(s) now naming two devices moved back to their bus-numbered ids");
+            OpenRgbSmbusIds.LogOnce("copied:" + id, $"[openrgb] {id} now names {targets.Count} devices; each got a copy of its saved settings under its bus-numbered id");
         }
 
         // Until settings.json is on disk the other files keep their keys; each heals when next read.
