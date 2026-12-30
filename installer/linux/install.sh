@@ -249,6 +249,9 @@ fi
 # Mirrors LinuxBrowsers.SearchDirs/BinaryNames/FirefoxNames: a narrower list
 # here would warn about a browser the service goes on to find.
 HAVE_BROWSER=0
+# Streamed panels render only in a non-Flatpak Chromium-family browser
+# (LinuxStreamRenderHost); Firefox and Flatpaks serve the kiosks alone.
+HAVE_PANEL_RENDERER=0
 BROWSER_DIRS=(
   "$TARGET_HOME/.local/share/flatpak/exports/bin" /var/lib/flatpak/exports/bin
   /usr/bin /usr/local/bin /bin /opt/bin /snap/bin /var/lib/snapd/snap/bin
@@ -259,12 +262,17 @@ BROWSER_NAMES=(
   chromium chromium-browser chromium-freeworld ungoogled-chromium
   google-chrome google-chrome-stable brave brave-browser
   microsoft-edge microsoft-edge-stable vivaldi vivaldi-stable
-  thorium-browser helium
+  thorium-browser helium yandex-browser yandex-browser-stable
   org.mozilla.firefox firefox firefox-esr
 )
 for dir in "${BROWSER_DIRS[@]}"; do
   for name in "${BROWSER_NAMES[@]}"; do
-    [ -e "$dir/$name" ] && HAVE_BROWSER=1 && break 2
+    [ -e "$dir/$name" ] || continue
+    HAVE_BROWSER=1
+    case "$dir:$name" in
+      */flatpak/exports/bin:*|*:firefox|*:firefox-esr|*:org.mozilla.firefox) ;;
+      *) HAVE_PANEL_RENDERER=1 ;;
+    esac
   done
 done
 if [ "$HAVE_BROWSER" = 0 ]; then
@@ -272,6 +280,12 @@ if [ "$HAVE_BROWSER" = 0 ]; then
   echo "  monitor run as a browser kiosk window and cannot open without one."
   echo "  Install firefox, chromium, chrome, brave, edge or vivaldi (package,"
   echo "  flatpak or snap), then: sudo systemctl restart nexus"
+fi
+if [ "$HAVE_PANEL_RENDERER" = 0 ]; then
+  echo "WARNING: no Chromium-family browser installed as a package or snap, so"
+  echo "  streamed panels (fan, AIO and LCD screens) stay dark. Firefox and"
+  echo "  Flatpak browsers cannot draw them. Install chromium, chrome, brave,"
+  echo "  edge or vivaldi as a package or snap."
 fi
 
 echo
