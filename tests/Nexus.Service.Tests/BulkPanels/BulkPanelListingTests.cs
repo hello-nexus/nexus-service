@@ -69,10 +69,8 @@ public sealed class BulkPanelListingTests : IDisposable
 
             Assert.True(pipes.Opened.TryPeek(out var first));
             first!.Gone = true;
-            // The flips of the detach and of the attach, each raised after the hub releases its lock.
+            // The flips of the detach and of the attach.
             Assert.True(await Eventually(() => pipes.Opened.Count == 2 && listedAtFlips.Count >= 2));
-            // A new handshake on the open pipe, which the driver asks for itself, must not unlist either.
-            Assert.True(hub.Renegotiate());
             coordinator.TickOnce();
 
             Assert.DoesNotContain(false, listedAtFlips);

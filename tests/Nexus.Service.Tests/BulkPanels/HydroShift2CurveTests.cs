@@ -836,7 +836,7 @@ public class HydroShift2CurveTests
             Assert.True(await Eventually(() => hub.IsConnected));
             coordinator.TickOnce();
             var panelId = Assert.Single(coordinator.LivePanelDeviceIds());
-            hub.ConnectionChanged += () => removedSeen |= hub.IsRemoved;
+            hub.ConnectionChanged += () => { if (hub.IsRemoved) Volatile.Write(ref removedSeen, true); };
 
             driver.RequestReboot();
             Assert.True(await Eventually(() => usb.OffBus && !hub.IsConnected));
@@ -850,7 +850,7 @@ public class HydroShift2CurveTests
             Assert.True(await Eventually(() => hub.IsConnected));
             coordinator.TickOnce();
             Assert.Equal(panelId, Assert.Single(coordinator.LivePanelDeviceIds()));
-            Assert.False(removedSeen);
+            Assert.False(Volatile.Read(ref removedSeen));
 
             video = true;
             coordinator.TickOnce();
