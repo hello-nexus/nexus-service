@@ -48,6 +48,8 @@ public static class NativeDetectorClaims
                 "Nollie 32CH", "Nollie 16CH", "Nollie 8CH", "Nollie 1CH", "Nollie 28 12", "Nollie 28 L1",
                 "Nollie 28 L2", "Nollie 32_OS2", "Nollie 16_OS2", "Nollie 8_OS2", "Nollie 1_OS2",
                 "Nollie 32_OS2_1", "Nollie 16_OS2_1", "Nollie 8_OS2_1", "Prism8 8_OS2_1", "Nollie 1_OS2_1",
+                // NollieOS 3 USB serial detectors; the 16/32CH OS3 and the Plus models stay with OpenRGB.
+                "Nollie 8CH OS3", "Nollie 1CH OS3",
             },
             new[] { "nollie" }),
         new(Kraken, new[] { "NZXT Kraken 2024 ELITE Series RGB", "NZXT Kraken 2024 Plus", "NZXT Kraken X3 Series", "NZXT Kraken X3 Series RGB" }, new[] { "nzxt-kraken" }),

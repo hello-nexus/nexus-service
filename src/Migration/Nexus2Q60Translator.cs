@@ -14,7 +14,8 @@ internal static class Nexus2Q60Translator
     internal static readonly string[] Q60UserMediaRelative = { "q60", "web", "user-media" };
     private static readonly string[] Q60StockRelative = { "q60", "web", "bgs" };
 
-    public static Nexus2Q60FaceResult TranslateFace(JsonElement q60Software)
+    /// <summary><paramref name="qSeriesDeviceId"/> is the connected Q-series cooler's device id, which its coolant sensor ids carry.</summary>
+    public static Nexus2Q60FaceResult TranslateFace(JsonElement q60Software, string? qSeriesDeviceId = null)
     {
         var result = new Nexus2Q60FaceResult();
         var pagesEl = Nexus2Json.GetArray(q60Software, "pages");
@@ -33,7 +34,7 @@ internal static class Nexus2Q60Translator
                 continue;
             }
             var isActive = activePageId is not null && Nexus2Json.GetString(page, "id") == activePageId;
-            var translated = TranslateFront(f);
+            var translated = TranslateFront(f, qSeriesDeviceId);
 
             if (isActive)
             {
@@ -58,7 +59,7 @@ internal static class Nexus2Q60Translator
         return result;
     }
 
-    private static (string Type, Dictionary<string, JsonElement>? Config)? TranslateFront(JsonElement front)
+    private static (string Type, Dictionary<string, JsonElement>? Config)? TranslateFront(JsonElement front, string? qSeriesDeviceId)
     {
         var type = Nexus2Json.GetString(front, "type");
         switch (type)
@@ -75,7 +76,7 @@ internal static class Nexus2Q60Translator
                 return ("clock", config);
             }
             case "performance":
-                return ("monitoring", Nexus2ConfigBuilders.Monitoring(PerformanceSlots(front)));
+                return ("monitoring", Nexus2ConfigBuilders.Monitoring(PerformanceSlots(front), qSeriesDeviceId));
             case "weather":
             {
                 var location = Nexus2Json.GetObject(front, "location");

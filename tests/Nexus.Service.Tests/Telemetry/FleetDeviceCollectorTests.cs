@@ -90,6 +90,135 @@ public class FleetDeviceCollectorTests
     }
 
     [Fact]
+    public void Device_fields_carry_only_descriptor_strings()
+    {
+        var device = Assert.Single(FleetDeviceCollector.Collect(new[]
+        {
+            new UsbDeviceEntry
+            {
+                VendorId = 1, ProductId = 2, Name = "Shown name", Manufacturer = "Shown maker",
+                ManufacturerString = " Own maker ", ProductString = new string('p', 200),
+            },
+        }));
+
+        Assert.Equal(("Shown name", "Shown maker", "Own maker"), (device.Name, device.Manufacturer, device.DeviceManufacturer));
+        Assert.Equal(new string('p', 64), device.DeviceProduct);
+    }
+
+    [Fact]
+    public void Device_fields_are_null_when_the_device_reported_no_strings()
+    {
+        var device = Assert.Single(FleetDeviceCollector.Collect(new[] { Entry(1, 2, "USB Input Device", "Microsoft") }));
+
+        Assert.Null(device.DeviceManufacturer);
+        Assert.Null(device.DeviceProduct);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Device_strings_do_not_depend_on_which_row_names_the_device_or_on_order(bool reversed)
+    {
+        var rows = new[]
+        {
+            Entry(1, 2, "HID Interface"),
+            new UsbDeviceEntry { VendorId = 1, ProductId = 2, Name = "Unit B", ProductString = "Unit B", ManufacturerString = "Maker B" },
+            new UsbDeviceEntry { VendorId = 1, ProductId = 2, Name = "Unit A", ProductString = "Unit A", ManufacturerString = "Maker A" },
+        };
+        if (reversed)
+            System.Array.Reverse(rows);
+
+        var device = Assert.Single(FleetDeviceCollector.Collect(rows));
+
+        Assert.Equal(("Maker A", "Unit A"), (device.DeviceManufacturer, device.DeviceProduct));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Manufacturer_and_product_come_from_one_unit(bool reversed)
+    {
+        var rows = new[]
+        {
+            new UsbDeviceEntry { VendorId = 1, ProductId = 2, ProductString = "Alpha", ManufacturerString = "Zeta" },
+            new UsbDeviceEntry { VendorId = 1, ProductId = 2, ProductString = "Zulu", ManufacturerString = "Acme" },
+        };
+        if (reversed)
+            System.Array.Reverse(rows);
+
+        var device = Assert.Single(FleetDeviceCollector.Collect(rows));
+
+        Assert.Equal(("Zeta", "Alpha"), (device.DeviceManufacturer, device.DeviceProduct));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Interface_rows_join_their_device_nodes_unit(bool reversed)
+    {
+        var rows = new[]
+        {
+            new UsbDeviceEntry { VendorId = 1, ProductId = 2, DeviceInstanceId = "B", ManufacturerString = "Acme" },
+            new UsbDeviceEntry { VendorId = 1, ProductId = 2, DeviceInstanceId = "b", ProductString = "Zulu" },
+            new UsbDeviceEntry { VendorId = 1, ProductId = 2, DeviceInstanceId = "A", ProductString = "Zz", ManufacturerString = "Zeta" },
+        };
+        if (reversed)
+            System.Array.Reverse(rows);
+
+        var device = Assert.Single(FleetDeviceCollector.Collect(rows));
+
+        Assert.Equal(("Acme", "Zulu"), (device.DeviceManufacturer, device.DeviceProduct));
+    }
+
+    [Fact]
+    public void Payload_names_the_device_fields_and_omits_them_when_null()
+    {
+        var payload = new FleetEventPayload
+        {
+            Specs = new FleetEventSpecs
+            {
+                Devices =
+                {
+                    new FleetEventDevice { Vid = 1, Pid = 2, DeviceManufacturer = "Maker", DeviceProduct = "Product" },
+                    new FleetEventDevice { Vid = 3, Pid = 4 },
+                },
+            },
+        };
+
+        var json = System.Text.Json.JsonSerializer.Serialize(payload, Nexus.Service.Serialization.AppJsonContext.Default.FleetEventPayload);
+
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var devices = doc.RootElement.GetProperty("specs").GetProperty("devices");
+        Assert.Equal("Maker", devices[0].GetProperty("deviceManufacturer").GetString());
+        Assert.Equal("Product", devices[0].GetProperty("deviceProduct").GetString());
+        Assert.Equal(new[] { "vid", "pid", "name", "manufacturer" }, devices[1].EnumerateObject().Select(p => p.Name).ToArray());
+    }
+
+    public static TheoryData<string, string> CappedStrings() => new()
+    {
+        { new string('N', 63) + "\U0001F600", new string('N', 63) },
+        { new string('N', 62) + "\U0001F600", new string('N', 62) + "\U0001F600" },
+        { new string('N', 63) + " tail", new string('N', 63) },
+        { new string('N', 64), new string('N', 64) },
+    };
+
+    [Theory]
+    [MemberData(nameof(CappedStrings))]
+    public void Every_string_is_capped_in_its_final_form(string reported, string sent)
+    {
+        var device = Assert.Single(FleetDeviceCollector.Collect(new[]
+        {
+            new UsbDeviceEntry
+            {
+                VendorId = 1, ProductId = 2, Name = reported, Manufacturer = reported,
+                ManufacturerString = reported, ProductString = reported,
+            },
+        }));
+
+        Assert.Equal((sent, sent, sent, sent), (device.Name, device.Manufacturer, device.DeviceManufacturer, device.DeviceProduct));
+    }
+
+    [Fact]
     public void Never_carries_a_serial()
     {
         var props = typeof(FleetEventDevice).GetProperties().Select(p => p.Name).ToArray();

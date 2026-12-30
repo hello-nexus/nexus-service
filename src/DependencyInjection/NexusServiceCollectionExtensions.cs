@@ -1026,10 +1026,12 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Lighting.SmartHubLightingFrameWriter>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Lighting.SmartHubLightingFrameWriter>());
 
-        // Nollie: multi-channel ARGB controllers driven natively over HID.
-        // Several attach at once, so the hub holds a set. Channels are always
-        // resizable - the protocol reports no LED count.
+        // Nollie: multi-channel ARGB controllers driven natively over HID, or
+        // over the CDC serial port on NollieOS 3 firmware. Several attach at
+        // once, so the hub holds a set. Channels are always resizable - the
+        // protocol reports no LED count.
         services.AddSingleton<Nexus.Service.Peripherals.Nollie.NollieHub>();
+        services.AddSingleton<Nexus.Service.Peripherals.Nollie.INollieSerialPorts, Nexus.Service.Peripherals.Nollie.NollieSerialPorts>();
         services.AddSingleton<Nexus.Service.Lighting.NollieLightingDeviceProvider>();
         services.AddSingleton<Nexus.Service.Lighting.ILightingFrameContributor>(
             sp => sp.GetRequiredService<Nexus.Service.Lighting.NollieLightingDeviceProvider>());
@@ -1447,6 +1449,7 @@ public static class NexusServiceCollectionExtensions
             var usbAio = new Lazy<Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio?>(
                 () => sp.GetService<Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio>());
             hub.UsbAioMac = () => usbAio.Value?.Params?.Mac;
+            hub.UsbAioWriting = () => usbAio.Value?.IsWriting ?? false;
             var streamedStore = sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelStore>();
             var streamedPanels = new Lazy<Nexus.Service.Panel.Streams.StreamedPanelCoordinator?>(
                 () => sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>());
@@ -1747,6 +1750,7 @@ public static class NexusServiceCollectionExtensions
             new Nexus.Service.Peripherals.BulkPanels.UniversalScreen88Driver(),
             new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.GlacierMatrix),
             new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.MaxE87),
+            new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.Lmk100),
             new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.Arc),
             new Nexus.Service.Peripherals.BulkPanels.HydroShift2LcdDriver(),
             new Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver(),
@@ -2256,20 +2260,24 @@ public static class NexusServiceCollectionExtensions
         });
         services.AddSingleton<Nexus.Service.Devices.Detection.IUsbEnumerator>(sp =>
             sp.GetRequiredService<Nexus.Service.Devices.Detection.CachingUsbEnumerator>());
+        services.AddSingleton<Nexus.Service.Devices.Detection.IUsbDeviceStrings, Nexus.Service.Devices.Detection.WindowsUsbDeviceStrings>();
         services.AddHostedService(sp =>
             new Nexus.Service.Devices.Detection.UsbDeviceChangeNotifier(
                 sp.GetRequiredService<Nexus.Service.Devices.Detection.CachingUsbEnumerator>()));
 #elif MACOS
+        services.AddSingleton<Nexus.Service.Devices.Detection.IUsbDeviceStrings>(Nexus.Service.Devices.Detection.EntryUsbDeviceStrings.Instance);
         services.AddSingleton<Nexus.Service.Devices.Detection.MacUsbEnumerator>();
         services.AddSingleton<Nexus.Service.Devices.Detection.IUsbEnumerator>(sp =>
             new Nexus.Service.Devices.Detection.CachingUsbEnumerator(
                 sp.GetRequiredService<Nexus.Service.Devices.Detection.MacUsbEnumerator>()));
 #elif LINUX
+        services.AddSingleton<Nexus.Service.Devices.Detection.IUsbDeviceStrings>(Nexus.Service.Devices.Detection.EntryUsbDeviceStrings.Instance);
         services.AddSingleton<Nexus.Service.Devices.Detection.LinuxUsbEnumerator>();
         services.AddSingleton<Nexus.Service.Devices.Detection.IUsbEnumerator>(sp =>
             new Nexus.Service.Devices.Detection.CachingUsbEnumerator(
                 sp.GetRequiredService<Nexus.Service.Devices.Detection.LinuxUsbEnumerator>()));
 #else
+        services.AddSingleton<Nexus.Service.Devices.Detection.IUsbDeviceStrings>(Nexus.Service.Devices.Detection.EntryUsbDeviceStrings.Instance);
         services.AddSingleton<Nexus.Service.Devices.Detection.StubUsbEnumerator>();
         services.AddSingleton<Nexus.Service.Devices.Detection.IUsbEnumerator>(sp =>
             new Nexus.Service.Devices.Detection.CachingUsbEnumerator(

@@ -80,6 +80,8 @@ public sealed class LinuxUsbEnumerator : IUsbEnumerator
                     ProductId = pid,
                     Name = deviceName,
                     Manufacturer = manufacturer,
+                    ManufacturerString = manufacturer,
+                    ProductString = product,
                     Serial = serial,
                     Location = location,
                     Class = classStr,

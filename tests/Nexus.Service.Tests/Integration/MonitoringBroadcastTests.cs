@@ -122,7 +122,10 @@ internal sealed class StubSensorProvider : ISensorProvider
     public string GetRamBrandModel() => "";
     public string GetStorageBrandModel() => "";
     public void SetPollingRate(int pollingRate) { }
-    public Task ReadyAsync(CancellationToken ct = default) => Task.CompletedTask;
+    public Task Ready { get; set; } = Task.CompletedTask;
+    public Task ReadyAsync(CancellationToken ct = default) => Ready;
+    public Func<long> HardwareRevision { get; set; } = () => 0;
+    public long GetHardwareRevision() => HardwareRevision();
 }
 
 internal sealed class StubPerformanceProvider : IPerformanceProvider

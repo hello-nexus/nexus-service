@@ -78,6 +78,75 @@ public class SandboxIsolationDefenseTests
         Assert.Equal(expected, AuthRequestPolicy.IsAllowedQueryTokenFetchDest(ctx));
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void QueryTokenFetchDest_AllowsWebsocketDestOnlyOnAnUpgrade(bool isUpgrade, bool expected)
+    {
+        var ctx = new DefaultHttpContext();
+        ctx.Request.Method = "GET";
+        ctx.Request.Path = "/ws";
+        ctx.Request.QueryString = new QueryString("?token=tok123");
+        ctx.Request.Headers["Sec-Fetch-Dest"] = "websocket";
+        ctx.Features.Set<Microsoft.AspNetCore.Http.Features.IHttpWebSocketFeature>(new StubWebSocketFeature(isUpgrade));
+
+        Assert.Equal(expected, AuthRequestPolicy.IsAllowedQueryTokenFetchDest(ctx));
+    }
+
+    private sealed class StubWebSocketFeature(bool isUpgrade) : Microsoft.AspNetCore.Http.Features.IHttpWebSocketFeature
+    {
+        public bool IsWebSocketRequest => isUpgrade;
+        public Task<System.Net.WebSockets.WebSocket> AcceptAsync(WebSocketAcceptContext context) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task WebKitUpgradeWithQueryToken_ReachesTheSocket_AndAPlainGetWithThatDestIsRefused()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseTestServer();
+        var store = new InMemoryConfigStore();
+        var tokens = new TokenService(store);
+        var hub = new MultiplexHub();
+        var pairing = new PanelPhonePairingService(store, hub);
+        builder.Services.AddSingleton<IConfigStore>(store);
+        builder.Services.AddSingleton(tokens);
+        builder.Services.AddSingleton(hub);
+        builder.Services.AddSingleton(pairing);
+
+        await using var app = builder.Build();
+        app.Use(async (ctx, next) =>
+        {
+            ctx.Connection.RemoteIpAddress = IPAddress.Loopback;
+            await next();
+        });
+        app.UseWebSockets();
+        app.UseRouting();
+        app.UseNexusPathAuth();
+        app.Map("/ws", async (HttpContext ctx) =>
+        {
+            if (!ctx.WebSockets.IsWebSocketRequest) { ctx.Response.StatusCode = 400; return; }
+            using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
+            await socket.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "ok", CancellationToken.None);
+        });
+
+        await app.StartAsync();
+        var server = app.GetTestServer();
+        var wsUri = new Uri($"ws://localhost:9400/ws?token={Uri.EscapeDataString(tokens.Token)}");
+
+        var wsClient = server.CreateWebSocketClient();
+        wsClient.ConfigureRequest = req => req.Headers["Sec-Fetch-Dest"] = "websocket";
+        using (var socket = await wsClient.ConnectAsync(wsUri, CancellationToken.None))
+        {
+            Assert.Equal(System.Net.WebSockets.WebSocketState.Open, socket.State);
+        }
+
+        using var client = app.GetTestClient();
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"http://localhost:9400/ws?token={Uri.EscapeDataString(tokens.Token)}");
+        req.Headers.Add("Sec-Fetch-Dest", "websocket");
+        using var res = await client.SendAsync(req);
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+    }
+
     [Fact]
     public void ExtractRequestToken_RejectsQueryTokenOnJsonRoutesAndMutations()
     {
@@ -248,6 +317,10 @@ public class SandboxIsolationDefenseTests
             Assert.Contains("sandbox allow-scripts", csp);
             Assert.Contains("default-src 'none'", csp);
             Assert.DoesNotContain("'self'", csp);
+            // The sandbox boots its worker from a data: URL so the worker stays a secure context; web public/sandbox.html must match.
+            Assert.Equal(
+                "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob: 'wasm-unsafe-eval'; worker-src blob: data:; connect-src blob: data:;",
+                csp);
         }
 
         // 5. Slash/backslash spellings normalize to /sandbox.html

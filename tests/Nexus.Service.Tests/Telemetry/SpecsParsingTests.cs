@@ -10,6 +10,8 @@ public class SpecsParsingTests
     [InlineData("31.9 GB", 32)]
     [InlineData("16 GB", 16)]
     [InlineData("64 GB DDR5", 64)]
+    [InlineData("1 TB (16 × 64 GB Kingston KF560C36-16)", 1024)]
+    [InlineData("1.5 TB DDR5-4800 (24 sticks)", 1536)]
     public void ParseRamGb_takes_the_first_GB_figure(string input, int expected)
         => Assert.Equal(expected, SystemProfileService.ParseRamGb(input));
 

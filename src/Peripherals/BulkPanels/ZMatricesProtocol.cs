@@ -46,6 +46,24 @@ public static class ZMatricesProtocol
     public static byte[] EncodeBrightnessCommand(int percent) =>
         new byte[] { 0xAA, 0x2E, 0x04, 0x00, (byte)Math.Clamp(percent, 0, 100), 0x00 };
 
+    /// <summary>
+    /// The LMK100 backlight (firmware 1.0.3, PWM duty = percent): exactly 46 bytes, byte 1 equal to the length,
+    /// rotation 0-3 at byte 3, a sum16 of bytes 2-43 at 44. The firmware drops any other frame without a reply.
+    /// </summary>
+    public static byte[] EncodeChecksummedBrightnessCommand(int percent, int rotation)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(rotation);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(rotation, 3);
+        var command = new byte[46];
+        command[0] = 0xAA;
+        command[1] = 0x2E;
+        command[2] = 0x04;
+        command[3] = (byte)rotation;
+        command[4] = (byte)Math.Clamp(percent, 0, 100);
+        BinaryPrimitives.WriteUInt16LittleEndian(command.AsSpan(44), Sum16(command.AsSpan(2, 42)));
+        return command;
+    }
+
     public static int TransPacketCount(int jpegLength) =>
         Math.Max(1, (jpegLength + TransPayloadSize - 1) / TransPayloadSize);
 

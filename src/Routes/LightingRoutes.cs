@@ -236,8 +236,8 @@ public static class LightingRoutes
         }).AllowPanel();
         app.MapGet("/lighting/music-reactive", (Nexus.Service.Persistence.IConfigStore store) =>
             new Models.Lighting.MusicReactiveBody { Enabled = store.Load().Lighting.MusicReactive }).AllowPanel();
-        // Which output audio-reactive capture listens to. The Windows capture
-        // loop re-reads it periodically, so no restart is needed here.
+        // Which output audio-reactive capture listens to. The Windows and Linux
+        // capture loops re-read it periodically, so no restart is needed here.
         app.MapGet("/lighting/audio-output", (Nexus.Service.Persistence.IConfigStore store) =>
         {
             var l = store.Load().Lighting;

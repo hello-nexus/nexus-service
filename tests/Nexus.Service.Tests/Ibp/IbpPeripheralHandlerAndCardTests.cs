@@ -28,6 +28,7 @@ public class IbpPeripheralHandlerAndCardTests
     [InlineData(0x0303)]
     [InlineData(0x0304)]
     [InlineData(0x0305)]
+    [InlineData(0x0306)]
     public void Keeb_handler_no_longer_claims_the_ibuypower_keyboards(int pid)
     {
         var keeb = new KeebHandler();
@@ -76,7 +77,7 @@ public class IbpPeripheralHandlerAndCardTests
         Assert.True(DeviceControlPolicy.DefaultOn(kb.Id));
         Assert.True(DeviceControlPolicy.DefaultOn(mouse.Id));
         Assert.Null(DeviceControlPolicy.ConflictAppFor(kb.Id));
-        Assert.Equal(5, kb.Identifiers.Count);
+        Assert.Equal(6, kb.Identifiers.Count);
         Assert.Equal(2, mouse.Identifiers.Count);
         Assert.Empty(kb.Identifiers.Select(i => i.ProductId).Intersect(mouse.Identifiers.Select(i => i.ProductId)));
     }

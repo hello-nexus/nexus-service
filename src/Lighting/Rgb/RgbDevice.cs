@@ -83,8 +83,12 @@ public sealed class RgbDevice
         IsSaveOnly && IsEVisionKeyboard ? EVisionDefaultCapHz
         : IsDygma ? DygmaDefaultCapHz
         : IsLogitechG560 ? LogitechG560DefaultCapHz
+        : IsCorsairK70CoreSe ? CorsairK70CoreSeDefaultCapHz
         : IsOnI2cBus ? I2cBusDefaultCapHz
         : null;
+
+    /// <summary>Write cap in Hz no choice can exceed, or null: above it the keyboard drops key presses.</summary>
+    public int? MaxRateCeilingHz => IsCorsairK70CoreSe ? CorsairK70CoreSeDefaultCapHz : null;
 
     /// <summary>Each frame to an I2C/SMBus controller is a run of bus transactions that is CPU-heavy in the daemon.</summary>
     public const int I2cBusDefaultCapHz = 30;
@@ -105,6 +109,14 @@ public sealed class RgbDevice
     public bool IsLogitechG560 =>
         string.Equals(Vendor, "Logitech", StringComparison.OrdinalIgnoreCase)
         && Name.Contains("G560", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Default write cap in Hz for the Corsair K70 Core SE RGB: a faster frame stream makes the keyboard drop key presses at random.</summary>
+    public const int CorsairK70CoreSeDefaultCapHz = 15;
+
+    /// <summary>The Corsair K70 Core SE RGB, by its exact detector name (the controller has no VID/PID field on this struct).</summary>
+    public bool IsCorsairK70CoreSe =>
+        string.Equals(Vendor, "Corsair", StringComparison.OrdinalIgnoreCase)
+        && string.Equals(Name, "Corsair K70 Core SE RGB", StringComparison.Ordinal);
 
     /// <summary>The mode that turns every zone off ("Off", no colors), or null when the controller lists none.</summary>
     public RgbMode? FindOffMode()
@@ -166,16 +178,24 @@ public sealed class RgbDevice
     /// <summary>Id for a device without serial or location, assigned by <see cref="OpenRgbPinnedIds"/> before <see cref="StableId"/> is first read.</summary>
     public string? PinnedId { get; set; }
 
+    /// <summary>True when this Linux i2c device's saved keys live under its bus-less id.</summary>
+    public bool DropsBusNumber { get; set; }
+
     private string BuildStableId()
     {
         if (!string.IsNullOrEmpty(Serial))
             return $"openrgb-s-{Sanitize(Serial)}";
         if (!string.IsNullOrEmpty(Location))
+        {
+            // Linux numbers /dev/i2c-N in driver load order, which differs between distros and boots.
+            if (DropsBusNumber && OpenRgbSmbusIds.BuslessLocation(Location) is { } busless)
+                return $"openrgb-l-{Sanitize(busless)}";
             return $"openrgb-l-{Sanitize(Location)}";
+        }
         return PinnedId ?? $"openrgb-{Index}";
     }
 
-    private static string Sanitize(string s)
+    internal static string Sanitize(string s)
     {
         var buf = new char[s.Length];
         for (int i = 0; i < s.Length; i++)

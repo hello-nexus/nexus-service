@@ -571,4 +571,105 @@ public class Slv3LinkDiagTests
         Assert.Equal(keys.Count, lines.Count(l => l.Contains(" DUMP ") && l.Contains("reason=reappeared")));
         Assert.DoesNotContain(lines, l => l.Contains("dropped-dumps"));
     }
+
+    private static byte[] RecordWith(uint counter, byte rpmHi, byte rpmLo, uint idx)
+    {
+        var r = new byte[Slv3Protocol.RecordLength];
+        r[14] = (byte)(counter >> 24);
+        r[15] = (byte)(counter >> 16);
+        r[16] = (byte)(counter >> 8);
+        r[17] = (byte)counter;
+        r[20] = (byte)(idx >> 24);
+        r[21] = (byte)(idx >> 16);
+        r[22] = (byte)(idx >> 8);
+        r[23] = (byte)idx;
+        r[28] = rpmHi;
+        r[29] = rpmLo;
+        return r;
+    }
+
+    [Fact]
+    public void Describe_record_reads_the_counter_masked_rpm_and_idx()
+    {
+        var rec = RecordWith(0x0102A0B0, 0xF1, 0x2C, 0x00000000);
+        Assert.Equal("cnt=0102A0B0 rpm=300,0,0,0 idx=00000000", Slv3LinkDiag.DescribeRecord(rec));
+    }
+
+    [Fact]
+    public void Stuck_dumps_are_spaced_per_chain_with_the_first_full_and_the_rest_lean()
+    {
+        var d = Up();
+        var stuck = new List<(string Mac, long StuckMs)> { (Key, 3_000) };
+        var lines = new List<string>();
+        for (long t = 0; t <= 600_000; t += 1_000)
+        {
+            d.OnReply(t, Reply, 3, Slv3ReplyKind.Ok, 1);
+            d.OnSeen(Key, t, RecordWith((uint)t, 0, 0, 0), 4, 8);
+            d.EndPoll(t, gotList: true);
+            d.OnStuck(t, stuck);
+            lines.AddRange(Drain(d));
+        }
+        var headers = lines.Where(l => l.Contains(" DUMP ")).ToList();
+        // Fast spacing until the episode's dump budget is spent, then slow spacing.
+        var expected = Slv3LinkDiag.StuckDumpsFast + (int)((600_000 - (Slv3LinkDiag.StuckDumpsFast - 1) * Slv3LinkDiag.StuckDumpFastMs) / Slv3LinkDiag.StuckDumpSlowMs);
+        Assert.Equal(expected, headers.Count);
+        Assert.All(headers, h => Assert.Contains("reason=stuck stuckMs=3000 stuckChains=1", h));
+        // A full dump at the start and one more once the full-dump spacing has passed.
+        Assert.Equal(2, headers.Count(h => !h.EndsWith(" lean")));
+        Assert.Equal(headers.Count - 2, headers.Count(h => h.EndsWith(" lean")));
+        Assert.All(lines.Where(l => l.Contains(" CHRAW ")), l => Assert.Matches(@"cnt=[0-9A-F]{8} rpm=\d+,\d+,\d+,\d+ idx=[0-9A-F]{8} ", l));
+        Assert.Equal(lines.Count(l => l.Contains(" CHRAW ")), lines.Count(l => l.Contains(" CHRAW ") && l.Contains("cnt=")));
+    }
+
+    [Fact]
+    public void Stuck_dump_spacing_survives_the_chain_leaving_and_re_entering_the_list()
+    {
+        var d = Up();
+        var stuck = new List<(string Mac, long StuckMs)> { (Key, 3_000) };
+        Poll(d, 0, true);
+        d.OnStuck(0, stuck);
+        d.OnStuck(1_000, new List<(string Mac, long StuckMs)>());
+        d.OnStuck(2_000, stuck);
+        Assert.Single(Drain(d), l => l.Contains(" DUMP "));
+
+        d.OnStuck(4_000, new List<(string Mac, long StuckMs)>());
+        d.OnStuck(4_500, stuck);
+        Assert.DoesNotContain(Drain(d), l => l.Contains(" DUMP "));
+
+        d.OnStuck(5_000, stuck);
+        var again = Assert.Single(Drain(d), l => l.Contains(" DUMP "));
+        Assert.EndsWith(" lean", again);
+    }
+
+    [Fact]
+    public void Stuck_dumps_of_many_chains_share_one_limit()
+    {
+        const int Hours = 2;
+        const long MaxBytesPerDay = 12_000_000;
+        var d = Up();
+        var stuck = Enumerable.Range(0, 8).Select(i => ($"811085E566{i:X2}", 3_000L)).ToList();
+        var reply = new byte[Slv3Protocol.PageLength];
+        long bytes = 0;
+        var headers = new List<string>();
+        for (long t = 0; t < Hours * 3_600_000L; t += 360)
+        {
+            d.OnReply(t, reply, 3, Slv3ReplyKind.Ok, 8);
+            foreach (var (mac, _) in stuck)
+            {
+                d.OnSeen(mac, t, Record, 4, 8);
+                if (t % 1_080 == 0) d.OnUpload(mac, t, Slv3UploadKind.Window, true, 90, t, Slv3UploadReason.Ok);
+            }
+            d.EndPoll(t, gotList: true);
+            d.OnStuck(t, stuck);
+            foreach (var l in Drain(d).Where(l => !l.Contains(" SUM ")))
+            {
+                bytes += l.Length + 1;
+                if (l.Contains(" DUMP ")) headers.Add(l);
+            }
+        }
+
+        Assert.All(headers, h => Assert.Contains("reason=stuck", h));
+        Assert.True(headers.Count(h => !h.EndsWith(" lean")) > 1);
+        Assert.True(bytes * 24 / Hours < MaxBytesPerDay, $"{bytes * 24 / Hours} bytes a day");
+    }
 }

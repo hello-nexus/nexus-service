@@ -44,7 +44,7 @@ are in [`docs/network-transport.md`](docs/network-transport.md).
 
 ## Develop
 
-Prerequisites: .NET 10 SDK 10.0.404 or newer (pinned by `global.json`). Node.js 22 if you want the embedded dashboard;
+Prerequisites: .NET 11 SDK 11.0.101 or newer (pinned by `global.json`). Node.js 22 if you want the embedded dashboard;
 the build pulls it in from a sibling `nexus-web` checkout.
 
 Windows builds compile LibreHardwareMonitor from the `external/LibreHardwareMonitor`
@@ -141,8 +141,8 @@ tests/
 
 ## Build
 
-One AOT binary per OS. Windows targets `net10.0-windows10.0.19041.0`; macOS
-and Linux target `net10.0`.
+One AOT binary per OS. Windows targets `net11.0-windows10.0.19041.0`; macOS
+and Linux target `net11.0`.
 
 ```sh
 dotnet publish -c Release -r win-x64   -o publish-win     # Windows host only (LHM builds from source)

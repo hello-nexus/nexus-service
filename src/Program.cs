@@ -137,7 +137,7 @@ var url = ServiceLaunchIntent.ResolveServiceUrl(args);
 var servicePort = ServiceLaunchIntent.ResolveServicePort(url);
 Nexus.Service.Lifecycle.BootTimer.Mark("after URL resolve");
 
-// macOS has no cross-process named mutex, so a running instance is found by its
+// macOS takes no named mutex (TakesSingleInstanceMutex), so a running instance is found by its
 // port, before the log opens (a second boot rotates the live log away). The
 // launchd agent (KeepAlive) waits for the port instead of crash-looping on bind.
 // Linux has no guard either. Only a launch inside the nexus.service cgroup stands by (a
@@ -205,10 +205,10 @@ Nexus.Service.Lifecycle.BootTimer.Mark("after ServiceLog.Initialize");
 // When relaunching elevated, retry for up to 10s while the parent shuts down.
 // The Windows SCM instance holds it too, so a user-mode launch while the service
 // runs hands off instead of starting a second service that fails opening the
-// stores the first one holds. Not macOS: a NativeAOT named mutex there is
-// process-local, so it cannot guard against another process.
+// stores the first one holds. macOS and Linux use the port check above instead.
 System.Threading.Mutex? singleInstance = null;
-if (serviceMode && !testHost && OperatingSystem.IsWindows())
+var takesSingleInstanceMutex = ServiceLaunchIntent.TakesSingleInstanceMutex(OperatingSystem.IsWindows(), testHost);
+if (takesSingleInstanceMutex && serviceMode)
 {
     singleInstance = new System.Threading.Mutex(true, "Global\\NexusServiceMutex", out var ownsMutex);
     if (!ownsMutex)
@@ -217,7 +217,7 @@ if (serviceMode && !testHost && OperatingSystem.IsWindows())
         singleInstance = null;
     }
 }
-else if (!serviceMode && !testHost)
+else if (takesSingleInstanceMutex)
 {
     bool isFirst;
     var deadline = DateTime.UtcNow.AddSeconds(isRelaunchElevated ? 10 : 0);
@@ -1088,6 +1088,13 @@ catch (OperationCanceledException) when (stopping.IsCancellationRequested)
 {
     // Stopped (SIGTERM, /service/stop) before the host finished starting: a clean exit, not a crash.
 }
+catch (Exception ex) when (ex is not OperationCanceledException && stopping.IsCancellationRequested)
+{
+    // A BackgroundService that threw from ExecuteAsync rethrows here once the host stops.
+    // The host already logged it and stopped; keep the exit clean instead of raising a crash report.
+    // A failure before any stop was requested (a startup failure) still propagates.
+    Nexus.Service.Platform.ServiceLog.Error($"host stopped after a background service failed: {ex}");
+}
 return 0;
 
 // ── Local functions ─────────────────────────────────────────────────────────
@@ -1200,27 +1207,60 @@ static void FastServiceShutdown(WebApplication app)
         fanRelease,
         lightsOff,
         // Every stop, not only a real OS shutdown: the daemon finishes the device writes it holds
-        // and exits, with a kill behind its deadline. After the lights-off, whose black frames it must let land, and the fan hand-back, which it would refuse.
-        Task.Run(async () =>
+        // and exits, with a kill behind its deadline. After the lights-off, whose black frames it
+        // must let land, and the fan hand-back, which it would refuse. A second SPD page-0 reset runs
+        // after the daemon has exited, so the daemon cannot switch a RAM page after it; with RAM
+        // temperatures on, the daemon's graceful deadline leaves SpdResetReserve for it.
+        Task.Run(() =>
         {
-            try
-            {
-                await lightsOff.ConfigureAwait(false);
-                await fanRelease.ConfigureAwait(false);
-                var rgb = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
-                if (rgb is not null)
+            var cap = osShutdown
+                ? Nexus.Service.Lifecycle.HostShutdown.OsShutdownTeardownBudget
+                : Nexus.Service.Lifecycle.HostShutdown.FastTeardownBudget;
+            var maxSpdBudget = TimeSpan.FromMilliseconds(osShutdown ? 4000 : 1200);
+            return Nexus.Service.Sensors.ShutdownSpdSequence.RunAsync(
+                lightsOff,
+                fanRelease,
+                async () =>
                 {
-                    await rgb.StopDaemonForShutdownAsync(osShutdown, sw.Elapsed).ConfigureAwait(false);
-                }
-            }
-            catch { }
+                    var rgb = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
+                    if (rgb is null)
+                    {
+                        return true;
+                    }
+                    var spdActive = sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.SpdActive == true;
+                    await rgb.StopDaemonForShutdownAsync(
+                        osShutdown,
+                        sw.Elapsed,
+                        reserve: spdActive ? Nexus.Service.Lighting.Rgb.DaemonStopBudget.SpdResetReserve : null).ConfigureAwait(false);
+                    var exited = rgb.DaemonExitConfirmed;
+                    if (!exited && spdActive)
+                    {
+                        Console.Error.WriteLine("[lhm] final DIMM SPD page reset skipped: OpenRGB may still be running");
+                    }
+                    return exited;
+                },
+                () => sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.FenceWalks(),
+                // First pass, parallel with the daemon stop: the SMBus mutex is taken per transaction, not across pages, so the
+                // reset does not starve the daemon's last DIMM writes (measured: nothing pending on T1 while it ran).
+                () =>
+                {
+                    try
+                    {
+                        var spd = sp.GetService<Nexus.Service.Sensors.ISpdPageReset>();
+                        // At the start, so a hanging light or fan cannot keep RAM detection running until the process ends.
+                        spd?.StopDetection();
+                        spd?.ResetSpdPages(maxSpdBudget);
+                    }
+                    catch { }
+                },
+                budget => sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPagesFinal(budget),
+                () => sw.Elapsed,
+                cap,
+                maxSpdBudget);
         }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.StreamDeck.StreamDeckConnectionWorker>()?.ResetConnectedSurfacesForShutdown(); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.Nollie.NollieConnectionWorker>()?.ReleaseAllForShutdown(); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.BulkPanels.HydroShift2CurvePlayer>()?.ReleaseForShutdown(); } catch { } }),
-        // Parallel with the daemon stop on purpose: the SMBus mutex is taken per transaction, not across pages, so the
-        // reset does not starve the daemon's last DIMM writes (measured: nothing pending on T1 while it ran).
-        Task.Run(() => { try { sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPages(TimeSpan.FromMilliseconds(osShutdown ? 4000 : 1200)); } catch { } }),
         Task.Run(() => { try { ReleaseUniversalScreen88(sp); } catch { } }),
         Task.Run(() => { try { ReleaseCorsairLinkLcd(sp); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.CorsairLink.CorsairLinkConnectionWorker>()?.ReleaseForShutdown(); } catch { } }),

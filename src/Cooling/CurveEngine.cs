@@ -354,6 +354,13 @@ public sealed class CurveEngine : BackgroundService
             return;
         }
 
+        // A duty that did not reach its device is written again this tick, curve or manual.
+        var unsent = _fans.TakeUnsentWrites();
+        if (unsent.Count > 0)
+        {
+            InvalidateManual(unsent);
+        }
+
         // Snapshots: the store hands back its live objects and route threads edit them.
         var curves = CoolingSnapshots.Curves(settings.Cooling);
         var manualSnapshot = CoolingSnapshots.ManualSpeeds(settings.Cooling);
@@ -463,10 +470,11 @@ public sealed class CurveEngine : BackgroundService
                 // A source that reads nothing (hub unplugged, not detected yet) holds the curve's fans at the
                 // last duty for a few ticks, which covers a stalled read, a start-up gap and a one-tick null.
                 // After that they are floored at a safe duty: never below it, never cut below what they already
-                // run at. A mix is unreadable when none of its members evaluated (missing or dangling). The
-                // guard still owns the final duty below, so it wins over this.
+                // run at. A mix is unreadable when none of its members evaluated (missing or dangling), a sync curve
+                // when the channel it follows is gone. The guard still owns the final duty below, so it wins over this.
                 var unreadable = (temp is null && NeedsTemperature(curveDoc.Type))
-                    || (curveDoc.Type == "Mixed" && NoMemberEvaluated(curveDoc.Mixed, rawByCurve));
+                    || (curveDoc.Type == "Mixed" && NoMemberEvaluated(curveDoc.Mixed, rawByCurve))
+                    || (curveDoc.Type == "Sync" && FollowedChannelMissing(curveDoc.Sync, channelDuty, curveOutputs));
                 var ramLoss = ObserveRamLoss(curveDoc, temp is not null, ramBlocked, ramLosses, rawByCurve);
                 if (ramLoss != RamLoss.None || _ramFloor.Tracks(curveDoc.Id))
                 {
@@ -872,7 +880,9 @@ public sealed class CurveEngine : BackgroundService
             }
             _guardDrivenOrphans.Remove(id);
             ForgetWrite(id);
-            if (!manual.ContainsKey(id))
+            // While the guard still raises fans, one a curve took over again this tick is not let go in between.
+            var takenOver = plan.Output.FloorDuty > 0 && driven.Contains(id);
+            if (!manual.ContainsKey(id) && !takenOver)
             {
                 _fans.ReleaseFan(id);
             }
@@ -1092,6 +1102,13 @@ public sealed class CurveEngine : BackgroundService
         }
         return true;
     }
+
+    // A sync curve with no source, or one that follows its own output, is left alone: EvaluateSync refuses both.
+    private static bool FollowedChannelMissing(SyncCurveData? sync, IReadOnlyDictionary<string, double> channelDuty, IReadOnlyList<CurveOutputDocument> outputs) =>
+        sync is not null
+        && !string.IsNullOrEmpty(sync.SourceChannelId)
+        && !channelDuty.ContainsKey(sync.SourceChannelId)
+        && !outputs.Any(o => string.Equals(o.Id, sync.SourceChannelId, StringComparison.Ordinal));
 
     // Consecutive ticks each curve's source has read nothing.
     private readonly Dictionary<string, int> _missingTicks = new(StringComparer.Ordinal);

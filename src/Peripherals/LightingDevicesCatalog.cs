@@ -263,6 +263,7 @@ public static class LightingDevicesCatalog
         Native("iBUYPOWER", "MK9 Keyboard",         "keyboard", "0x3402", "0x0303"),
         Native("iBUYPOWER", "MK9 Pro Keyboard",     "keyboard", "0x3402", "0x0304"),
         Native("iBUYPOWER", "MEK 4 Keyboard",       "keyboard", "0x3402", "0x0302"),
+        Native("iBUYPOWER", "MK11 Keyboard",        "keyboard", "0x3402", "0x0306"),
 
         // Lian Li - PIDs from src/Peripherals/LianLi*, Strimer, Galahad2, LianLiTl,
         // LianLiWireless. SL/TL-LCD are the fan-mounted LCD screens.
@@ -316,6 +317,8 @@ public static class LightingDevicesCatalog
         Native("Nollie",  "Nollie 16 (OS2.1)",      "light",    "0x16D5", "0x2A16"),
         Native("Nollie",  "Nollie 32 (OS2.1)",      "light",    "0x16D5", "0x2A32"),
         Native("Nollie",  "Prism8 (OS2.1)",         "light",    "0x16D5", "0x2C08"),
+        Native("Nollie",  "Nollie 1 (OS3)",         "light",    "0x3A59", "0x2A01"),
+        Native("Nollie",  "Nollie 8 (OS3)",         "light",    "0x3A59", "0x2A08"),
 
         // Tryx - PIDs from src/Peripherals/Tryx/Panorama. All are LCD-screen AIOs.
         Native("Tryx",    "Panorama",               "aio",      "0x391A", "0x1011", screen: true),
@@ -363,6 +366,7 @@ public static class LightingDevicesCatalog
         // ZMatrices LCDs - PIDs from ZMatricesModel in src/Peripherals/BulkPanels/ZMatricesPanelDriver.cs.
         Native("Aftershock", "Glacier Matrix 360",  "aio",      "0x38C1", "0x0026", screen: true, rgb: false),
         Native("ZMatrices",  "MAX E87",             "light",    "0x38C1", "0x0032", screen: true, rgb: false),
+        Native("iBUYPOWER",  "LMK100",              "keyboard", "0x3402", "0x0C07", screen: true, rgb: false),
         Native("ZMatrices",  "Arc",                 "aio",      "0x3402", "0x0C08", screen: true, rgb: false),
 
         // JPEG-over-HID cooler LCDs - PIDs from src/Peripherals/JpegPanels/JpegPanelModel.cs.
@@ -464,6 +468,7 @@ public static class LightingDevicesCatalog
     {
         "Cooler Master", "Lian Li", "Turtle Beach", "Das Keyboard", "Red Square",
         "Dark Project", "Attack Shark", "Dream Cheeky", "Raspberry Pi", "FL ESPORTS",
+        "Designed By GG",
     };
 
     internal static (string vendor, string model) SplitVendorModel(string name)

@@ -59,6 +59,174 @@ public sealed class DisplayTopologyTests : IDisposable
             RawHardwareId = rawHw,
         };
 
+    private static RawDisplayInfo Shared(string id, DisplayNativeFacts? native, string manufacturer = "DEL", string model = "D0E6", int width = 1920)
+    {
+        var display = Monitor(id);
+        display.Manufacturer = manufacturer;
+        display.Model = model;
+        // A model-only relink never targets the primary display.
+        display.IsPrimary = false;
+        display.ResolutionWidth = width;
+        display.ResolutionHeight = 440;
+        display.Fingerprint = new DisplayFingerprint { Manufacturer = manufacturer, Product = model };
+        display.Native = native;
+        return display;
+    }
+
+    private static DisplayNativeFacts MeridianFacts => new() { Width = 1920, Height = 440 };
+
+    private PanelDeviceRecord PromotedByHand(string displayId, bool hosted)
+    {
+        var (record, _) = _registry.AllocateForDisplay(displayId, null, new PanelDeviceCapabilities { Surface = PanelSurfaces.Monitor },
+            new DisplayFingerprint { Manufacturer = "DEL", Product = "D0E6" });
+        if (!hosted) _registry.DisablePanelForDisplay(displayId);
+        return record;
+    }
+
+    [Fact]
+    public void A_meridian_promoted_by_hand_gets_its_family_with_hosting_off_and_then_relinks()
+    {
+        var record = PromotedByHand("old", hosted: false);
+        var provider = new FakeProvider { Displays = new List<RawDisplayInfo> { Shared("old", MeridianFacts) } };
+        using var service = new DisplayTopologyService(provider, _registry);
+
+        service.GetTopology();
+
+        Assert.Equal(KnownPanelDisplays.MeridianFamily, _registry.Get(record.Id)!.Capabilities!.Family);
+        Assert.False(PanelHosting.IsOn(_registry.Get(record.Id)!));
+        service.GetTopology();
+        provider.Displays = new List<RawDisplayInfo> { Shared("new", MeridianFacts) };
+        var clock = 0L;
+        var registry = new PanelDeviceRegistry(_store) { ClockMs = () => clock };
+        using var later = new DisplayTopologyService(provider, registry);
+        later.GetTopology();
+        clock = PanelDeviceRegistry.WeakRelinkConfirmMs;
+        later.GetTopology();
+
+        Assert.Equal("new", registry.Get(record.Id)!.DisplayId);
+    }
+
+    [Theory]
+    [InlineData(1280, false, true)]
+    [InlineData(1280, true, false)]
+    [InlineData(0, false, false)]
+    public void A_record_with_no_family_on_an_lmk100_or_unknown_display_gets_no_family(int nativeWidth, bool noFacts, bool marked)
+    {
+        var record = PromotedByHand("old", hosted: false);
+        var native = noFacts ? null : nativeWidth == 0 ? new DisplayNativeFacts() : new DisplayNativeFacts { Width = nativeWidth, Height = 440 };
+        var before = _registry.Get(record.Id)!.Capabilities!;
+        using var service = new DisplayTopologyService(new FakeProvider { Displays = new List<RawDisplayInfo> { Shared("old", native) } }, _registry);
+
+        service.GetTopology();
+
+        var after = _registry.Get(record.Id)!.Capabilities!;
+        Assert.Null(after.Family);
+        Assert.Equal(before.CssWidth, after.CssWidth);
+        Assert.Equal(marked ? true : null, _store.Load().PanelDevices[record.Id].Lmk100Monitor);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_hand_promoted_meridian_beside_an_unrecorded_lmk100_stays_and_gets_its_family(bool hosted)
+    {
+        var record = PromotedByHand("meridian", hosted);
+        var clock = 0L;
+        var registry = new PanelDeviceRegistry(_store) { ClockMs = () => clock };
+        var provider = new FakeProvider
+        {
+            Displays = new List<RawDisplayInfo>
+            {
+                Shared("meridian", MeridianFacts),
+                Shared("lmk100", new() { Width = 1280, Height = 440 }, width: 1280),
+            },
+        };
+        using var service = new DisplayTopologyService(provider, registry);
+
+        service.GetTopology();
+        service.GetTopology();
+        clock = PanelDeviceRegistry.WeakRelinkConfirmMs + 1;
+        service.GetTopology();
+
+        var after = registry.Get(record.Id)!;
+        Assert.Equal("meridian", after.DisplayId);
+        Assert.Equal(KnownPanelDisplays.MeridianFamily, after.Capabilities!.Family);
+        Assert.False(registry.RelinkPending(record.Id));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_unreadable_edid_never_takes_a_meridians_family_away(bool noFacts)
+    {
+        var record = PromotedByHand("old", hosted: true);
+        var provider = new FakeProvider { Displays = new List<RawDisplayInfo> { Shared("old", MeridianFacts) } };
+        using var service = new DisplayTopologyService(provider, _registry);
+        service.GetTopology();
+        var before = _registry.Get(record.Id)!.Capabilities!;
+
+        provider.Displays = new List<RawDisplayInfo> { Shared("old", noFacts ? null : new DisplayNativeFacts(), width: 1280) };
+        service.GetTopology();
+
+        var after = _registry.Get(record.Id)!.Capabilities!;
+        Assert.Equal(KnownPanelDisplays.MeridianFamily, after.Family);
+        Assert.Equal((before.CssWidth, before.Touch, before.Dpi), (after.CssWidth, after.Touch, after.Dpi));
+    }
+
+    [Fact]
+    public void A_hosting_off_lmk100_record_is_not_made_a_meridian()
+    {
+        var record = PromotedByHand("port", hosted: false);
+        var provider = new FakeProvider { Displays = new List<RawDisplayInfo> { Shared("port", new() { Width = 1280, Height = 440 }, width: 1280) } };
+        using var service = new DisplayTopologyService(provider, _registry);
+        service.GetTopology();
+
+        provider.Displays = new List<RawDisplayInfo> { Shared("port", MeridianFacts) };
+        service.GetTopology();
+
+        Assert.False(_registry.RelinkPending(record.Id));
+        Assert.Null(_registry.Get(record.Id)!.Capabilities!.Family);
+        Assert.True(_store.Load().PanelDevices[record.Id].Lmk100Monitor);
+    }
+
+    [Fact]
+    public void Capability_sync_skips_a_record_awaiting_relink_and_syncs_it_once_applied()
+    {
+        static RawDisplayInfo Horizon(string id) => Shared(id, new() { Width = 1920, Height = 440 }, "IPA", "0100");
+        PanelDeviceRecord Promote(string displayId)
+        {
+            var (record, _) = _registry.AllocateForDisplay(displayId, null,
+                new PanelDeviceCapabilities { Surface = PanelSurfaces.Monitor, Family = KnownPanelDisplays.HorizonFamily },
+                new DisplayFingerprint { Manufacturer = "IPA", Product = "0100" });
+            return record;
+        }
+        var clock = 0L;
+        var registry = new PanelDeviceRegistry(_store) { ClockMs = () => clock };
+        var moving = Promote("reused");
+        var staying = Promote("steady");
+        var provider = new FakeProvider
+        {
+            Displays = new List<RawDisplayInfo> { Shared("reused", MeridianFacts), Horizon("moved"), Horizon("steady") },
+        };
+        using var service = new DisplayTopologyService(provider, registry);
+
+        service.GetTopology();
+
+        Assert.True(registry.RelinkPending(moving.Id));
+        Assert.Equal(KnownPanelDisplays.HorizonFamily, registry.Get(moving.Id)!.Capabilities!.Family);
+        Assert.Null(registry.Get(moving.Id)!.Capabilities!.CssWidth);
+        Assert.False(registry.RelinkPending(staying.Id));
+        Assert.NotNull(registry.Get(staying.Id)!.Capabilities!.CssWidth);
+
+        clock = PanelDeviceRegistry.WeakRelinkConfirmMs;
+        service.GetTopology();
+
+        var moved = registry.Get(moving.Id)!;
+        Assert.Equal("moved", moved.DisplayId);
+        Assert.Equal(KnownPanelDisplays.HorizonFamily, moved.Capabilities!.Family);
+        Assert.NotNull(moved.Capabilities.CssWidth);
+    }
+
     [Fact]
     public void Y70_display_is_flagged_and_not_hostable()
     {

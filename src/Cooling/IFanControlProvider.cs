@@ -47,7 +47,7 @@ public interface IFanControlProvider
     /// <summary>Read current temperature by sensor ID. Returns null if sensor not found.</summary>
     float? ReadTemperature(string sensorId);
 
-    /// <summary><see cref="ReadTemperature(string)"/>, with <paramref name="ramReadsBlocked"/> true when it is null because reads of that RAM stick are refused or paused, not because the sensor is missing.</summary>
+    /// <summary><see cref="ReadTemperature(string)"/>, with <paramref name="ramReadsBlocked"/> true when it is null because reads of that RAM stick are refused, failed or paused, not because the sensor is missing.</summary>
     float? ReadTemperature(string sensorId, out bool ramReadsBlocked)
     {
         ramReadsBlocked = false;
@@ -65,6 +65,12 @@ public interface IFanControlProvider
     /// overrides. Otherwise the curve engine's per-tick writes would pollute
     /// the override dict and trip preset-derivation logic.</summary>
     void DriveFanSpeed(string channelId, int dutyPercent);
+
+    /// <summary>
+    /// Channels whose last duty write failed without throwing, each reported once. The curve engine skips a duty it
+    /// already wrote, so without this a lost speed increase stays lost until the duty changes again.
+    /// </summary>
+    IReadOnlyCollection<string> TakeUnsentWrites() => Array.Empty<string>();
 
     /// <summary>Release fan channel back to BIOS/automatic control and drop
     /// its Cooling.ManualSpeeds entry - the user's explicit per-fan choice.</summary>

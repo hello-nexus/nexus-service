@@ -102,6 +102,56 @@ public sealed class DeckKeyRendererTests : IDisposable
         Assert.True(corner.Red > corner.Blue, $"expected the power category's red-leaning fill, got {corner}");
     }
 
+    private static DeckSlot Hotkey(string keys, DeckIcon? icon = null) =>
+        new() { Color = "#222222", Icon = icon, Action = new DeckAction { Type = "hotkey", Keys = keys } };
+
+    [Fact]
+    public void Render_HotkeyOnTheDefaultIcon_ShowsTheKeyInsteadOfTheKeyboardGlyph()
+    {
+        var keyboardGlyph = _renderer.Render(Hotkey("numpad0", new DeckIcon { Kind = "lucide", Value = "Keyboard" }), false, Mk2, 0);
+        var zero = _renderer.Render(Hotkey("numpad0"), false, Mk2, 0);
+        var f13 = _renderer.Render(Hotkey("f13"), false, Mk2, 0);
+        var combo = _renderer.Render(Hotkey("ctrl+shift+m"), false, Mk2, 0);
+
+        Assert.NotEqual(keyboardGlyph, zero);
+        Assert.NotEqual(zero, f13);
+        Assert.NotEqual(f13, combo);
+        using var image = Decode(zero!);
+        Assert.True(LitPixelCount(image, threshold: 200) > 0, "the key text paints in white");
+    }
+
+    [Fact]
+    public void Render_HotkeyWithAUserIcon_KeepsThatIcon()
+    {
+        var star = new DeckIcon { Kind = "lucide", Value = "Star" };
+        var hotkey = _renderer.Render(Hotkey("numpad0", star), false, Mk2, 0);
+        var sameCategory = _renderer.Render(new DeckSlot { Color = "#222222", Icon = star, Action = new DeckAction { Type = "hotkeySwitch", KeysA = "a", KeysB = "b" } }, false, Mk2, 0);
+
+        Assert.Equal(sameCategory, hotkey);
+    }
+
+    [Fact]
+    public void Render_HotkeyUnderAShownTitle_KeepsTheKeyboardGlyph()
+    {
+        var titled = Hotkey("ctrl+m");
+        titled.Label = "Mute";
+        titled.Title = new DeckTitleStyle { Show = true };
+        var glyph = Hotkey("ctrl+m", new DeckIcon { Kind = "lucide", Value = "Keyboard" });
+        glyph.Label = "Mute";
+        glyph.Title = new DeckTitleStyle { Show = true };
+
+        Assert.Equal(_renderer.Render(glyph, false, Mk2, 0), _renderer.Render(titled, false, Mk2, 0));
+    }
+
+    [Fact]
+    public void Render_HotkeyWithNoKeysYet_KeepsTheKeyboardGlyph()
+    {
+        var keyboardGlyph = _renderer.Render(Hotkey("", new DeckIcon { Kind = "lucide", Value = "Keyboard" }), false, Mk2, 0);
+        var noKeys = _renderer.Render(Hotkey(""), false, Mk2, 0);
+
+        Assert.Equal(keyboardGlyph, noKeys);
+    }
+
     [Fact]
     public void Render_Label_ChangesTheOutputVersusNoLabel()
     {
@@ -374,5 +424,65 @@ public sealed class DeckKeyRendererTests : IDisposable
         {
             Assert.NotEqual(withIcon, withoutIcon);
         }
+    }
+
+    [Theory]
+    [InlineData(2, 400)]
+    [InlineData(400, 1)]
+    public void RenderStoredCover_of_a_very_long_picture_scales_only_the_part_it_shows(int width, int height)
+    {
+        using var bands = RenderKit.NewImage(width, height, SKColors.Red);
+        for (var x = 0; x < width; x++)
+        {
+            for (var y = 0; y < height; y++)
+            {
+                if (Math.Abs(width >= height ? 2 * x + 1 - width : 2 * y + 1 - height) <= 8) bands.SetPixel(x, y, SKColors.Teal);
+            }
+        }
+        var id = new DeckImageStore(_imagesDir).Store(RenderKit.EncodePng(bands))!;
+        foreach (var (w, h) in new[] { (100, 800), (800, 100) })
+        {
+            var plan = DeckKeyRenderer.CoverPlan(width, height, w, h);
+            Assert.InRange((long)plan.Width * plan.Height, w * h, 4096L * 4096L);
+        }
+
+        using var image = _renderer.RenderStoredCover(id, 100, 800)!;
+        using var wide = _renderer.RenderStoredCover(id, 800, 100)!;
+
+        Assert.Equal((100, 800, 800, 100), (image.Width, image.Height, wide.Width, wide.Height));
+        var shown = height > width ? wide : image;
+        Assert.Equal(SKColors.Teal, shown.GetPixel(0, 0));
+        Assert.Equal(SKColors.Teal, shown.GetPixel(shown.Width - 1, shown.Height - 1));
+        Assert.Equal(SKColors.Teal, shown.GetPixel(shown.Width / 2, shown.Height / 2));
+    }
+
+    [Theory]
+    [InlineData(800, 100, 1920, 1080)]
+    [InlineData(800, 100, 1080, 1920)]
+    [InlineData(800, 100, 800, 100)]
+    [InlineData(720, 384, 4000, 3000)]
+    [InlineData(720, 384, 333, 77)]
+    [InlineData(720, 384, 64, 512)]
+    public void RenderStoredCover_scales_an_ordinary_picture_whole(int width, int height, int sourceWidth, int sourceHeight)
+    {
+        using var source = RenderKit.NewImage(sourceWidth, sourceHeight, SKColors.Black);
+        for (var x = 0; x < sourceWidth; x++)
+        {
+            for (var y = 0; y < sourceHeight; y++) source.SetPixel(x, y, new SKColor((byte)(x * 7), (byte)(y * 5), (byte)(x + y)));
+        }
+        var id = new DeckImageStore(_imagesDir).Store(RenderKit.EncodePng(source))!;
+        var scale = Math.Max((float)width / sourceWidth, (float)height / sourceHeight);
+        var w = Math.Max(1, (int)MathF.Round(sourceWidth * scale));
+        var h = Math.Max(1, (int)MathF.Round(sourceHeight * scale));
+        using var expected = RenderKit.NewImage(width, height, SKColors.Black);
+        using var resized = RenderKit.Resize(source, w, h);
+        using (var canvas = new SKCanvas(expected))
+        {
+            RenderKit.DrawImage(canvas, resized, (int)MathF.Round((width - w) / 2f), (int)MathF.Round((height - h) / 2f));
+        }
+
+        using var actual = _renderer.RenderStoredCover(id, width, height)!;
+
+        Assert.Equal(expected.Bytes, actual.Bytes);
     }
 }

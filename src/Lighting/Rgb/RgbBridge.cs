@@ -250,6 +250,7 @@ public sealed class RgbBridge : IDisposable
             System.Collections.Frozen.FrozenDictionary<int, RgbColor[]>.Empty,
             new HashSet<int>(),
             new Dictionary<string, int>(),
+            new Dictionary<string, int>(),
             new Dictionary<int, string>());
 
         public PhysicalState(
@@ -257,12 +258,14 @@ public sealed class RgbBridge : IDisposable
             IReadOnlyDictionary<int, RgbColor[]> buffers,
             IReadOnlySet<int> saveOnly,
             IReadOnlyDictionary<string, int> defaultRatesHz,
+            IReadOnlyDictionary<string, int> rateCeilingsHz,
             IReadOnlyDictionary<int, string> stableIds)
         {
             Devices = devices;
             Buffers = buffers;
             SaveOnly = saveOnly;
             DefaultRatesHz = defaultRatesHz;
+            RateCeilingsHz = rateCeilingsHz;
             StableIds = stableIds;
         }
 
@@ -270,6 +273,7 @@ public sealed class RgbBridge : IDisposable
         public IReadOnlyDictionary<int, RgbColor[]> Buffers { get; }
         public IReadOnlySet<int> SaveOnly { get; }
         public IReadOnlyDictionary<string, int> DefaultRatesHz { get; }
+        public IReadOnlyDictionary<string, int> RateCeilingsHz { get; }
         public IReadOnlyDictionary<int, string> StableIds { get; }
     }
 
@@ -300,6 +304,7 @@ public sealed class RgbBridge : IDisposable
     internal const int EVisionDefaultCapHz = RgbDevice.EVisionDefaultCapHz;
     internal const int DygmaDefaultCapHz = RgbDevice.DygmaDefaultCapHz;
     internal IReadOnlyDictionary<string, int> DefaultRatesHz => _phys.DefaultRatesHz;
+    internal IReadOnlyDictionary<string, int> RateCeilingsHz => _phys.RateCeilingsHz;
     internal bool IsSaveOnlyPhysical(int physIdx) => _phys.SaveOnly.Contains(physIdx);
     // Physical index -> user cap in Hz for devices that have one, rebuilt every frame.
     private readonly Dictionary<int, int> _physCapsHz = new();
@@ -649,20 +654,25 @@ public sealed class RgbBridge : IDisposable
     /// Uses what remains of the teardown cap; falls back to an immediate kill only when too little
     /// budget remains for a graceful exit plus its kill tail. Full release runs only when an uninstall
     /// marker is present; normal exits send a drain exit so the daemon hands back Corsair V2 mice
-    /// without releasing other controllers.
+    /// and the K70 Core SE RGB without releasing other controllers.
     /// </summary>
     internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonForShutdownAsync(
         bool osShutdown,
         TimeSpan elapsed,
-        Func<bool>? consumeReleaseMarker = null)
+        Func<bool>? consumeReleaseMarker = null,
+        TimeSpan? reserve = null)
     {
+        _proc.LatchShutdown();
         var cap = osShutdown
             ? Lifecycle.HostShutdown.OsShutdownTeardownBudget
             : Lifecycle.HostShutdown.FastTeardownBudget;
-        var deadline = DaemonStopBudget.Deadline(cap, elapsed, DaemonExitDeadline);
+        var deadline = DaemonStopBudget.Deadline(cap, elapsed, DaemonExitDeadline, reserve);
         var release = deadline is not null && (consumeReleaseMarker ?? DaemonReleaseMarker.TryConsume)();
         return StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: release);
     }
+
+    /// <summary>False while a daemon this service failed to kill may still be running.</summary>
+    internal bool DaemonExitConfirmed => _proc.ExitConfirmed;
 
     /// <summary>
     /// Take the bridge offline: disconnect from the SDK server and stop the
@@ -1421,6 +1431,7 @@ public sealed class RgbBridge : IDisposable
     /// </summary>
     private void PinFallbackIds(IReadOnlyList<RgbDevice> devices)
     {
+        SettleSmbusIds(devices);
         var added = OpenRgbPinnedIds.Assign(devices, _store.Load().Devices.OpenRgbPinnedIds);
         if (added.Count == 0)
         {
@@ -1435,6 +1446,24 @@ public sealed class RgbBridge : IDisposable
             }
             s.Devices.OpenRgbPinnedIds = next;
         });
+    }
+
+    private readonly SmbusIdSettlement.Session _smbusIds = new();
+
+    /// <summary>Profile files the Linux i2c id move rewrites; it waits until this is set.</summary>
+    public ProfileManager? Profiles { get; set; }
+
+    private void SettleSmbusIds(IReadOnlyList<RgbDevice> devices)
+    {
+        try
+        {
+            SmbusIdSettlement.Apply(devices, _store, _sceneStore, Profiles, _smbusIds, DetectionInProgress());
+        }
+        catch (Exception ex)
+        {
+            _smbusIds.Failed = true;
+            ServiceLog.Warn($"[openrgb] Linux i2c id move failed: {ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     /// <summary>Whether the OS is going down; replaceable so a test need not flip the process-wide flag.</summary>
@@ -3077,6 +3106,11 @@ public sealed class RgbBridge : IDisposable
         }
 
         _store.Update(s => OpenRgbDetectorExclusions.Apply(s, delta));
+        // Marking a held-off card uncontrolled again changes no detector, so there is nothing to re-detect.
+        if (delta.Add.Count == 0 && delta.Remove.Count == 0)
+        {
+            return;
+        }
         ServiceLog.Info($"[rgb-bridge] detector exclusions changed (+{delta.Add.Count}/-{delta.Remove.Count}), applying");
         Interlocked.Exchange(ref _lastBounceTicks, DateTime.UtcNow.Ticks);
         Redetect("detector-exclusions", detectorsChanged: true, release: delta.Add.Count > 0);
@@ -3142,7 +3176,8 @@ public sealed class RgbBridge : IDisposable
         IReadOnlyDictionary<int, string> physStableIds,
         IReadOnlyDictionary<string, int> maxRates,
         Dictionary<int, int> caps,
-        IReadOnlyDictionary<string, int>? defaultRates = null)
+        IReadOnlyDictionary<string, int>? defaultRates = null,
+        IReadOnlyDictionary<string, int>? ceilings = null)
     {
         caps.Clear();
         if (maxRates.Count == 0 && (defaultRates is null || defaultRates.Count == 0))
@@ -3156,7 +3191,7 @@ public sealed class RgbBridge : IDisposable
                 && (maxRates.TryGetValue(key, out var hz) || (defaultRates?.TryGetValue(key, out hz) ?? false))
                 && hz > 0)
             {
-                caps[f.PhysicalIndex] = hz;
+                caps[f.PhysicalIndex] = ceilings?.TryGetValue(key, out var ceiling) == true ? Math.Min(hz, ceiling) : hz;
             }
         }
     }
@@ -3170,6 +3205,7 @@ public sealed class RgbBridge : IDisposable
         var stableIds = new Dictionary<int, string>();
         var saveOnly = new HashSet<int>();
         var defaultRates = new Dictionary<string, int>();
+        var rateCeilings = new Dictionary<string, int>();
         foreach (var d in devices)
         {
             if (d.LedCount > 0)
@@ -3183,11 +3219,15 @@ public sealed class RgbBridge : IDisposable
                 {
                     defaultRates[d.StableId] = defaultHz;
                 }
+                if (d.MaxRateCeilingHz is int ceilingHz)
+                {
+                    rateCeilings[d.StableId] = ceilingHz;
+                }
             }
         }
         var buffers = new ConcurrentDictionary<int, RgbColor[]>(_phys.Buffers);
         SizePhysicalBuffers(buffers, devices);
-        _phys = new PhysicalState(devices, buffers, saveOnly, defaultRates, stableIds);
+        _phys = new PhysicalState(devices, buffers, saveOnly, defaultRates, rateCeilings, stableIds);
     }
 
     /// <summary>
@@ -3344,9 +3384,10 @@ public sealed class RgbBridge : IDisposable
             {
                 var zone = d.Zones[z];
                 var zoneId = $"{d.StableId}-{z}";
-                if (persisted.ContainsKey(zoneId))
-                    continue;
                 if (!CanSeedDefaultZoneCount(zone))
+                    continue;
+                Nexus.Service.Lighting.Zones.ZoneSeedCounts.Note(zoneId, DefaultArgbZoneLedCount);
+                if (persisted.ContainsKey(zoneId))
                     continue;
                 toDefault.Add((d.Address, z, zoneId));
             }
@@ -3828,7 +3869,7 @@ public sealed class RgbBridge : IDisposable
         _liveStaged.Clear();
         _liveCapped.Clear();
         ComputeFullyUncontrolledPhysicals(deviceFrames, _bridgeFrameIds, uncontrolled, _physFullyUncontrolled);
-        ComputePhysicalCaps(deviceFrames, _bridgeFrameIds, phys.StableIds, settings.Devices.LightingMaxRates, _physCapsHz, phys.DefaultRatesHz);
+        ComputePhysicalCaps(deviceFrames, _bridgeFrameIds, phys.StableIds, settings.Devices.LightingMaxRates, _physCapsHz, phys.DefaultRatesHz, phys.RateCeilingsHz);
 
         var deviceCount = frame[pos++];
         for (int d = 0; d < deviceCount && pos + 3 <= frame.Length; d++)

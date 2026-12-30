@@ -8,9 +8,12 @@ public readonly record struct HidValueCap(int ReportId, int UsagePage, int Usage
     public int LastUsage => IsRange && UsageMax >= Usage ? UsageMax : Usage;
 }
 
-/// <summary>Optional capability of an <see cref="IHidDevice"/>: the parsed feature value caps of the opened collection. Only the Windows device implements it.</summary>
+/// <summary>Optional capability of an <see cref="IHidDevice"/>: the parsed value caps of the opened collection. Only the Windows device implements it.</summary>
 public interface IHidFeatureCaps
 {
     /// <summary>Null when the caps cannot be read.</summary>
     IReadOnlyList<HidValueCap>? ReadFeatureValueCaps();
+
+    /// <summary>Output-report value caps; null when they cannot be read.</summary>
+    IReadOnlyList<HidValueCap>? ReadOutputValueCaps() => null;
 }

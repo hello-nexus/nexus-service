@@ -34,6 +34,8 @@ internal enum Slv3UploadReason : byte
     NotPrepared,
     TxFail,
     TxTimeout,
+    // Not admitted by the TX budget in time; nothing was sent.
+    AirBudget,
 }
 
 internal enum Slv3UploadKind : byte
@@ -67,6 +69,17 @@ internal sealed class Slv3LinkDiag : IDisposable
     private const int MaxQueuedLines = 4000;
     private const int MaxQueuedDumps = 2 * Slv3Protocol.MaxSlot;
     private const int RawDumpCount = 3;
+    // Spacing is per chain and an episode restarts only after the chain has been clear for StuckEpisodeClearMs; full dumps carry the rings and are rarer.
+    internal const long StuckEpisodeClearMs = 60_000;
+    internal const long StuckFullDumpMs = 300_000;
+    internal const long StuckDumpFastMs = 5_000;
+    internal const long StuckDumpSlowMs = 30_000;
+    internal const int StuckDumpsFast = 12;
+    private const int StuckRawDumpCount = 12;
+    private const int StuckLeanRecords = 3;
+    // Over all chains, so stuck dumps cannot push older evidence out of the rotated files.
+    private readonly Slv3LineBudget _stuckFull = new(2);
+    private readonly Slv3LineBudget _stuckLean = new(30);
 
     private readonly object _gate = new();
     private readonly Dictionary<string, Chain> _chains = new(StringComparer.OrdinalIgnoreCase);
@@ -245,6 +258,82 @@ internal sealed class Slv3LinkDiag : IDisposable
                 }
             }
         }
+    }
+
+    /// <summary>Dumps each chain that is stuck or wedged, at most once per <see cref="StuckDumpFastMs"/> and then once per <see cref="StuckDumpSlowMs"/>, within a limit over all chains.</summary>
+    public void OnStuck(long nowMs, IReadOnlyList<(string Mac, long StuckMs)> stuck)
+    {
+        lock (_gate)
+        {
+            foreach (var c in _chains.Values)
+            {
+                var found = false;
+                var stuckMs = 0L;
+                foreach (var (mac, ms) in stuck)
+                {
+                    if (mac == c.Key)
+                    {
+                        found = true;
+                        stuckMs = ms;
+                        break;
+                    }
+                }
+                if (!found)
+                {
+                    if (c.StuckClearSinceMs < 0)
+                    {
+                        c.StuckClearSinceMs = nowMs;
+                    }
+                    else if (nowMs - c.StuckClearSinceMs >= StuckEpisodeClearMs)
+                    {
+                        c.StuckDumps = 0;
+                    }
+                    continue;
+                }
+                c.StuckClearSinceMs = -1;
+                if (c.Dropped || nowMs < c.NextStuckDumpMs)
+                {
+                    continue;
+                }
+                c.StuckDumps++;
+                c.NextStuckDumpMs = nowMs + (c.StuckDumps < StuckDumpsFast ? StuckDumpFastMs : StuckDumpSlowMs);
+                var reason = string.Create(CultureInfo.InvariantCulture, $"stuck stuckMs={stuckMs} stuckChains={stuck.Count}");
+                if ((c.StuckDumps == 1 || nowMs - c.LastFullStuckDumpMs >= StuckFullDumpMs) && _stuckFull.Take(nowMs))
+                {
+                    c.LastFullStuckDumpMs = nowMs;
+                    DumpLocked(c, nowMs, reason, 0, StuckRawDumpCount, decode: true);
+                }
+                else if (_stuckLean.Take(nowMs))
+                {
+                    LeanDumpLocked(c, nowMs, reason);
+                }
+            }
+        }
+    }
+
+    // Header and the latest records only, copied under the gate; the rings are left out so a long wedge stays cheap.
+    private void LeanDumpLocked(Chain c, long nowMs, string reason)
+    {
+        var id = ++_dumpId;
+        var p = "D" + id.ToString(CultureInfo.InvariantCulture) + " ";
+        var header = string.Create(CultureInfo.InvariantCulture, $"DUMP {id} chain={c.Key} reason={reason} lean");
+        var lines = new List<string>(StuckLeanRecords);
+        for (var i = c.Count - 1; i >= 0 && lines.Count < StuckLeanRecords; i--)
+        {
+            var x = c.Index(i);
+            if (c.Present[x])
+            {
+                lines.Add(RawLine(c, x, nowMs, p, decode: true));
+            }
+        }
+        Enqueue(emit =>
+        {
+            emit(header);
+            foreach (var line in lines)
+            {
+                emit(line);
+            }
+        });
     }
 
     public void OnDropped(string key, long nowMs)
@@ -477,7 +566,7 @@ internal sealed class Slv3LinkDiag : IDisposable
     }
 
     // Rings are copied under the gate; the hex and text formatting runs later on the writer thread.
-    private void DumpLocked(Chain c, long nowMs, string reason, long unseenMs)
+    private void DumpLocked(Chain c, long nowMs, string reason, long unseenMs, int raws = RawDumpCount, bool decode = false)
     {
         var id = ++_dumpId;
         var p = "D" + id.ToString(CultureInfo.InvariantCulture) + " ";
@@ -487,13 +576,13 @@ internal sealed class Slv3LinkDiag : IDisposable
         Enqueue(emit =>
         {
             emit(header);
-            WriteChainRing(snap, nowMs, p, emit);
+            WriteChainRing(snap, nowMs, p, emit, raws, decode);
             WriteReplyRing(replies, nowMs, p, emit);
             WriteUploads(snap, nowMs, p, emit);
         });
     }
 
-    private static void WriteChainRing(Chain c, long nowMs, string p, Action<string> emit)
+    private static void WriteChainRing(Chain c, long nowMs, string p, Action<string> emit, int rawCount = RawDumpCount, bool decode = false)
     {
         var sb = new StringBuilder();
         var inv = CultureInfo.InvariantCulture;
@@ -519,7 +608,7 @@ internal sealed class Slv3LinkDiag : IDisposable
             i = j;
         }
         var raws = 0;
-        for (var i = n - 1; i >= 0 && raws < RawDumpCount; i--)
+        for (var i = n - 1; i >= 0 && raws < rawCount; i--)
         {
             var x = c.Index(i);
             if (!c.Present[x])
@@ -527,10 +616,32 @@ internal sealed class Slv3LinkDiag : IDisposable
                 continue;
             }
             raws++;
-            emit(p + "CHRAW t=" + (c.T[x] - nowMs).ToString(inv) + "ms "
-                + Convert.ToHexString(c.Raw, x * Chain.RecordBytes, Chain.RecordBytes));
+            emit(RawLine(c, x, nowMs, p, decode));
         }
 
+    }
+
+    private static string RawLine(Chain c, int x, long nowMs, string p, bool decode)
+    {
+        var hex = Convert.ToHexString(c.Raw, x * Chain.RecordBytes, Chain.RecordBytes);
+        return p + "CHRAW t=" + (c.T[x] - nowMs).ToString(CultureInfo.InvariantCulture) + "ms "
+            + (decode ? DescribeRecord(c.Raw.AsSpan(x * Chain.RecordBytes, Chain.RecordBytes)) + " " : "") + hex;
+    }
+
+    /// <summary>The count bytes as hex (meaning unconfirmed), the port RPMs in decimal and the effect idx as hex.</summary>
+    internal static string DescribeRecord(ReadOnlySpan<byte> rec)
+    {
+        var sb = new StringBuilder("cnt=");
+        sb.Append(Convert.ToHexString(rec.Slice(14, 4))).Append(" rpm=");
+        for (var k = 0; k < Slv3Protocol.PortsPerRecord; k++)
+        {
+            if (k > 0)
+            {
+                sb.Append(',');
+            }
+            sb.Append((((rec[28 + k * 2] & 0x0F) << 8) | rec[29 + k * 2]).ToString(CultureInfo.InvariantCulture));
+        }
+        return sb.Append(" idx=").Append(Convert.ToHexString(rec.Slice(20, 4))).ToString();
     }
 
     private static void WriteReplyRing(Reply r, long nowMs, string p, Action<string> emit)
@@ -599,6 +710,7 @@ internal sealed class Slv3LinkDiag : IDisposable
         Slv3UploadReason.NotPrepared => "not-prepared",
         Slv3UploadReason.TxFail => "tx-fail",
         Slv3UploadReason.TxTimeout => "tx-timeout",
+        Slv3UploadReason.AirBudget => "air-budget",
         _ => "ok",
     };
 
@@ -824,6 +936,10 @@ internal sealed class Slv3LinkDiag : IDisposable
         public bool Covered;
         public long EpisodeStartMs;
         public int EpisodePolls;
+        public int StuckDumps;
+        public long NextStuckDumpMs;
+        public long StuckClearSinceMs = -1;
+        public long LastFullStuckDumpMs = long.MinValue / 2;
         public byte LastSlot;
         public byte LastChannel;
 

@@ -8,6 +8,7 @@ using Xunit;
 namespace Nexus.Service.Tests.Security;
 
 /// <summary>Open logs folder on Windows: an unpacked support bundle in the user's own profile.</summary>
+[Collection(GalleryUserAccessCollection.Name)]
 public sealed class OpenLogsExportTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "nexus-logs-export-" + Guid.NewGuid().ToString("N"));

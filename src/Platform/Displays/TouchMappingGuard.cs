@@ -47,6 +47,7 @@ public sealed class TouchMappingGuard
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private TimeSpan? _recheckDelay;
+    private string _lastPanelFacts = "";
 
     /// <summary>verifyTimeout/verifyPollInterval override the bench-derived
     /// defaults for tests; production callers (DI) always get the defaults.
@@ -107,6 +108,7 @@ public sealed class TouchMappingGuard
         var (outcome, plans) = TouchMappingDecision.Decide(snapshot);
         AssertEdgeSwipePolicy(snapshot);
         ObserveRecovery(snapshot, outcome);
+        LogUnconfirmedPanels(snapshot, outcome);
         switch (outcome)
         {
             case TouchMappingOutcome.NoPanel:
@@ -175,6 +177,36 @@ public sealed class TouchMappingGuard
         if (_recovery is null) return;
         try { _recheckDelay = _recovery.Observe(snapshot, outcome); }
         catch (Exception ex) { Log($"digitizer recovery check failed: {ex.Message}"); }
+    }
+
+    /// <summary>
+    /// Logs, once per change, every touch digitizer Windows lists while a
+    /// panel whose digitizer is unconfirmed is attached, so a support bundle
+    /// shows which device is the panel's when the catalog id is wrong.
+    /// </summary>
+    private void LogUnconfirmedPanels(TouchMapSnapshot snapshot, TouchMappingOutcome outcome)
+    {
+        var facts = DescribeUnconfirmedPanels(snapshot, outcome);
+        if (facts == _lastPanelFacts) return;
+        _lastPanelFacts = facts;
+        if (facts.Length > 0) Log(facts);
+    }
+
+    internal static string DescribeUnconfirmedPanels(TouchMapSnapshot snapshot, TouchMappingOutcome outcome)
+    {
+        var lines = new List<string>();
+        foreach (var display in snapshot.Displays)
+        {
+            var entry = TouchPanelCatalog.MatchDisplay(display);
+            if (entry is not { DigitizerUnconfirmed: true }) continue;
+            var expected = snapshot.Digitizers.Exists(d => TouchPanelCatalog.MatchesDigitizer(entry, d));
+            lines.Add($"{entry.Family} touch: display '{display.Id}' {display.Width}x{display.Height}, outcome {outcome}, expected digitizer {(expected ? "present" : "NOT FOUND")}");
+        }
+        if (lines.Count == 0) return "";
+        lines.Add($"pointer query ok={snapshot.PointerQueryOk}, touch input enabled={snapshot.TouchInputEnabled}, unnamed touch pointers={snapshot.UnnamedTouchPointers}, digitizers={snapshot.Digitizers.Count}");
+        foreach (var digitizer in snapshot.Digitizers)
+            lines.Add($"digitizer '{digitizer.InterfacePath}' usb={digitizer.IsUsbAttached} on display '{digitizer.AssociatedDisplayId}'");
+        return string.Join("; ", lines);
     }
 
     /// <summary>

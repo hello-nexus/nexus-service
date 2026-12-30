@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Nexus.Service.Models.Sensors;
 using Nexus.Service.Sensors;
 
@@ -22,28 +23,46 @@ public sealed class PerfOverlayHardware
     public List<HardwareSensor> Sensors { get; init; } = new();
 }
 
-/// <summary>Sensor id to its hardware source, rebuilt only for the picker or when a settings change shows an unknown id; a tick never walks the hardware.</summary>
+/// <summary>Sensor id to its hardware source. Built once, then again for the picker and, in the background, while a shown id is unknown; a tick never waits for a rebuild.</summary>
 public sealed class PerfOverlaySensorIndex
 {
-    private const long MinRebuildGapMs = 30_000;
+    private const long MinSearchGapMs = 2_000;
+    // Waits between the searches for one set of unknown ids on unchanged hardware; after the last one only a change of either, or a settings change, searches again.
+    private static readonly long[] SearchDelaysMs = { 2_000, 5_000, 10_000, 30_000 };
+    internal static int MaxSearches => SearchDelaysMs.Length + 1;
+    private const long SettingsSearchGapMs = 30_000;
 
     public sealed record Entry(PerfSourceRef Source, string Type, string Name);
 
     private readonly ISensorProvider _sensors;
     private readonly Func<string?> _preferredGpu;
+    private readonly Func<long> _nowMs;
+    // Held for a whole rebuild so the picker, the first build and a background search never walk the hardware at once. Taken before _gate.
+    private readonly object _rebuildGate = new();
     private readonly object _gate = new();
     private Dictionary<string, Entry>? _byId;
     private long _builtAtMs;
+    private (long Revision, int UnknownIds)? _searchedFor;
+    private int _searches;
+    private long _nextSearchAtMs;
+    private bool _settingsChanged;
+    private Task _search = Task.CompletedTask;
 
     /// <param name="preferredGpu">The stored Cooling.PreferredGpuId (a model name; null or empty = auto).</param>
-    public PerfOverlaySensorIndex(ISensorProvider sensors, Func<string?>? preferredGpu = null)
+    public PerfOverlaySensorIndex(ISensorProvider sensors, Func<string?>? preferredGpu = null, Func<long>? nowMs = null)
     {
         _sensors = sensors;
         _preferredGpu = preferredGpu ?? (() => null);
+        _nowMs = nowMs ?? (() => Environment.TickCount64);
     }
 
     /// <summary>Walks every hardware source; also refreshes the id dictionary.</summary>
     public List<PerfOverlayHardware> Rebuild()
+    {
+        lock (_rebuildGate) return RebuildLocked();
+    }
+
+    private List<PerfOverlayHardware> RebuildLocked(bool volumes = true)
     {
         var hardware = new List<PerfOverlayHardware>();
         void Add(PerfSourceRef source, string key, string name, string kind, IReadOnlyList<HardwareSensor>? sensors)
@@ -63,7 +82,7 @@ public sealed class PerfOverlaySensorIndex
         var mobo = Safe(_sensors.GetMotherboardSensorsCached);
         if (mobo is not null) mobo = mobo.Where(x => !PerfOverlayExclusions.IsMotherboardNic(x.Id)).ToList();
         Add(new PerfSourceRef(PerfSourceKind.Motherboard), "mobo", Safe(_sensors.GetMotherboardModel, "Motherboard") ?? "Motherboard", "motherboard", mobo);
-        var storage = Safe(() => _sensors.GetStorageComponents(true));
+        var storage = volumes ? Safe(() => _sensors.GetStorageComponents(true)) : null;
         if (storage is not null)
         {
             foreach (var (key, component) in storage)
@@ -93,8 +112,13 @@ public sealed class PerfOverlaySensorIndex
         }
         lock (_gate)
         {
+            // Hardware that is away right now keeps its entries, so its sensors read again as soon as it returns.
+            if (_byId is not null)
+            {
+                foreach (var (id, entry) in _byId) map.TryAdd(id, entry);
+            }
             _byId = map;
-            _builtAtMs = Environment.TickCount64;
+            _builtAtMs = _nowMs();
         }
         return hardware;
     }
@@ -111,24 +135,79 @@ public sealed class PerfOverlaySensorIndex
     /// <summary>Builds the dictionary once if it was never built.</summary>
     public void EnsureBuilt()
     {
-        bool build;
-        lock (_gate) build = _byId is null;
-        if (build) Rebuild();
+        if (IsBuilt()) return;
+        lock (_rebuildGate)
+        {
+            if (!IsBuilt()) RebuildLocked();
+        }
     }
 
-    /// <summary>The entry of a sensor id. An unknown id rebuilds at most once per <see cref="MinRebuildGapMs"/> (a rebuild walks every hardware list), since hardware may have appeared.</summary>
-    public Entry? Find(string id, bool allowRebuild = true)
+    private bool IsBuilt()
     {
-        long now = Environment.TickCount64;
-        bool rebuild;
+        lock (_gate) return _byId is not null;
+    }
+
+    /// <summary>The entry of a sensor id, or null while no build has seen it.</summary>
+    public Entry? Find(string id)
+    {
+        lock (_gate) return _byId is not null && _byId.TryGetValue(id, out var hit) ? hit : null;
+    }
+
+    /// <summary>
+    /// Called by each tick that shows an unknown sensor id: rebuilds on a pool thread once the sensors are open, at most <see cref="MaxSearches"/>
+    /// times until the hardware or the unknown ids change, then once per settings change. The hardware revision covers what the provider can tell cheaply; the retries cover the rest.
+    /// </summary>
+    /// <param name="unknownIds">Hash of the unknown ids.</param>
+    /// <param name="volumes">True when one of them is a volume's. Reading free space can wake a sleeping drive, so no other search does it.</param>
+    public void SearchInBackground(int unknownIds, bool volumes)
+    {
+        if (!_sensors.ReadyAsync().IsCompleted) return;
+        long? revision = null;
+        try { revision = _sensors.GetHardwareRevision(); }
+        catch { }
         lock (_gate)
         {
-            if (_byId is not null && _byId.TryGetValue(id, out var hit)) return hit;
-            rebuild = allowRebuild && (_byId is null || now - _builtAtMs >= MinRebuildGapMs);
+            if (!_search.IsCompleted) return;
+            var key = (revision ?? _searchedFor?.Revision ?? 0, unknownIds);
+            if (_searchedFor != key)
+            {
+                _searchedFor = key;
+                _searches = 0;
+                _nextSearchAtMs = _builtAtMs + MinSearchGapMs;
+            }
+            var now = _nowMs();
+            if (_searches < MaxSearches)
+            {
+                if (now < _nextSearchAtMs) return;
+                if (_searches < SearchDelaysMs.Length) _nextSearchAtMs = now + SearchDelaysMs[_searches];
+                _searches++;
+            }
+            else if (!_settingsChanged || now - _builtAtMs < SettingsSearchGapMs)
+            {
+                return;
+            }
+            _settingsChanged = false;
+            _search = Task.Run(() =>
+            {
+                try
+                {
+                    lock (_rebuildGate) RebuildLocked(volumes);
+                }
+                catch (Exception ex) { Console.Error.WriteLine($"[perf-overlay] sensor search failed: {ex.Message}"); }
+            });
         }
-        if (!rebuild) return null;
-        Rebuild();
-        lock (_gate) return _byId!.TryGetValue(id, out var found) ? found : null;
+    }
+
+    /// <summary>Lets the next tick that shows an unknown id search once more, <see cref="SettingsSearchGapMs"/> after the last build at the earliest.</summary>
+    public void NoteSettingsChanged()
+    {
+        lock (_gate) _settingsChanged = true;
+    }
+
+    /// <summary>The running or last background search, for tests to wait on.</summary>
+    internal Task Search
+    {
+        get { lock (_gate) return _search; }
     }
 
     public string? TypeOf(string id)
