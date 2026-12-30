@@ -29,6 +29,13 @@ public enum IbpWireFormat
     Mk11,
 }
 
+/// <summary>How frames reach the opened collection: HID feature reports or interrupt-OUT output reports.</summary>
+public enum IbpReportTransport
+{
+    Feature,
+    Output,
+}
+
 /// <summary>One physical LED: its position on the model's board grid and the slot it occupies on the wire.</summary>
 public readonly record struct IbpLed(int Column, int Row, int WireSlot);
 
@@ -90,9 +97,17 @@ public sealed class IbpPeripheralModel
     /// <summary>
     /// Ceiling on lighting frames per second sent to this model; 0 leaves the
     /// writer's own tick rate in charge. The MEK 4 drops keystrokes while
-    /// Nexus Control streams faster than this.
+    /// Nexus Control streams faster than this; the MK11 shares its cap.
     /// </summary>
-    public int MaxFrameRateHz => Wire == IbpWireFormat.Mek4 ? IbpPeripheralProtocol.Mek4MaxFrameRateHz : 0;
+    public int MaxFrameRateHz => Wire switch
+    {
+        IbpWireFormat.Mek4 => IbpPeripheralProtocol.Mek4MaxFrameRateHz,
+        IbpWireFormat.Mk11 => IbpPeripheralProtocol.Mk11MaxFrameRateHz,
+        _ => 0,
+    };
+
+    /// <summary>The MK11 spec leaves the report type open, so an output report of <see cref="ReportLength"/> on <see cref="IbpPeripheralProtocol.ReportIdMk11"/> is accepted too.</summary>
+    public bool AcceptsOutputReport => Wire == IbpWireFormat.Mk11;
 
     /// <summary>Stock per-LED positions on the unit square, in frame order.</summary>
     public (float[] U, float[] V) ComputeUv()
@@ -114,8 +129,8 @@ public sealed class IbpPeripheralModel
 /// <see cref="IbpPeripheralHub"/> owns the HID handles. Transcribed from the
 /// Nexus 2 LightDancing controllers (RedragonKeeb / RedragonMouse /
 /// RedragonKM10* / MK9 / MK9Pro / RedragonMK4): report headers, LED grids and
-/// wire-slot order are byte-for-byte theirs. The MK11 comes from the vendor's
-/// MK11 streaming-mode spec (2026-12-14), which Nexus 2 never drove.
+/// wire-slot order are byte-for-byte theirs. The MK11 follows the vendor's
+/// MK11 streaming-mode spec.
 /// </summary>
 public static class IbpPeripheralProtocol
 {
@@ -151,6 +166,8 @@ public static class IbpPeripheralProtocol
     public const int Mk11LedsPerReport = 19;
     public const int Mk11ColorOffset = 5;
     public const int Mk11WireSlots = 126;
+    // The MEK 4's validated rate; the MK11's keystroke tolerance is unmeasured.
+    public const int Mk11MaxFrameRateHz = 15;
 
     // ── Model catalog ──
 
@@ -284,7 +301,7 @@ public static class IbpPeripheralProtocol
                 frame[3] = 0x01;
                 break;
             case IbpWireFormat.Mk11:
-                // Byte 1 0xB1 selects streaming mode, byte 2 is the effect index, byte 4 the report sequence.
+                // Byte 2 (effect index) and byte 3 (reserved) stay zero.
                 for (var r = 0; r < Mk11Reports; r++)
                 {
                     var report = frame.Slice(r * Mk11ReportLength, Mk11ReportLength);
@@ -403,12 +420,13 @@ public static class IbpPeripheralProtocol
         return leds;
     }
 
-    // MK11: a 21 × 6 matrix, one wire slot per cell, row-major. Slots the
-    // spec leaves without a key stay black and out of frame order; the
-    // ISO (EUR_K42 75, EUR_K45 85) and JIS (JAP_1_K56 96) slots stay in.
+    // MK11: one wire slot per grid cell, row-major. Slots with no key on the
+    // ANSI board stay black and out of frame order: the spec's keyless slots
+    // plus its ISO/JIS-only keys EUR_K42 (75), EUR_K45 (85), JAP_1_K56 (96).
+    // The knob and the four indicator LEDs have no slot.
     private static IbpLed[] Mk11Leds()
     {
-        int[] empty = { 1, 17, 18, 19, 20, 77, 78, 79, 83, 98, 100, 108, 109, 110, 112, 113, 114, 123, 125 };
+        int[] empty = { 1, 17, 18, 19, 20, 75, 77, 78, 79, 83, 85, 96, 98, 100, 108, 109, 110, 112, 113, 114, 123, 125 };
         var leds = new List<IbpLed>(Mk11WireSlots - empty.Length);
         for (var slot = 0; slot < Mk11WireSlots; slot++)
         {

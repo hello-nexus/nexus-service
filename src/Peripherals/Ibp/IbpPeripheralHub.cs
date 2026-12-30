@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Peripherals.Hyte.Np50;
@@ -40,15 +41,17 @@ public sealed class IbpPeripheralHub : IDisposable
 {
     private sealed class Slot
     {
-        public Slot(IbpAttachedPeripheral info, IHidDevice device)
+        public Slot(IbpAttachedPeripheral info, IHidDevice device, IbpReportTransport transport)
         {
             Info = info;
             Device = device;
+            Transport = transport;
             Frame = new byte[info.Model.FrameBytes];
         }
 
         public IbpAttachedPeripheral Info { get; }
         public IHidDevice Device { get; }
+        public IbpReportTransport Transport { get; }
         /// <summary>Reused encode buffer (no per-frame allocation).</summary>
         public byte[] Frame { get; }
         /// <summary>True once the host has taken the LEDs; reset when handed back to firmware.</summary>
@@ -129,21 +132,32 @@ public sealed class IbpPeripheralHub : IDisposable
             return changed;
         }
 
-        var opened = new List<Slot>();
-        var claimed = new HashSet<string>(StringComparer.Ordinal);
-        var attached = Attached;
+        var candidates = new List<(HidDeviceInfo Info, IbpPeripheralModel Model, IbpReportTransport Transport)>();
         foreach (var info in infos)
         {
             if (info.VendorId != IbpPeripheralProtocol.VendorId) continue;
             var model = IbpPeripheralProtocol.ForProductId(info.ProductId);
             if (model is null || !allowed.Contains(model)) continue;
-            // Linux units stay unmatched until the feature-report length is validated there.
+            // Linux units stay unmatched until the report-length match is validated there.
             if (OperatingSystem.IsLinux() && !_matchOnLinux) continue;
-            if (info.FeatureReportByteLength != model.ReportLength) continue;
+            var transport = SelectTransport(model, info);
+            if (transport is not null) candidates.Add((info, model, transport.Value));
+        }
+        // A unit's feature collection wins over its output collection: the claim below keeps the first per serial.
+        candidates = candidates.OrderBy(c => c.Transport).ToList();
+
+        var opened = new List<Slot>();
+        var claimed = new HashSet<string>(StringComparer.Ordinal);
+        var attached = Attached;
+        foreach (var (info, model, transport) in candidates)
+        {
             var serial = !string.IsNullOrWhiteSpace(info.Serial) ? info.Serial! : StableIdFromPath(info.Path);
             // One slot per physical unit: a second matching collection on the
-            // same serial would otherwise mint a duplicate device id.
-            if (!claimed.Add(model.Id + "|" + serial)) continue;
+            // same serial would otherwise mint a duplicate device id. An output
+            // candidate claims only after its report-id check passes.
+            var unitKey = model.Id + "|" + serial;
+            if (claimed.Contains(unitKey)) continue;
+            if (transport == IbpReportTransport.Feature) claimed.Add(unitKey);
             if (IsAttached(attached, model, serial, info.Path)) continue;
 
             IHidDevice? dev = null;
@@ -159,8 +173,21 @@ public sealed class IbpPeripheralHub : IDisposable
                 if (first) ServiceLog.Error($"[ibp] open failed for {model.Id} at {info.Path}");
                 continue;
             }
+            if (transport == IbpReportTransport.Output)
+            {
+                var rejected = OutputReportIdMismatch(dev, IbpPeripheralProtocol.ReportIdMk11);
+                if (rejected is not null)
+                {
+                    try { dev.Dispose(); } catch { /* best effort */ }
+                    bool first;
+                    lock (_openFailed) first = _openFailed.Add(info.Path);
+                    if (first) ServiceLog.Warn($"[ibp] {model.Id} at {info.Path}: {model.ReportLength}-byte output report skipped, {rejected}");
+                    continue;
+                }
+                claimed.Add(unitKey);
+            }
             lock (_openFailed) _openFailed.Remove(info.Path);
-            opened.Add(new Slot(new IbpAttachedPeripheral(model, serial, info.Path), dev));
+            opened.Add(new Slot(new IbpAttachedPeripheral(model, serial, info.Path), dev, transport));
         }
         if (opened.Count == 0) return changed;
 
@@ -177,9 +204,10 @@ public sealed class IbpPeripheralHub : IDisposable
                 }
                 _slots.Add(slot);
                 changed = true;
-                ServiceLog.Info($"[ibp] connected {slot.Info.Model.Id} (serial={slot.Info.Serial}, path={slot.Info.Path})");
-                var cap = slot.Info.Model.MaxFrameRateHz;
-                if (cap > 0) ServiceLog.Info($"[ibp] lighting rate cap on {slot.Info.Model.Id}: {cap} Hz");
+                var m = slot.Info.Model;
+                ServiceLog.Info($"[ibp] connected {m.Id} (serial={slot.Info.Serial}, path={slot.Info.Path}, "
+                    + $"collection={slot.Device.UsagePage:X4}:{slot.Device.Usage:X4}, report={slot.Transport.ToString().ToLowerInvariant()} "
+                    + $"{m.ReportLength} B x {m.ReportCount}, rate={(m.MaxFrameRateHz > 0 ? $"{m.MaxFrameRateHz} Hz cap" : "uncapped")})");
             }
             if (changed) RebuildSnapshotLocked();
         }
@@ -216,7 +244,7 @@ public sealed class IbpPeripheralHub : IDisposable
                 if (!slot.SoftwareMode)
                 {
                     var take = IbpPeripheralProtocol.SoftwareModeReport(model);
-                    if (take is not null && !slot.Device.SetFeature(take))
+                    if (take is not null && !Send(slot, take))
                         return RecordFailureLocked(slot, "software-mode");
                     slot.SoftwareMode = true;
                 }
@@ -224,7 +252,7 @@ public sealed class IbpPeripheralHub : IDisposable
                 var writeStart = _clock();
                 for (var r = 0; r < model.ReportCount; r++)
                 {
-                    if (!slot.Device.SetFeature(slot.Frame.AsSpan(r * model.ReportLength, model.ReportLength)))
+                    if (!Send(slot, slot.Frame.AsSpan(r * model.ReportLength, model.ReportLength)))
                         return RecordFailureLocked(slot, "frame");
                 }
                 var writeEnd = _clock();
@@ -241,6 +269,33 @@ public sealed class IbpPeripheralHub : IDisposable
                 return RecordFailureLocked(slot, ex.GetType().Name);
             }
         }
+    }
+
+    private static bool Send(Slot slot, ReadOnlySpan<byte> report) =>
+        slot.Transport == IbpReportTransport.Feature ? slot.Device.SetFeature(report) : slot.Device.Write(report);
+
+    /// <summary>
+    /// Picks the transport from the collection's descriptor, never a trial
+    /// write: a feature report of the model's length, else (MK11 only) an
+    /// output report of that length.
+    /// </summary>
+    internal static IbpReportTransport? SelectTransport(IbpPeripheralModel model, HidDeviceInfo info)
+    {
+        if (info.FeatureReportByteLength == model.ReportLength) return IbpReportTransport.Feature;
+        if (model.AcceptsOutputReport && info.OutputReportByteLength == model.ReportLength) return IbpReportTransport.Output;
+        return null;
+    }
+
+    /// <summary>Null when the collection's output value caps carry <paramref name="reportId"/>; otherwise why not.</summary>
+    private static string? OutputReportIdMismatch(IHidDevice dev, byte reportId)
+    {
+        var list = (dev as IHidFeatureCaps)?.ReadOutputValueCaps();
+        if (list is null) return "output caps unreadable";
+        foreach (var c in list)
+        {
+            if (c.ReportId == reportId) return null;
+        }
+        return $"no report id 0x{reportId:X2} in its output caps";
     }
 
     private static long MinGapStamps(int hz) => (long)(Stopwatch.Frequency / (double)hz * MinGapFraction);
@@ -348,7 +403,7 @@ public sealed class IbpPeripheralHub : IDisposable
         if (give is null) return;
         try
         {
-            if (!slot.Device.SetFeature(give))
+            if (!Send(slot, give))
                 ServiceLog.Warn($"[ibp] firmware handback refused on {slot.Info.Model.Id}");
         }
         catch (Exception ex)

@@ -47,7 +47,7 @@ public class IbpPeripheralProtocolTests
     [InlineData(0x0303, IbpPeripheralKind.Keyboard, "mk9-keyboard", 103, 520, 1)]
     [InlineData(0x0304, IbpPeripheralKind.Keyboard, "mk9pro-keyboard", 103, 520, 1)]
     [InlineData(0x0302, IbpPeripheralKind.Keyboard, "mek4-keyboard", 126, 382, 1)]
-    [InlineData(0x0306, IbpPeripheralKind.Keyboard, "mk11-keyboard", 107, 64, 7)]
+    [InlineData(0x0306, IbpPeripheralKind.Keyboard, "mk11-keyboard", 104, 64, 7)]
     public void Model_identity_led_count_and_report_shape(int pid, IbpPeripheralKind kind, string id, int leds, int reportLength, int reports)
     {
         var m = IbpPeripheralProtocol.ForProductId(pid)!;
@@ -174,20 +174,19 @@ public class IbpPeripheralProtocolTests
             Assert.Equal(0, report[63]);
         }
 
-        // Slots the spec leaves keyless: out of frame order, streamed black.
-        var gaps = new[] { 1, 17, 18, 19, 20, 77, 78, 79, 83, 98, 100, 108, 109, 110, 112, 113, 114, 123, 125 };
+        // Keyless on the ANSI board (incl. the ISO/JIS-only slots): out of frame order, streamed black.
+        var gaps = new[] { 1, 17, 18, 19, 20, 75, 77, 78, 79, 83, 85, 96, 98, 100, 108, 109, 110, 112, 113, 114, 123, 125 };
         foreach (var slot in gaps)
         {
             Assert.DoesNotContain(m.Leds, l => l.WireSlot == slot);
             Assert.All(frame.AsSpan(SlotOffset(slot), 3).ToArray(), b => Assert.Equal(0, b));
         }
 
-        // Spec key names at their slots: ESC 0, F1 2, PAUSE 16, SWUNG 21, KP_MINS 41,
-        // TAB 42, KP_PLUS 62, RETURN 76, KP_ENTR 104, SPACE 111, ALT_R 115, KP_DEL 124.
+        // ESC, F1, PAUSE, SWUNG, KP_MINS, TAB, SLASH_K29, KP_PLUS, RETURN, VIRGUE, KP_ENTR, SPACE, ALT_R, FN1, D_CMD, KP_DEL.
         (int Slot, int Col, int Row)[] keys =
         {
-            (0, 0, 0), (2, 2, 0), (16, 16, 0), (21, 0, 1), (41, 20, 1), (42, 0, 2),
-            (62, 20, 2), (76, 13, 3), (104, 20, 4), (111, 6, 5), (115, 10, 5), (124, 19, 5),
+            (0, 0, 0), (2, 2, 0), (16, 16, 0), (21, 0, 1), (41, 20, 1), (42, 0, 2), (55, 13, 2), (62, 20, 2),
+            (76, 13, 3), (95, 11, 4), (104, 20, 4), (111, 6, 5), (115, 10, 5), (116, 11, 5), (117, 12, 5), (124, 19, 5),
         };
         foreach (var (slot, col, row) in keys)
         {
@@ -196,7 +195,6 @@ public class IbpPeripheralProtocolTests
             AssertColor(frame, SlotOffset(slot), leds[i]);
         }
 
-        // Report 0 ends with slot 18 (bytes 59..61); report 1 starts with slot 19 at byte 5.
         Assert.Equal(64 + 5, SlotOffset(19));
         Assert.Equal(59, SlotOffset(18));
         Assert.Equal(124, m.Leds[^1].WireSlot);

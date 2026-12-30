@@ -16,11 +16,17 @@ namespace Nexus.Service.Tests.Ibp;
 /// </summary>
 public class IbpPeripheralHubTests
 {
-    private sealed class ScriptedHidDevice : IHidDevice
+    private sealed class ScriptedHidDevice : IHidDevice, IHidFeatureCaps
     {
-        public ScriptedHidDevice(HidDeviceInfo info) { Info = info; }
+        public ScriptedHidDevice(HidDeviceInfo info, IReadOnlyList<HidValueCap>? outputCaps)
+        {
+            Info = info;
+            OutputCaps = outputCaps;
+        }
         public HidDeviceInfo Info { get; }
+        public IReadOnlyList<HidValueCap>? OutputCaps { get; }
         public List<byte[]> Features { get; } = new();
+        public List<byte[]> Writes { get; } = new();
         public bool FailSetFeature { get; set; }
         public bool Disposed { get; private set; }
 
@@ -39,9 +45,15 @@ public class IbpPeripheralHubTests
         }
         public bool GetFeature(Span<byte> buffer) => false;
         public bool GetInputReport(Span<byte> buffer) => false;
-        public bool Write(ReadOnlySpan<byte> report) => true;
+        public bool Write(ReadOnlySpan<byte> report)
+        {
+            Writes.Add(report.ToArray());
+            return true;
+        }
         public bool SetOutputReport(ReadOnlySpan<byte> report) => true;
         public int Read(Span<byte> buffer, int timeoutMs) => 0;
+        public IReadOnlyList<HidValueCap>? ReadFeatureValueCaps() => null;
+        public IReadOnlyList<HidValueCap>? ReadOutputValueCaps() => OutputCaps;
         public void Dispose() => Disposed = true;
     }
 
@@ -50,6 +62,7 @@ public class IbpPeripheralHubTests
         public List<HidDeviceInfo> Infos { get; } = new();
         public Dictionary<string, ScriptedHidDevice> Opened { get; } = new();
         public HashSet<string> RefuseOpen { get; } = new();
+        public Dictionary<string, IReadOnlyList<HidValueCap>> OutputCaps { get; } = new();
         public int FindAllCalls { get; private set; }
 
         public IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId) =>
@@ -65,7 +78,7 @@ public class IbpPeripheralHubTests
         {
             if (RefuseOpen.Contains(path)) return null;
             var info = Infos.First(i => i.Path == path);
-            var dev = new ScriptedHidDevice(info);
+            var dev = new ScriptedHidDevice(info, OutputCaps.TryGetValue(path, out var caps) ? caps : null);
             Opened[path] = dev;
             return dev;
         }
@@ -85,6 +98,19 @@ public class IbpPeripheralHubTests
                 Path = $"{model.Id}-{serial}-vendor", Serial = serial, UsagePage = 0xFF00, Usage = 0x01,
                 FeatureReportByteLength = model.ReportLength,
             });
+        }
+
+        /// <summary>A unit whose vendor collection carries the model-length report as an output report.</summary>
+        public void AddOutputUnit(IbpPeripheralModel model, string serial, int outputReportId)
+        {
+            var path = $"{model.Id}-{serial}-out";
+            Infos.Add(new HidDeviceInfo
+            {
+                VendorId = IbpPeripheralProtocol.VendorId, ProductId = model.ProductId,
+                Path = path, Serial = serial, UsagePage = 0xFF00, Usage = 0x02,
+                OutputReportByteLength = model.ReportLength,
+            });
+            OutputCaps[path] = new[] { new HidValueCap(outputReportId, 0xFF00, 0x02, 0xFF00, 0x02, 8, model.ReportLength - 1) };
         }
     }
 
@@ -390,5 +416,118 @@ public class IbpPeripheralHubTests
         Assert.Equal(new byte[] { 0x08, 0xF9, 0x01 }, mek.Features[^1].AsSpan(0, 3).ToArray());
         Assert.Equal(382, mek.Features[^1].Length);
         Assert.False(hub.Reconcile(AllowAll));
+    }
+
+    [Fact]
+    public void Mk11_feature_collection_streams_seven_feature_reports_at_most_15_hz()
+    {
+        var hid = new ScriptedEnumerator();
+        hid.AddUnit(IbpPeripheralProtocol.Mk11Keyboard, "M11");
+        long now = 1;
+        using var hub = new IbpPeripheralHub(hid, () => now, matchOnLinux: true);
+        Assert.True(hub.Reconcile(AllowAll));
+        var id = hub.Attached.Single().DeviceId;
+        var dev = hid.Opened["mk11-keyboard-M11-vendor"];
+        var leds = new RgbColor[IbpPeripheralProtocol.Mk11Keyboard.LedCount];
+
+        Assert.True(hub.WriteFrame(id, leds));
+        Assert.Equal(7, dev.Features.Count);
+        Assert.All(dev.Features, f => Assert.Equal(64, f.Length));
+        Assert.Equal(Enumerable.Range(0, 7).Select(i => (byte)i), dev.Features.Select(f => f[4]));
+        Assert.Empty(dev.Writes);
+
+        // A tick 1/30 s later is inside the 15 Hz gap: skipped, nothing sent.
+        now += Stopwatch.Frequency / 30;
+        Assert.True(hub.WriteFrame(id, leds));
+        Assert.Equal(7, dev.Features.Count);
+        now += Stopwatch.Frequency / 30;
+        Assert.True(hub.WriteFrame(id, leds));
+        Assert.Equal(14, dev.Features.Count);
+    }
+
+    [Fact]
+    public void Mk11_output_collection_on_report_id_4_streams_through_interrupt_out()
+    {
+        var hid = new ScriptedEnumerator();
+        hid.AddOutputUnit(IbpPeripheralProtocol.Mk11Keyboard, "M11", outputReportId: 0x04);
+        using var hub = new IbpPeripheralHub(hid, matchOnLinux: true);
+        Assert.True(hub.Reconcile(AllowAll));
+        var id = hub.Attached.Single().DeviceId;
+        var dev = hid.Opened["mk11-keyboard-M11-out"];
+
+        Assert.True(hub.WriteFrame(id, new RgbColor[IbpPeripheralProtocol.Mk11Keyboard.LedCount]));
+        Assert.Empty(dev.Features);
+        Assert.Equal(7, dev.Writes.Count);
+        Assert.All(dev.Writes, w => Assert.Equal(new byte[] { 0x04, 0xB1 }, w.AsSpan(0, 2).ToArray()));
+        hub.Dispose();
+        Assert.Empty(dev.Features);
+        Assert.Equal(7, dev.Writes.Count);
+    }
+
+    [Fact]
+    public void Mk11_output_collection_without_report_id_4_is_closed_and_skipped()
+    {
+        var hid = new ScriptedEnumerator();
+        hid.AddOutputUnit(IbpPeripheralProtocol.Mk11Keyboard, "M11", outputReportId: 0x05);
+        using var hub = new IbpPeripheralHub(hid, matchOnLinux: true);
+        Assert.False(hub.Reconcile(AllowAll));
+        Assert.Empty(hub.Attached);
+        Assert.True(hid.Opened["mk11-keyboard-M11-out"].Disposed);
+    }
+
+    [Fact]
+    public void Mk11_feature_collection_wins_over_an_output_collection_on_the_same_unit()
+    {
+        var hid = new ScriptedEnumerator();
+        hid.AddOutputUnit(IbpPeripheralProtocol.Mk11Keyboard, "M11", outputReportId: 0x04);
+        hid.AddUnit(IbpPeripheralProtocol.Mk11Keyboard, "M11");
+        using var hub = new IbpPeripheralHub(hid, matchOnLinux: true);
+        Assert.True(hub.Reconcile(AllowAll));
+        Assert.Single(hub.Attached);
+        Assert.Equal(new[] { "mk11-keyboard-M11-vendor" }, hid.Opened.Keys);
+    }
+
+    [Fact]
+    public void Sibling_models_never_match_an_output_report_collection()
+    {
+        var hid = new ScriptedEnumerator();
+        foreach (var m in IbpPeripheralProtocol.Models.Where(m => m != IbpPeripheralProtocol.Mk11Keyboard))
+            hid.AddOutputUnit(m, "X", outputReportId: 0x04);
+        using var hub = new IbpPeripheralHub(hid, matchOnLinux: true);
+        Assert.False(hub.Reconcile(AllowAll));
+        Assert.Empty(hid.Opened);
+    }
+
+    [Fact]
+    public void Mk11_rejected_output_collection_leaves_the_unit_for_its_valid_one()
+    {
+        var hid = new ScriptedEnumerator();
+        hid.AddOutputUnit(IbpPeripheralProtocol.Mk11Keyboard, "M11", outputReportId: 0x05);
+        hid.Infos.Add(new HidDeviceInfo
+        {
+            VendorId = IbpPeripheralProtocol.VendorId, ProductId = 0x0306,
+            Path = "mk11-keyboard-M11-out2", Serial = "M11", UsagePage = 0xFF00, Usage = 0x03,
+            OutputReportByteLength = 64,
+        });
+        hid.OutputCaps["mk11-keyboard-M11-out2"] = new[] { new HidValueCap(0x04, 0xFF00, 0x03, 0xFF00, 0x03, 8, 63) };
+        using var hub = new IbpPeripheralHub(hid, matchOnLinux: true);
+        Assert.True(hub.Reconcile(AllowAll));
+        Assert.Equal("mk11-keyboard-M11-out2", hub.Attached.Single().Path);
+        Assert.True(hid.Opened["mk11-keyboard-M11-out"].Disposed);
+    }
+
+    [Fact]
+    public void Mk11_output_collection_with_unreadable_caps_is_skipped()
+    {
+        var hid = new ScriptedEnumerator();
+        hid.Infos.Add(new HidDeviceInfo
+        {
+            VendorId = IbpPeripheralProtocol.VendorId, ProductId = 0x0306,
+            Path = "mk11-nocaps", Serial = "M11", UsagePage = 0xFF00, Usage = 0x02,
+            OutputReportByteLength = 64,
+        });
+        using var hub = new IbpPeripheralHub(hid, matchOnLinux: true);
+        Assert.False(hub.Reconcile(AllowAll));
+        Assert.True(hid.Opened["mk11-nocaps"].Disposed);
     }
 }
