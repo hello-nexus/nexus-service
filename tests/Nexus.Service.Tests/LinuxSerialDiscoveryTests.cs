@@ -113,7 +113,7 @@ public class LinuxSerialDiscoveryTests
         Assert.Throws<DirectoryNotFoundException>(() => LinuxSerialDiscovery.FindIn(Dev(t), SysTty(t), 0x3A59, strict: true, 0x2A08));
     }
 
-    [NonWindowsFact]
+    [UnprivilegedUnixFact]
     public void Strict_FindIn_throws_on_an_unreadable_id_where_the_lenient_one_drops_the_port()
     {
         using var t = new TempDir();
@@ -122,8 +122,6 @@ public class LinuxSerialDiscoveryTests
         File.SetUnixFileMode(idVendor, UnixFileMode.None);
         try
         {
-            // Root reads a mode-000 file, so the failure cannot be staged.
-            if (CanRead(idVendor)) return;
             Assert.Empty(LinuxSerialDiscovery.FindIn(Dev(t), SysTty(t), 0x3A59, 0x2A08));
             Assert.Throws<UnauthorizedAccessException>(() => LinuxSerialDiscovery.FindIn(Dev(t), SysTty(t), 0x3A59, strict: true, 0x2A08));
         }
@@ -143,9 +141,32 @@ public class LinuxSerialDiscoveryTests
         Assert.Equal("CDAB", m.Serial);
     }
 
-    private static bool CanRead(string path)
+    /// <summary>The kernel answers a read of an unplugged tty's sysfs attribute with ENODEV, a plain IOException.</summary>
+    [NonWindowsFact]
+    public void Strict_FindIn_skips_a_node_unplugged_mid_read_and_still_finds_the_board()
     {
-        try { File.ReadAllText(path); return true; }
-        catch (UnauthorizedAccessException) { return false; }
+        using var t = new TempDir();
+        AddDevice(t, "ttyACM0", "1-1", "3a59", "2a08", "CDAB");
+        AddDevice(t, "ttyACM1", "1-2", "3a59", "2a08", "GONE");
+        var gone = t.At("sys/devices/usb1/1-2/idVendor");
+        string? Read(string path)
+        {
+            if (path != gone) return File.ReadAllText(path).Trim();
+            File.Delete(t.At("dev/ttyACM1"));
+            throw new IOException("No such device");
+        }
+
+        var m = Assert.Single(LinuxSerialDiscovery.FindIn(Dev(t), SysTty(t), 0x3A59, strict: true, Read, 0x2A08));
+        Assert.Equal("CDAB", m.Serial);
+    }
+
+    [NonWindowsFact]
+    public void Strict_FindIn_throws_when_a_read_fails_on_a_node_still_present()
+    {
+        using var t = new TempDir();
+        AddDevice(t, "ttyACM0", "1-1", "3a59", "2a08", "CDAB");
+        string? Read(string path) => throw new IOException("Input/output error");
+
+        Assert.Throws<IOException>(() => LinuxSerialDiscovery.FindIn(Dev(t), SysTty(t), 0x3A59, strict: true, Read, 0x2A08));
     }
 }

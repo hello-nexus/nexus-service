@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Peripherals.Hid;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Peripherals.Nollie;
 
@@ -276,7 +277,15 @@ public sealed class NollieHub : IDisposable
     private readonly Dictionary<string, NollieController> _controllers = new(StringComparer.Ordinal);
     private NollieController[] _snapshot = Array.Empty<NollieController>();
     private readonly List<NollieController> _closing = new();
+    private readonly TimeSpan _closeWarnAfter;
     private bool _disposed;
+
+    public NollieHub() : this(TimeSpan.FromSeconds(10))
+    {
+    }
+
+    /// <param name="closeWarnAfter">How long a port close may stay pending before it is logged as hung.</param>
+    internal NollieHub(TimeSpan closeWarnAfter) => _closeWarnAfter = closeWarnAfter;
 
     public bool IsConnected
     {
@@ -304,10 +313,9 @@ public sealed class NollieHub : IDisposable
     {
         lock (_lock)
         {
-            _closing.RemoveAll(static c => c.Closed.IsCompleted);
             foreach (var c in _closing)
             {
-                if (string.Equals(c.Path, path, StringComparison.OrdinalIgnoreCase)) return true;
+                if (!c.Closed.IsCompleted && string.Equals(c.Path, path, StringComparison.OrdinalIgnoreCase)) return true;
             }
             return false;
         }
@@ -382,7 +390,27 @@ public sealed class NollieHub : IDisposable
     private void Close(NollieController controller)
     {
         controller.Dispose();
-        if (!controller.Closed.IsCompleted) _closing.Add(controller);
+        if (controller.Closed.IsCompleted) return;
+        _closing.Add(controller);
+        _ = WatchClose(controller);
+    }
+
+    /// <summary>Drops the entry once the port has closed, and logs a close that hangs past the bound once.</summary>
+    private async Task WatchClose(NollieController controller)
+    {
+        var closed = controller.Closed;
+        if (await Task.WhenAny(closed, Task.Delay(_closeWarnAfter)).ConfigureAwait(false) != closed)
+        {
+            ServiceLog.Warn($"[nollie] {controller.Path} is still closing after {_closeWarnAfter.TotalSeconds:0} s; it is not reopened until the close finishes");
+            await closed.ConfigureAwait(false);
+        }
+        lock (_lock) _closing.Remove(controller);
+    }
+
+    /// <summary>Detached controllers whose port has not closed yet.</summary>
+    internal int ClosingCount
+    {
+        get { lock (_lock) return _closing.Count; }
     }
 
     // Caller holds _lock.
@@ -406,6 +434,7 @@ public sealed class NollieHub : IDisposable
                 Nexus.Service.Lighting.LightingWriteHealth.Shared.Forget(c.DeviceId, deviceLeft: false);
             }
             _controllers.Clear();
+            _closing.Clear();
             Volatile.Write(ref _snapshot, Array.Empty<NollieController>());
         }
     }

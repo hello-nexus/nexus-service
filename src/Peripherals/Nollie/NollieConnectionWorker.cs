@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
@@ -241,12 +240,16 @@ public sealed class NollieConnectionWorker : BackgroundService
         var seenVidPid = new HashSet<(int, int)>();
         var ids = new HashSet<(int, int)>();
         foreach (var entry in present) ids.Add((entry.VendorId, entry.ProductId));
-        // A board that left starts its no-port count and warning over on its return.
-        foreach (var key in _noPortPolls.Keys)
+        // A board that left starts its no-port count and warning over on its
+        // return; an empty bus is a failed enumeration, not every board leaving.
+        if (_presence.AnyUsbEnumerated())
         {
-            if (!ids.Contains(key)) _noPortPolls.Remove(key);
+            foreach (var key in _noPortPolls.Keys)
+            {
+                if (!ids.Contains(key)) _noPortPolls.Remove(key);
+            }
+            _warnedNoPort.RemoveWhere(k => !ids.Contains(k));
         }
-        _warnedNoPort.RemoveWhere(k => !ids.Contains(k));
         // Attached boards stay in the lookup: an enumerator that failed reads as
         // an empty bus, which must not detach them.
         foreach (var controller in _hub.Controllers)
@@ -419,12 +422,17 @@ public sealed class NollieConnectionWorker : BackgroundService
     {
         if (serial.Length == 0) return serial;
         var id = NollieController.BuildDeviceId(serial, "");
-        var settings = _store.Load();
+        // Copied under the store's read lock: the LED map editor writes these maps concurrently.
+        var keys = new List<string>();
+        _store.Read(s =>
+        {
+            keys.AddRange(s.Devices.ZoneLedCounts.Keys);
+            keys.AddRange(s.Devices.PortChains.Keys);
+            keys.AddRange(s.Devices.ZonePartitions.Keys);
+            keys.AddRange(s.Lighting.DeviceLayouts.Keys);
+        });
         string? match = null;
-        foreach (var key in settings.Devices.ZoneLedCounts.Keys
-                     .Concat(settings.Devices.PortChains.Keys)
-                     .Concat(settings.Devices.ZonePartitions.Keys)
-                     .Concat(settings.Lighting.DeviceLayouts.Keys))
+        foreach (var key in keys)
         {
             var colon = key.IndexOf(':');
             if (colon != id.Length) continue;

@@ -33,7 +33,7 @@ internal static class LinuxSerialDiscovery
             ? FindIn("/dev", "/sys/class/tty", vendorId, productIds)
             : Array.Empty<Match>();
 
-    /// <summary><see cref="Find"/>, except a failed listing or sysfs read throws rather than dropping the port; a node that vanishes mid-walk is still skipped.</summary>
+    /// <summary><see cref="Find"/>, except a failed listing or sysfs read throws rather than dropping the port; a read that fails because its node was unplugged mid-walk skips that node.</summary>
     internal static IReadOnlyList<Match> FindOrThrow(int vendorId, params int[] productIds)
         => OperatingSystem.IsLinux()
             ? FindIn("/dev", "/sys/class/tty", vendorId, strict: true, productIds)
@@ -48,40 +48,48 @@ internal static class LinuxSerialDiscovery
         => FindIn(devRoot, sysTtyRoot, vendorId, strict: false, productIds);
 
     internal static IReadOnlyList<Match> FindIn(string devRoot, string sysTtyRoot, int vendorId, bool strict, params int[] productIds)
+        => FindIn(devRoot, sysTtyRoot, vendorId, strict, ReadStrict, productIds);
+
+    /// <param name="readStrict">Strict-mode attribute read: null for a missing attribute, throws on a failed read.</param>
+    internal static IReadOnlyList<Match> FindIn(string devRoot, string sysTtyRoot, int vendorId, bool strict, Func<string, string?> readStrict, params int[] productIds)
     {
         var matches = new List<Match>();
         foreach (var devPath in EnumerateSerialNodes(devRoot, strict))
         {
             try
             {
-                var name = Path.GetFileName(devPath); // e.g. "ttyACM0"
-                var usbDir = ResolveUsbDeviceDir(Path.Combine(sysTtyRoot, name), strict);
+                var usbDir = ResolveUsbDeviceDir(ClassEntry(sysTtyRoot, devPath), strict);
                 if (usbDir is null)
                     continue;
 
-                var vid = ReadHex(Path.Combine(usbDir, "idVendor"), strict);
+                var vid = ReadHex(Path.Combine(usbDir, "idVendor"), strict, readStrict);
                 if (vid != vendorId)
                     continue;
-                var pid = ReadHex(Path.Combine(usbDir, "idProduct"), strict);
+                var pid = ReadHex(Path.Combine(usbDir, "idProduct"), strict, readStrict);
                 if (pid is null)
                     continue;
                 if (productIds.Length > 0 && Array.IndexOf(productIds, pid.Value) < 0)
                     continue;
 
-                var serial = (strict ? ReadStrict(Path.Combine(usbDir, "serial")) : LinuxSysfs.ReadText(Path.Combine(usbDir, "serial"))) ?? "";
+                var serial = (strict ? readStrict(Path.Combine(usbDir, "serial")) : LinuxSysfs.ReadText(Path.Combine(usbDir, "serial"))) ?? "";
                 matches.Add(new Match(devPath, serial, pid.Value));
             }
-            catch (Exception ex) when (!strict || ex is FileNotFoundException or DirectoryNotFoundException)
+            catch (Exception ex) when (!strict || (ex is IOException && Vanished(sysTtyRoot, devPath)))
             {
-                // A device can disappear mid-enumeration; skip it and keep going.
+                // A device can disappear mid-enumeration (ENODEV, ENOENT); skip it and keep going.
             }
         }
         return matches;
     }
 
-    private static int? ReadHex(string path, bool strict)
+    private static string ClassEntry(string sysTtyRoot, string devPath) => Path.Combine(sysTtyRoot, Path.GetFileName(devPath));
+
+    private static bool Vanished(string sysTtyRoot, string devPath)
+        => !File.Exists(devPath) || !Directory.Exists(ClassEntry(sysTtyRoot, devPath));
+
+    private static int? ReadHex(string path, bool strict, Func<string, string?> readStrict)
         => strict
-            ? int.TryParse(ReadStrict(path), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : null
+            ? int.TryParse(readStrict(path), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : null
             : LinuxSysfs.ReadHex(path);
 
     /// <summary>Null for a missing attribute; a read error throws.</summary>

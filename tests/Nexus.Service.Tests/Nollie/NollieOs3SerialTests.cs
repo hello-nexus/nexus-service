@@ -618,12 +618,16 @@ public class NollieOs3SerialTests : IDisposable
     private readonly Ports _ports = new();
     private long _now;
 
-    private NollieConnectionWorker Worker()
+    private NollieConnectionWorker Worker(IConfigStore? store = null)
     {
-        var provider = new NollieLightingDeviceProvider(_hub, _store, new Np50IdentifyTracker());
-        return new NollieConnectionWorker(_hid, _hub, provider, new DeviceControlGate(_store), _store,
+        store ??= _store;
+        var provider = new NollieLightingDeviceProvider(_hub, store, new Np50IdentifyTracker());
+        return new NollieConnectionWorker(_hid, _hub, provider, new DeviceControlGate(store), store,
             new HardwarePresence(_bus), () => _now, serialPorts: _ports);
     }
+
+    /// <summary>A USB device that is no Nollie, so the bus reads as enumerated while the boards come and go.</summary>
+    private static UsbDeviceEntry Keyboard => new() { VendorId = 0x046D, ProductId = 0xC33F, Serial = "KB" };
 
     /// <summary>The customer's board after the update: 3A59:2A08, its vendor HID interface 2 still present, plus COM6.</summary>
     private void PlugOs3Eight(string portSerial = CustomerSerial)
@@ -753,6 +757,24 @@ public class NollieOs3SerialTests : IDisposable
     {
         PlugOs3Eight();
         var entries = _bus.Entries.ToList();
+        _bus.Entries.Add(Keyboard);
+        _ports.Present.Clear();
+        var worker = Worker();
+        for (var i = 0; i < NollieConnectionWorker.NoPortSettleReconciles + 2; i++) worker.Tick();
+        Assert.Equal(NollieConnectionWorker.NoPortSettleReconciles, _ports.FindCalls.Count);
+
+        _bus.Entries.RemoveAll(e => e.VendorId == 0x3A59);
+        worker.Tick();
+        _bus.Entries.AddRange(entries);
+        for (var i = 0; i < NollieConnectionWorker.NoPortSettleReconciles + 2; i++) worker.Tick();
+        Assert.Equal(2 * NollieConnectionWorker.NoPortSettleReconciles, _ports.FindCalls.Count);
+    }
+
+    [Fact]
+    public void An_empty_bus_from_a_failed_enumeration_keeps_the_no_port_count()
+    {
+        PlugOs3Eight();
+        var entries = _bus.Entries.ToList();
         _ports.Present.Clear();
         var worker = Worker();
         for (var i = 0; i < NollieConnectionWorker.NoPortSettleReconciles + 2; i++) worker.Tick();
@@ -762,7 +784,176 @@ public class NollieOs3SerialTests : IDisposable
         worker.Tick();
         _bus.Entries.AddRange(entries);
         for (var i = 0; i < NollieConnectionWorker.NoPortSettleReconciles + 2; i++) worker.Tick();
-        Assert.Equal(2 * NollieConnectionWorker.NoPortSettleReconciles, _ports.FindCalls.Count);
+        // One lookup on the changed bus, which settles at once: the count carried over.
+        Assert.Equal(NollieConnectionWorker.NoPortSettleReconciles + 1, _ports.FindCalls.Count);
+    }
+
+    /// <summary>Hands <see cref="Read"/> a document of its own, so a lookup that skipped the read lock finds nothing.</summary>
+    private sealed class ReadViewStore : IConfigStore
+    {
+        private readonly NexusSettings _settings = new();
+        public NexusSettings ReadView { get; } = new();
+        public string SettingsPath => ":memory:";
+        public NexusSettings Load() => _settings;
+        public void Update(Action<NexusSettings> mutator) { mutator(_settings); OnChanged?.Invoke(); }
+        public void Read(Action<NexusSettings> reader) => reader(ReadView);
+        public void Reload() { }
+        public void FlushNow() { }
+        public event Action? OnChanged;
+    }
+
+    [Fact]
+    public void Saved_ids_for_the_casing_are_read_through_the_store_read()
+    {
+        const string savedSerial = "cdab66f246be795c";
+        var store = new ReadViewStore();
+        store.ReadView.Lighting.DeviceLayouts[$"nollie-s-{savedSerial}:ch0"] = new DeviceLayout();
+        _bus.Entries.Add(new UsbDeviceEntry { VendorId = 0x3A59, ProductId = 0x2A08, Serial = CustomerSerial });
+        _ports.Present.Add((0x3A59, 0x2A08, new NollieSerialPortInfo("COM6", CustomerSerial)));
+
+        Worker(store).Tick();
+
+        Assert.Equal($"nollie-s-{savedSerial}", Assert.Single(_hub.Controllers).DeviceId);
+    }
+
+    // ── Hub close tracking ──
+
+    [Fact]
+    public void A_pending_close_leaves_the_closing_list_once_it_finishes_with_no_lookup()
+    {
+        using var hub = new NollieHub();
+        var link = new FakeLink("COM6", CustomerSerial);
+        link.HoldDispose();
+        var c = Serial(link, Os3Eight);
+        hub.Attach(c);
+        hub.Detach(c.DeviceId);
+        Assert.Equal(1, hub.ClosingCount);
+
+        link.ReleaseDispose();
+        Assert.True(c.Closed.Wait(Bound));
+        Assert.True(SpinWait.SpinUntil(() => hub.ClosingCount == 0, Bound));
+    }
+
+    [Fact]
+    public void Disposing_the_hub_clears_pending_closes()
+    {
+        var hub = new NollieHub();
+        var link = new FakeLink("COM6", CustomerSerial);
+        link.HoldDispose();
+        var c = Serial(link, Os3Eight);
+        hub.Attach(c);
+        hub.Detach(c.DeviceId);
+        Assert.Equal(1, hub.ClosingCount);
+
+        hub.Dispose();
+        Assert.Equal(0, hub.ClosingCount);
+        link.ReleaseDispose();
+        Assert.True(c.Closed.Wait(Bound));
+    }
+
+    [Fact]
+    public void A_close_still_pending_past_the_bound_is_logged_once()
+    {
+        using var hub = new NollieHub(TimeSpan.FromMilliseconds(1));
+        var link = new FakeLink("COM-hung", CustomerSerial);
+        link.HoldDispose();
+        var c = Serial(link, Os3Eight);
+        var lines = new List<string>();
+        using var logged = new ManualResetEventSlim();
+        void Collect(string line)
+        {
+            if (!line.Contains("COM-hung", StringComparison.Ordinal)) return;
+            lock (lines) lines.Add(line);
+            logged.Set();
+        }
+        Nexus.Service.Platform.ServiceLog.LineWritten += Collect;
+        try
+        {
+            hub.Attach(c);
+            hub.Detach(c.DeviceId);
+            Assert.True(logged.Wait(Bound));
+            Assert.True(hub.IsClosing("COM-hung"));
+
+            link.ReleaseDispose();
+            Assert.True(c.Closed.Wait(Bound));
+            Assert.True(SpinWait.SpinUntil(() => hub.ClosingCount == 0, Bound));
+        }
+        finally
+        {
+            Nexus.Service.Platform.ServiceLog.LineWritten -= Collect;
+        }
+        lock (lines) Assert.Contains("still closing", Assert.Single(lines));
+    }
+
+    // ── Windows port lookup ──
+
+    private sealed class Devnodes : WindowsNollieSerialDiscovery.IDevnodes
+    {
+        public List<string> Ids { get; } = new();
+        public Dictionary<string, string> Ports { get; } = new();
+        public Dictionary<string, string> Parents { get; } = new();
+        public Dictionary<string, uint> LocateResults { get; } = new();
+        public Dictionary<string, uint> Caps { get; } = new();
+        private readonly List<string> _byInst = new();
+
+        public IEnumerable<string> PresentUsbIds() => Ids;
+        public string PortName(string instanceId) => Ports.TryGetValue(instanceId, out var p) ? p : "";
+
+        public uint Locate(string instanceId, out uint devInst)
+        {
+            _byInst.Add(instanceId);
+            devInst = (uint)_byInst.Count;
+            return LocateResults.TryGetValue(instanceId, out var cr) ? cr : WindowsNollieSerialDiscovery.CrSuccess;
+        }
+
+        public string UsbDeviceId(uint devInst, string instanceId)
+            => Parents.TryGetValue(_byInst[(int)devInst - 1], out var parent) ? parent : instanceId;
+
+        public bool TryCapabilities(uint devInst, out uint caps) => Caps.TryGetValue(_byInst[(int)devInst - 1], out caps);
+
+        /// <summary>An OS3 8CH's CDC function on <paramref name="port"/> under a composite parent with this serial tail.</summary>
+        public void AddBoard(string port, string serialTail, bool uniqueSerial = true)
+        {
+            var parent = $@"USB\VID_3A59&PID_2A08\{serialTail}";
+            var function = $@"USB\VID_3A59&PID_2A08&MI_00\7&{serialTail}&0&0000";
+            Ids.Add(parent);
+            Ids.Add(function);
+            Ports[function] = port;
+            Parents[function] = parent;
+            Caps[parent] = uniqueSerial ? WindowsNollieSerialDiscovery.DevcapUniqueId : 0;
+        }
+    }
+
+    [Fact]
+    public void Windows_lookup_reads_the_port_and_the_composite_parent_serial()
+    {
+        var d = new Devnodes();
+        d.AddBoard("COM6", CustomerSerial);
+        d.AddBoard("COM7", "6&2A3B&0&1", uniqueSerial: false);
+        Assert.Equal(new[] { ("COM6", CustomerSerial), ("COM7", "") }, WindowsNollieSerialDiscovery.FindIn(d, 0x3A59, 0x2A08));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Windows_lookup_skips_a_devnode_that_left_mid_walk(bool parentLeft)
+    {
+        var d = new Devnodes();
+        d.AddBoard("COM6", CustomerSerial);
+        d.AddBoard("COM7", "LEFT");
+        var left = parentLeft ? d.Parents.Single(p => p.Value.EndsWith("LEFT", StringComparison.Ordinal)).Value
+                              : d.Ports.Single(p => p.Value == "COM7").Key;
+        d.LocateResults[left] = WindowsNollieSerialDiscovery.CrNoSuchDevnode;
+        Assert.Equal(new[] { ("COM6", CustomerSerial) }, WindowsNollieSerialDiscovery.FindIn(d, 0x3A59, 0x2A08));
+    }
+
+    [Fact]
+    public void Windows_lookup_throws_when_a_present_devnode_cannot_be_read()
+    {
+        var d = new Devnodes();
+        d.AddBoard("COM6", CustomerSerial);
+        d.LocateResults[d.Ports.Single().Key] = 0x1F;
+        Assert.Throws<InvalidOperationException>(() => WindowsNollieSerialDiscovery.FindIn(d, 0x3A59, 0x2A08));
     }
 
     [Fact]
