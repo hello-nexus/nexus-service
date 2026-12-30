@@ -65,6 +65,11 @@ public sealed partial class LightingEngine : IDisposable
     // marks the frame current if no invalidate landed mid-render.
     private int _frozenEpoch;
     private int _frozenRenderedEpoch = -1;
+    // Wake ramps and look edits that skip the frozen epoch, counted for LookVersion.
+    private int _wakeStarts;
+    private int _lookEdits;
+    private int _settledLook = int.MinValue;
+    private bool _pinsPending;
     private byte[] _frameBuffer = Array.Empty<byte>();
 
     /// <summary>Logical canvas size that device frames and the 3D scene camera are laid out in.</summary>
@@ -93,7 +98,16 @@ public sealed partial class LightingEngine : IDisposable
     /// frame covers. The saved layout is untouched - only this pass ignores it.
     /// Written from the request thread, read by the render thread.
     /// </summary>
-    public volatile bool FullFrameSampling;
+    public bool FullFrameSampling
+    {
+        get => _fullFrameSampling;
+        set
+        {
+            _fullFrameSampling = value;
+            InvalidateLook();
+        }
+    }
+    private volatile bool _fullFrameSampling;
 
     /// <summary>Fraction of the canvas height a linear strip integrates under
     /// <see cref="FullFrameSampling"/>; wide enough to reject single-pixel
@@ -112,6 +126,7 @@ public sealed partial class LightingEngine : IDisposable
     public IEffect? SetStudioOverlay(IEffect? overlay)
     {
         var old = Interlocked.Exchange(ref _studioOverlay, overlay);
+        InvalidateLook();
         if (overlay is null && old is not null)
         {
             // A paused effect publishes nothing on its own: the devices (and a hold's baseline) still carry the overlay's frame.
@@ -137,6 +152,25 @@ public sealed partial class LightingEngine : IDisposable
     public event Action? FramePublished;
     public string CurrentEffectName => _currentEffect?.Name ?? "none";
     public IEffect? CurrentEffect => _currentEffect;
+
+    /// <summary>Moves whenever the look itself changes: the effect, its settings, freeze, a pinned look, a blackout or wake.</summary>
+    public int LookVersion => Volatile.Read(ref _wakeStarts) + Volatile.Read(ref _lookEdits) + Volatile.Read(ref _frozenEpoch)
+        + (Pins?.Version ?? 0) + (LedColorLocks?.Version ?? 0);
+
+    /// <summary>Moves <see cref="LookVersion"/> for a look edit that leaves the frozen epoch alone (in-place post-process or slot params, LED editor overlays).</summary>
+    public void InvalidateLook() => Interlocked.Increment(ref _lookEdits);
+
+    // A tick whose look moved while it ran publishes a frame that may predate the change, so it does not settle.
+    private void MarkSettled(int look)
+    {
+        if (LookVersion == look)
+        {
+            Volatile.Write(ref _settledLook, look);
+        }
+    }
+
+    /// <summary>The <see cref="LookVersion"/> of the last published frame that showed its look settled: drawn (no shader or pinned look still compiling), not mid fade or wake ramp.</summary>
+    public int SettledLookVersion => Volatile.Read(ref _settledLook);
     public DeviceFrame[] Devices => _devices;
 
     private volatile bool _stopped;
@@ -204,7 +238,11 @@ public sealed partial class LightingEngine : IDisposable
     // every device samples its 2D frame. Replaced wholesale, never mutated.
     private volatile Nexus.Service.Lighting.Scene.SceneProjection? _scene;
     public Nexus.Service.Lighting.Scene.SceneProjection? Scene => _scene;
-    public void SetScene(Nexus.Service.Lighting.Scene.SceneProjection? scene) => _scene = scene;
+    public void SetScene(Nexus.Service.Lighting.Scene.SceneProjection? scene)
+    {
+        _scene = scene;
+        InvalidateLook();
+    }
 
     // Which part of its frame each stacked device samples; null or a miss
     // means the whole frame. Replaced wholesale on every stack save.
@@ -212,6 +250,7 @@ public sealed partial class LightingEngine : IDisposable
     public void SetStackSlots(IReadOnlyList<Nexus.Service.Persistence.DeviceGroup> stacks)
     {
         _stackSlots = Nexus.Service.Lighting.StackSlots.Index(stacks);
+        InvalidateLook();
     }
 
     /// <summary>Per-LED colour locks, painted after every other pass. Null in tests.</summary>
@@ -489,6 +528,7 @@ public sealed partial class LightingEngine : IDisposable
             var offsetMs = (long)(Math.Sqrt(level) * ms);
             Volatile.Write(ref _wakeStartedMs, Environment.TickCount64 - offsetMs);
             _wakeDurationMs = ms;
+            Interlocked.Increment(ref _wakeStarts);
         }
         return true;
     }
@@ -609,9 +649,10 @@ public sealed partial class LightingEngine : IDisposable
 
     /// <summary>
     /// Publishes the hold's current level to every device. Re-run every tick, so
-    /// the ramp advances and hardware arriving mid-hold is caught too.
+    /// the ramp advances and hardware arriving mid-hold is caught too. True
+    /// once the hold is full black.
     /// </summary>
-    private void ApplyBlackout()
+    private bool ApplyBlackout()
     {
         var level = CurrentFadeLevel();
         var baseline = Volatile.Read(ref _blackoutBaseline);
@@ -626,7 +667,7 @@ public sealed partial class LightingEngine : IDisposable
             // Only full black satisfies a WaitForBlackout caller: it is waiting
             // to know the hardware is dark, not that a fade is under way.
             _blackoutApplied.Set();
-            return;
+            return true;
         }
         foreach (var dev in _devices)
         {
@@ -643,6 +684,7 @@ public sealed partial class LightingEngine : IDisposable
             }
             dev.Publish();
         }
+        return false;
     }
 
     /// <summary>
@@ -747,6 +789,7 @@ public sealed partial class LightingEngine : IDisposable
             }
             var retired = RetireOutgoing(replacement, expected);
             _currentEffect = replacement;
+            InvalidateLook();
             try
             {
                 if (!retired)
@@ -890,6 +933,8 @@ public sealed partial class LightingEngine : IDisposable
         {
             while (!ct.IsCancellationRequested)
             {
+                // Latched before the effect and the state it versions, so a change landing mid-tick settles a later tick.
+                var look = LookVersion;
                 SettleHandovers();
                 var effect = _currentEffect;
                 // A switch that landed between the settle and the read has its handover queued already.
@@ -916,7 +961,10 @@ public sealed partial class LightingEngine : IDisposable
                     {
                         // Re-applied every tick, not once: UpdateDevices can swap
                         // in frames for hardware that arrived mid-blackout.
-                        ApplyBlackout();
+                        if (ApplyBlackout())
+                        {
+                            MarkSettled(look);
+                        }
                     }
                     else if (!_paused)
                     {
@@ -983,6 +1031,12 @@ public sealed partial class LightingEngine : IDisposable
                             {
                                 dev.Publish();
                             }
+                        }
+                        if (wakeLevel >= 1f && !_pinsPending && _assignPending.Count == 0
+                            && Volatile.Read(ref _frozenRenderedEpoch) == epoch
+                            && effect is not IContentPendingEffect { ContentPending: true })
+                        {
+                            MarkSettled(look);
                         }
                         if (wakeMs > 0)
                         {
@@ -1070,6 +1124,11 @@ public sealed partial class LightingEngine : IDisposable
                         // drop the hold, so pause resumes holding what it held.
                         RestoreBlackoutBaseline();
                         SetBlackout(false);
+                    }
+                    // Paused, the devices hold the paused frame once no repaint is owed.
+                    if (_paused && !_blackout && !_resampleOnce && _assignPending.Count == 0)
+                    {
+                        MarkSettled(look);
                     }
                     if (_paused || _blackout)
                     {
@@ -1226,6 +1285,7 @@ public sealed partial class LightingEngine : IDisposable
     {
         var tracker = Pins;
         _pinnedDevices.Clear();
+        _pinsPending = false;
         if (tracker is null || !tracker.Any)
         {
             if (_pinRenders.Count > 0)
@@ -1299,6 +1359,10 @@ public sealed partial class LightingEngine : IDisposable
             {
                 _pinnedDevices[dev.Id] = render.Canvas;
             }
+            if (!render.Failed && render.Effect is Gpu.ShaderEffect { IsRenderPending: true } or IContentPendingEffect { ContentPending: true })
+            {
+                _pinsPending = true;
+            }
         }
         if (used < _pinRenders.Count)
         {
@@ -1337,6 +1401,10 @@ public sealed partial class LightingEngine : IDisposable
             }
             var previous = render.Failed ? null : render.Effect;
             var built = factory(key, previous);
+            if (tag != render.Tag || render.Failed != (built is null))
+            {
+                InvalidateLook();
+            }
             if (!ReferenceEquals(built, render.Effect))
             {
                 // A shader that has to compile keeps the pin showing the outgoing look until it lands.
@@ -2605,6 +2673,11 @@ public sealed partial class LightingEngine : IDisposable
                 }
             }
             var pixels = _assignCanvas.Pixels.ToArray();
+            if (_assignPending.ContainsKey(key) || retry.Attempts > 0)
+            {
+                // The fallback shown meanwhile may have settled; the landed look replaces it.
+                InvalidateLook();
+            }
             _assignRenders[key] = pixels;
             _assignLastGood[deviceId] = pixels;
             _assignRetry.Remove(key);

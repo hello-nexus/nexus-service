@@ -35,6 +35,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     private readonly Nexus.Service.Cooling.CurveEngine? _curveEngine;
     private readonly Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? _aio;
     private readonly Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? _ryujin;
+    private readonly Nexus.Service.Peripherals.Ibp.IbpPeripheralHub? _ibp;
 #if WINDOWS
     private const uint DeviceNotifyCallback = 2;
     private const uint PbtApmSuspend = 0x0004;
@@ -62,8 +63,9 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     public static event Action? SystemStandbyResumed;
 #endif
 
-    public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null, Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? ryujin = null)
+    public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null, Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? ryujin = null, Nexus.Service.Peripherals.Ibp.IbpPeripheralHub? ibp = null)
     {
+        _ibp = ibp;
         _ryujin = ryujin;
         _curveEngine = curveEngine;
         _selfRestart = selfRestart;
@@ -105,6 +107,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
                 Volatile.Write(ref s_nativeSuspendRyujin, _ryujin);
                 SystemStandbyResumed += _ryujin.OnStandbyResumed;
             }
+            if (_ibp is not null) SystemStandbyResumed += _ibp.OnSystemResumed;
         }
 #endif
         return Task.CompletedTask;
@@ -161,6 +164,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             catch (Exception ex) { ServiceLog.Warn($"[power-events] HydroShift II resume failed: {ex.Message}"); }
             try { _ryujin?.OnSystemResumed(); }
             catch (Exception ex) { ServiceLog.Warn($"[power-events] Ryujin resume failed: {ex.Message}"); }
+            _ibp?.OnSystemResumed();
         }
     }
 #endif
@@ -180,6 +184,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
                 Interlocked.CompareExchange(ref s_nativeSuspendRyujin, null, _ryujin);
                 SystemStandbyResumed -= _ryujin.OnStandbyResumed;
             }
+            if (_ibp is not null) SystemStandbyResumed -= _ibp.OnSystemResumed;
             var handle = Interlocked.Exchange(ref _suspendResumeHandle, IntPtr.Zero);
             if (handle != IntPtr.Zero)
             {

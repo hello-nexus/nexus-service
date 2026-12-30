@@ -1203,7 +1203,7 @@ public static partial class DevicesRoutes
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
 
-        // Per-device cap on frame pushes. Applied by RgbBridge on its next frame.
+        // Per-device cap on frame pushes. Applied by the device's writer (RgbBridge, the iBUYPOWER writer) on its next frame.
         app.MapPost("/devices/lighting-devices/max-rate", (
             SetLightingDeviceMaxRateBody body,
             ILightingDeviceProvider ld,
@@ -1526,6 +1526,7 @@ public static partial class DevicesRoutes
                     break;
                 }
             }
+            engine.InvalidateLook();
             return ApiResponse.Ok();
         });
 
@@ -1573,6 +1574,7 @@ public static partial class DevicesRoutes
                     break;
                 }
             }
+            engine.InvalidateLook();
             return ApiResponse.Ok();
         });
 
@@ -1610,6 +1612,7 @@ public static partial class DevicesRoutes
                     break;
                 }
             }
+            engine.InvalidateLook();
             var cells = engine.AreaCellsForCard(found, found?.LedCount ?? 0);
             return Results.Json(new LedPreviewLayoutResponse { AreaCells = cells }, Nexus.Service.Serialization.AppJsonContext.Default.LedPreviewLayoutResponse);
         });
@@ -1630,6 +1633,7 @@ public static partial class DevicesRoutes
                     break;
                 }
             }
+            engine.InvalidateLook();
             return ApiResponse.Ok();
         });
     }
