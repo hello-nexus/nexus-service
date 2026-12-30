@@ -867,6 +867,9 @@ public static class DevicePinKinds
 /// <summary>A Linux i2c device whose saved keys moved to its bus-less id.</summary>
 public sealed class SmbusMovedId
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>The bus-numbered id the device had when its keys moved; its keys win over other bus numbers.</summary>
     public string Origin { get; set; } = "";
     /// <summary>The bus-numbered ids its keys were saved under when they moved.</summary>
@@ -876,7 +879,7 @@ public sealed class SmbusMovedId
     /// <summary>Set once the id named several devices: the bus-numbered ids its keys were copied to.</summary>
     public List<string>? CopiedTo { get; set; }
 
-    public SmbusMovedId Clone() => new() { Origin = Origin, MovedFrom = MovedFrom is null ? null : [.. MovedFrom], Ram = Ram, CopiedTo = CopiedTo is null ? null : [.. CopiedTo] };
+    public SmbusMovedId Clone() => new() { Origin = Origin, MovedFrom = MovedFrom is null ? null : [.. MovedFrom], Ram = Ram, CopiedTo = CopiedTo is null ? null : [.. CopiedTo], ExtensionData = UnknownFields.Clone(ExtensionData) };
 }
 
 /// <summary>
