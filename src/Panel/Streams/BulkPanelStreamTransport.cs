@@ -47,6 +47,9 @@ public sealed class BulkPanelStreamTransport : IStreamedPanelTransport, IOrienta
     private int _brightnessApplied = -1;
     private readonly BacklightLog _backlightLog = new();
     private int _brightnessPrevious = -1;
+    // A re-attached panel has forgotten its backlight command, so it is owed one again.
+    private int _brightnessSeenAttach = -1;
+    private int _brightnessSentAttach = -1;
     private long _brightnessNextReadMs;
     private bool _brightnessFaultLogged;
 
@@ -292,10 +295,12 @@ public sealed class BulkPanelStreamTransport : IStreamedPanelTransport, IOrienta
     private bool TryApplyBrightnessLocked()
     {
         long nowMs = Environment.TickCount64;
-        if (_brightness is null || nowMs < _brightnessNextReadMs)
+        int attach = _hub.AttachGeneration;
+        if (_brightness is null || (attach == _brightnessSeenAttach && nowMs < _brightnessNextReadMs))
         {
             return false;
         }
+        _brightnessSeenAttach = attach;
         _brightnessNextReadMs = nowMs + BrightnessTtlMs;
         int? wanted;
         try { wanted = _brightness(); }
@@ -308,16 +313,21 @@ public sealed class BulkPanelStreamTransport : IStreamedPanelTransport, IOrienta
             }
             return false;
         }
-        // No record value means the panel keeps what it powered up with.
-        if (wanted is not int percent || percent == _brightnessApplied)
+        // With neither a record value nor a driver level, the panel keeps what it powered up with.
+        wanted ??= _hub.Driver.UnsetBrightness;
+        if (wanted is not int percent || (percent == _brightnessApplied && attach == _brightnessSentAttach))
         {
             _backlightLog.Settled(_hub.Driver.HandlerId, nowMs);
             return true;
         }
         if (_hub.SetBrightness(percent))
         {
-            _brightnessPrevious = _brightnessApplied;
+            if (percent != _brightnessApplied)
+            {
+                _brightnessPrevious = _brightnessApplied;
+            }
             _brightnessApplied = percent;
+            _brightnessSentAttach = attach;
             _backlightLog.Applied(_hub.Driver.HandlerId, percent, nowMs);
             return true;
         }
@@ -382,6 +392,11 @@ public sealed class BulkPanelStreamTransport : IStreamedPanelTransport, IOrienta
         try
         {
             ApplySecondaryMonitor();
+            // A static page pushes no frames to carry the backlight to a re-attached panel.
+            lock (_brightnessLock)
+            {
+                TryApplyBrightnessLocked();
+            }
             if (_disposed || Environment.TickCount64 - Volatile.Read(ref _lastSendMs) < keepaliveMs)
             {
                 return;

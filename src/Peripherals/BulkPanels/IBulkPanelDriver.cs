@@ -93,6 +93,9 @@ public interface IBulkPanelDriver
 
     bool SupportsBrightness => false;
 
+    /// <summary>Level sent when the record stores none, for a panel whose backlight command must reach it after every power-up; null sends nothing.</summary>
+    int? UnsetBrightness => null;
+
     /// <summary>Sets the backlight, 0-100.</summary>
     bool SetBrightness(IBulkUsbPipe pipe, IHidDevice? hid, int percent) => false;
 

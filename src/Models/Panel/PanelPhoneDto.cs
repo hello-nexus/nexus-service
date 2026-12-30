@@ -423,4 +423,8 @@ public sealed class PanelPhonePairCodeRequestFrame
     public string UserAgent { get; set; } = "";
     public long ExpiresAt { get; set; }
     public string Reason { get; set; } = "";
+    /// <summary>How the phone asked: "code", "wifi" (Find on Wi-Fi), "usb" (wired tunnel) or "qr" (QR or relay claim). Empty on "cancelled".</summary>
+    public string Source { get; set; } = "";
+    /// <summary>Find on Wi-Fi is not "never"; with Source "wifi" the prompt offers to turn it off.</summary>
+    public bool WifiDiscoveryOn { get; set; }
 }

@@ -21,6 +21,8 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
 {
     /// <summary>Missed presence scans in a row that end a session; one incomplete bus scan must not.</summary>
     private const int MissesToDetach = 2;
+    /// <summary>Missed scans a panel the service rebooted is allowed before it counts as removed.</summary>
+    private const int RebootMissLimit = 12;
 
     private readonly int _connectPollMs;
     private readonly int _presencePollMs;
@@ -32,11 +34,16 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
     private readonly HardwarePresence _presence;
     private readonly Func<string, string?>? _holderLookup;
     private string? _loggedHolder;
+    private int _misses;
+    private readonly int _rebootMissLimit;
+    // A rebooting panel leaves the bus on the service's own order: misses still forgiven for that.
+    private int _rebootMissesLeft;
 
     public BulkPanelConnectionWorker(
         IHidEnumerator hid, IBulkUsbPipeFactory pipes, BulkPanelHub hub, DeviceControlGate gate, HardwarePresence presence,
-        int connectPollMs = 5000, int presencePollMs = 2000, Func<string, string?>? holderLookup = null)
+        int connectPollMs = 5000, int presencePollMs = 2000, Func<string, string?>? holderLookup = null, int rebootMissLimit = RebootMissLimit)
     {
+        _rebootMissLimit = rebootMissLimit;
         _holderLookup = holderLookup;
         _connectPollMs = connectPollMs;
         _presencePollMs = presencePollMs;
@@ -63,11 +70,13 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                     continue;
                 }
 
-                if (!_presence.UsbPresent(driver.VendorId, driver.ProductIds))
+                if (!ScanPresence())
                 {
                     ClearAccessDenied();
                     _hub.SetOpenFailed(false);
-                    await Task.Delay(_connectPollMs, stoppingToken).ConfigureAwait(false);
+                    // A first miss is confirmed at the session's pace.
+                    var confirming = _misses < MissesToDetach && !_hub.IsRemoved;
+                    await Task.Delay(confirming ? _presencePollMs : _connectPollMs, stoppingToken).ConfigureAwait(false);
                     continue;
                 }
 
@@ -87,19 +96,19 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                 }
 
                 sessionOpened = true;
+                _rebootMissesLeft = 0;
                 _hub.SetOpenFailed(false);
                 ServiceLog.Info($"[{driver.HandlerId}] connected: {driver.Name}, {_hub.Width}x{_hub.Height}");
                 try
                 {
                     // The hub never detaches on a failed transfer, so presence, or a pipe that knows its
                     // device re-enumerated, is what ends the session after an unplug.
-                    int misses = 0;
                     while (!stoppingToken.IsCancellationRequested
                         && _gate.IsClaimed(driver.HandlerId)
                         && _hub.IsConnected)
                     {
-                        misses = _presence.UsbPresent(driver.VendorId, driver.ProductIds) ? 0 : misses + 1;
-                        if (misses >= MissesToDetach)
+                        ScanPresence();
+                        if (_misses >= MissesToDetach)
                         {
                             break;
                         }
@@ -111,6 +120,7 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
                         if (driver.RebootWanted)
                         {
                             ServiceLog.Info($"[{driver.HandlerId}] rebooting the panel");
+                            _rebootMissesLeft = _rebootMissLimit;
                             break;
                         }
                         if (driver.GeometryStale && _hub.Renegotiate())
@@ -139,6 +149,32 @@ public sealed class BulkPanelConnectionWorker : BackgroundService
             }
         }
         _hub.Detach();
+    }
+
+    // Consecutive misses carry across a reopen, so an unplug the pipe noticed first is confirmed at once.
+    private bool ScanPresence()
+    {
+        if (_presence.UsbPresent(_hub.Driver.VendorId, _hub.Driver.ProductIds))
+        {
+            // Back after being gone: the reboot is over, whether or not it attaches.
+            if (_misses > 0)
+            {
+                _rebootMissesLeft = 0;
+            }
+            _misses = 0;
+            _hub.SetRemoved(false);
+            return true;
+        }
+        _misses++;
+        if (_rebootMissesLeft > 0)
+        {
+            _rebootMissesLeft--;
+        }
+        else if (_misses >= MissesToDetach)
+        {
+            _hub.SetRemoved(true);
+        }
+        return false;
     }
 
     private bool TryOpen(out IBulkUsbPipe? pipe, out IHidDevice? hid)
