@@ -59,7 +59,7 @@ public sealed class IbpPeripheralLightingDeviceProvider : ILightingDeviceProvide
         var settings = _store.Load();
         foreach (var unit in attached)
         {
-            if ((!unit.Model.RateCapPicker || unit.Model.StaticOnly) && DropStaleSettings(unit))
+            if (HasStaleSettings(unit, settings) && DropStaleSettings(unit))
             {
                 settings = _store.Load();
             }
@@ -67,6 +67,11 @@ public sealed class IbpPeripheralLightingDeviceProvider : ILightingDeviceProvide
         }
         return resp;
     }
+
+    // Read off the loaded document so a clean listing skips the store write; DropStaleSettings re-checks under the lock.
+    private static bool HasStaleSettings(IbpAttachedPeripheral unit, NexusSettings settings) =>
+        (!unit.Model.RateCapPicker && settings.Devices.LightingMaxRates.ContainsKey(unit.DeviceId))
+        || (unit.Model.StaticOnly && settings.Lighting.KeyReactions.ContainsKey(unit.DeviceId));
 
     // A model without the picker has nothing to apply a saved cap; a static-only one takes no key reactions.
     private bool DropStaleSettings(IbpAttachedPeripheral unit) => _store.TryUpdate(s =>

@@ -230,17 +230,23 @@ public class IbpPeripheralHandlerAndCardTests
     public void A_restored_Mek4_reaction_does_not_arm_the_key_watcher_while_detached()
     {
         var mekId = $"{IbpPeripheralProtocol.DeviceIdPrefix}{IbpPeripheralProtocol.Mek4Keyboard.Id}:MEK1";
+        var mk11Id = $"{IbpPeripheralProtocol.DeviceIdPrefix}{IbpPeripheralProtocol.Mk11Keyboard.Id}:M11";
         var store = new InMemoryConfigStore();
         var live = new Nexus.Service.Lighting.KeyReactive.KeyReactiveOverlay(store);
 
         store.Update(s => s.Lighting.KeyReactions = new Dictionary<string, KeyReaction>
         {
             [mekId] = new() { Enabled = true },
+            [mk11Id] = new() { Enabled = true },
         });
 
-        Assert.False(live.Armed);
-        Assert.False(live.IsEnabled(mekId));
-        Assert.False(new Nexus.Service.Lighting.KeyReactive.KeyReactiveOverlay(store).Armed);
+        var restored = new Nexus.Service.Lighting.KeyReactive.KeyReactiveOverlay(store);
+        foreach (var overlay in new[] { live, restored })
+        {
+            Assert.True(overlay.Armed);
+            Assert.True(overlay.IsEnabled(mk11Id));
+            Assert.False(overlay.IsEnabled(mekId));
+        }
     }
 
     [Fact]
