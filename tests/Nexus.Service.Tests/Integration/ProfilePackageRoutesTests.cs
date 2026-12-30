@@ -108,6 +108,63 @@ public sealed class ProfilePackageRoutesTests : IDisposable
     }
 
     [Fact]
+    public async Task Export_CarriesOnlyReferencedAssets_EachOnce()
+    {
+        var imageId = Seed();
+        var images = _factory.Services.GetRequiredService<DeckImageStore>();
+        var unreferenced = new List<string>();
+        for (var i = 0; i < 3; i++)
+        {
+            unreferenced.Add(images.Store(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, (byte)(100 + i) })!);
+            Item($"panel-bg/{PanelId}/bg-spare-{i}", ("meta.json", $$"""{"id":"bg-spare-{{i}}"}"""), ("media.png", "spare"));
+            Item($"media/light-spare-{i}", ("meta.json", $$"""{"id":"light-spare-{{i}}","width":1,"height":1,"fps":1}"""), ("thumb.jpg", "s"), ("frames.bin", "s"));
+            Item($"slv3/tl-spare-{i}", ("meta.json", $$"""{"id":"tl-spare-{{i}}","delays":[10]}"""), ("frame-0000.jpg", "s"));
+            Item($"corsair/corsair-spare-{i}", ("meta.json", $$"""{"id":"corsair-spare-{{i}}"}"""), ("frame-0000.jpg", "s"));
+        }
+        // A second reference to every packed item.
+        Store.Update(s =>
+        {
+            s.PanelDevices[PanelId].Presets!.Add(new PanelPreset { Id = "look-2", Name = "Look 2", BackgroundMediaId = "bg-live", BackgroundMediaOrder = ["bg-preset"] });
+            s.Lighting.LayoutPresets.Add(new LayoutPreset { Id = "lp-2", Name = "Desk 2", Look = new LightingPresetLook { LastMediaId = "light-live" } });
+            s.Devices.FlexLcdScreens["screen-2"] = new LianLiWirelessScreenSettings { MediaId = "tl-media" };
+            s.StreamDeck.Presets.Add(new DeckPreset
+            {
+                Id = "p2", Name = "Keys 2", Cols = 1, Rows = 1,
+                Deck = new DeckConfig { Pages = [new DeckPage { Slots = [new DeckSlot { Icon = new DeckIcon { Kind = "image", Value = imageId } }] }] },
+            });
+        });
+
+        using var zip = new ZipArchive(new MemoryStream(await Export()), ZipArchiveMode.Read);
+        var entries = zip.Entries.Select(e => e.FullName).ToList();
+
+        Assert.Equal(entries.Count, entries.Distinct(StringComparer.Ordinal).Count());
+        var deckImage = Assert.Single(entries, e => e.StartsWith("assets/deck-images/", StringComparison.Ordinal));
+        Assert.StartsWith("assets/deck-images/" + imageId + ".", deckImage, StringComparison.Ordinal);
+        Assert.Equal(
+            new[]
+            {
+                "assets/lcd-media/corsair/corsair-media/frame-0000.jpg",
+                "assets/lcd-media/corsair/corsair-media/meta.json",
+                "assets/lcd-media/slv3/tl-media/frame-0000.jpg",
+                "assets/lcd-media/slv3/tl-media/frame-0001.jpg",
+                "assets/lcd-media/slv3/tl-media/meta.json",
+                "assets/lighting-media/light-live/frames.bin",
+                "assets/lighting-media/light-live/meta.json",
+                "assets/lighting-media/light-live/thumb.jpg",
+                "assets/lighting-media/light-preset/frames.bin",
+                "assets/lighting-media/light-preset/meta.json",
+                "assets/lighting-media/light-preset/thumb.jpg",
+                "assets/panel-bg/bg-live/media.png",
+                "assets/panel-bg/bg-live/meta.json",
+                "assets/panel-bg/bg-preset/media.png",
+                "assets/panel-bg/bg-preset/meta.json",
+                "profile.json",
+            },
+            entries.Where(e => e != deckImage).Order(StringComparer.Ordinal));
+        Assert.DoesNotContain(entries, e => e.Contains("spare", StringComparison.Ordinal) || unreferenced.Any(id => e.Contains(id, StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public async Task NewProfile_CarriesItsDecksImagesAndRemappedIds_WhenDeviceIsPerProfile()
     {
         var imageId = Seed();
