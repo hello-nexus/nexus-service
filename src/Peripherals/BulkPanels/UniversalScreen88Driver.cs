@@ -143,7 +143,7 @@ public sealed class UniversalScreen88Driver : IBulkPanelDriver
         var native = bgra;
         if (!_portrait)
         {
-            // A half-turned glass takes the quarter the other way: clockwise plus a half turn.
+            // A half-turned screen takes the quarter the other way: clockwise plus a half turn.
             if (_model.HalfTurned)
             {
                 BgraQuarterTurn.RotateCcw(bgra, _model.Height, _model.Width, _native);

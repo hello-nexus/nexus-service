@@ -149,7 +149,7 @@ public static class UniversalScreen88Protocol
 
 /// <summary>
 /// A glass on the Universal Screen 8.8 protocol; Width x Height is its native portrait framebuffer.
-/// <paramref name="HalfTurned"/> glass shows the 8.8's frames upside down, so each frame takes an extra half turn.
+/// <paramref name="HalfTurned"/> screen shows the 8.8's frames upside down, so each frame takes an extra half turn.
 /// </summary>
 public sealed record UniversalScreenModel(string Id, string Name, int ProductId, int Width, int Height, double Dpi, bool HalfTurned = false)
 {
