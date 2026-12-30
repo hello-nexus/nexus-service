@@ -33,52 +33,82 @@ internal static class LinuxSerialDiscovery
             ? FindIn("/dev", "/sys/class/tty", vendorId, productIds)
             : Array.Empty<Match>();
 
+    /// <summary><see cref="Find"/>, except a failed listing or sysfs read throws rather than dropping the port; a read that fails because its node was unplugged mid-walk skips that node.</summary>
+    internal static IReadOnlyList<Match> FindOrThrow(int vendorId, params int[] productIds)
+        => OperatingSystem.IsLinux()
+            ? FindIn("/dev", "/sys/class/tty", vendorId, strict: true, productIds)
+            : Array.Empty<Match>();
+
     /// <summary>
     /// Core discovery against explicit <paramref name="devRoot"/> and
     /// <paramref name="sysTtyRoot"/> trees, with no platform gate - so tests can
     /// drive it against a fake sysfs tree on any OS.
     /// </summary>
     internal static IReadOnlyList<Match> FindIn(string devRoot, string sysTtyRoot, int vendorId, params int[] productIds)
+        => FindIn(devRoot, sysTtyRoot, vendorId, strict: false, productIds);
+
+    internal static IReadOnlyList<Match> FindIn(string devRoot, string sysTtyRoot, int vendorId, bool strict, params int[] productIds)
+        => FindIn(devRoot, sysTtyRoot, vendorId, strict, ReadStrict, productIds);
+
+    /// <param name="readStrict">Strict-mode attribute read: null for a missing attribute, throws on a failed read.</param>
+    internal static IReadOnlyList<Match> FindIn(string devRoot, string sysTtyRoot, int vendorId, bool strict, Func<string, string?> readStrict, params int[] productIds)
     {
         var matches = new List<Match>();
-        foreach (var devPath in EnumerateSerialNodes(devRoot))
+        foreach (var devPath in EnumerateSerialNodes(devRoot, strict))
         {
             try
             {
-                var name = Path.GetFileName(devPath); // e.g. "ttyACM0"
-                var usbDir = ResolveUsbDeviceDir(Path.Combine(sysTtyRoot, name));
+                var usbDir = ResolveUsbDeviceDir(ClassEntry(sysTtyRoot, devPath), strict);
                 if (usbDir is null)
                     continue;
 
-                if (LinuxSysfs.ReadHex(Path.Combine(usbDir, "idVendor")) != vendorId)
+                var vid = ReadHex(Path.Combine(usbDir, "idVendor"), strict, readStrict);
+                if (vid != vendorId)
                     continue;
-                var pid = LinuxSysfs.ReadHex(Path.Combine(usbDir, "idProduct"));
+                var pid = ReadHex(Path.Combine(usbDir, "idProduct"), strict, readStrict);
                 if (pid is null)
                     continue;
                 if (productIds.Length > 0 && Array.IndexOf(productIds, pid.Value) < 0)
                     continue;
 
-                var serial = LinuxSysfs.ReadText(Path.Combine(usbDir, "serial")) ?? "";
+                var serial = (strict ? readStrict(Path.Combine(usbDir, "serial")) : LinuxSysfs.ReadText(Path.Combine(usbDir, "serial"))) ?? "";
                 matches.Add(new Match(devPath, serial, pid.Value));
             }
-            catch
+            catch (Exception ex) when (!strict || (ex is IOException && Vanished(sysTtyRoot, devPath)))
             {
-                // A device can disappear mid-enumeration; skip it and keep going.
+                // A device can disappear mid-enumeration (ENODEV, ENOENT); skip it and keep going.
             }
         }
         return matches;
     }
 
-    private static IEnumerable<string> EnumerateSerialNodes(string devRoot)
+    private static string ClassEntry(string sysTtyRoot, string devPath) => Path.Combine(sysTtyRoot, Path.GetFileName(devPath));
+
+    private static bool Vanished(string sysTtyRoot, string devPath)
+        => !File.Exists(devPath) || !Directory.Exists(ClassEntry(sysTtyRoot, devPath));
+
+    private static int? ReadHex(string path, bool strict, Func<string, string?> readStrict)
+        => strict
+            ? int.TryParse(readStrict(path), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : null
+            : LinuxSysfs.ReadHex(path);
+
+    /// <summary>Null for a missing attribute; a read error throws.</summary>
+    private static string? ReadStrict(string path)
+        => File.Exists(path) ? File.ReadAllText(path).Trim() : null;
+
+    private static IEnumerable<string> EnumerateSerialNodes(string devRoot, bool strict)
     {
         if (!Directory.Exists(devRoot))
+        {
+            if (strict) throw new DirectoryNotFoundException(devRoot);
             yield break;
+        }
 
         foreach (var pattern in new[] { "ttyACM*", "ttyUSB*" })
         {
             string[] entries;
             try { entries = Directory.GetFiles(devRoot, pattern); }
-            catch { entries = Array.Empty<string>(); }
+            catch when (!strict) { entries = Array.Empty<string>(); }
             foreach (var e in entries)
                 yield return e;
         }
@@ -91,9 +121,9 @@ internal static class LinuxSerialDiscovery
     /// VID/PID/serial live on its parent USB *device* node (e.g. <c>2-1</c>), so we
     /// climb a few levels.
     /// </summary>
-    private static string? ResolveUsbDeviceDir(string classEntry)
+    private static string? ResolveUsbDeviceDir(string classEntry, bool strict)
     {
-        var dir = ResolveDeviceLink(classEntry);
+        var dir = ResolveDeviceLink(classEntry, strict);
 
         for (var i = 0; i < 6 && !string.IsNullOrEmpty(dir); i++)
         {
@@ -114,7 +144,7 @@ internal static class LinuxSerialDiscovery
     /// silently dropped. Resolve the class entry first, then combine the leaf target
     /// against that physical directory.
     /// </summary>
-    private static string? ResolveDeviceLink(string classEntry)
+    private static string? ResolveDeviceLink(string classEntry, bool strict)
     {
         try
         {
@@ -126,7 +156,7 @@ internal static class LinuxSerialDiscovery
                 return device.Exists ? device.FullName : null;
             return Path.GetFullPath(target, entry);
         }
-        catch
+        catch when (!strict)
         {
             return null;
         }

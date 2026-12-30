@@ -11,8 +11,8 @@ using Nexus.Service.Widgets;
 namespace Nexus.Service.Profiles;
 
 /// <summary>
-/// Reads the three shapes a profile file arrives in (JSON bundle, legacy bare
-/// JSON, legacy zip) into one parsed form, and sanitises a bundle's app data
+/// Reads the shapes a profile file arrives in (zip package, legacy zip, JSON
+/// bundle, legacy bare JSON) into one parsed form, and sanitises a bundle's app data
 /// whether it came from a file or the cloud. Applying a bundle is
 /// <see cref="AppDataStore.ReplaceApps"/> on the profile the settings landed in.
 /// </summary>
@@ -28,7 +28,7 @@ public static class ProfileBundle
         public string ProfileJson { get; init; } = "";
         public Dictionary<string, Dictionary<string, JsonElement>> AppData { get; init; } = new(StringComparer.Ordinal);
 
-        /// <summary>"json" or "archive".</summary>
+        /// <summary>"json", or "archive" for a zip.</summary>
         public string Format { get; init; } = "json";
 
         /// <summary>Digest of the exporting machine's install id, when the file says.</summary>
@@ -37,43 +37,61 @@ public static class ProfileBundle
         /// <summary>The exporting PC's lighting wiring, when the file carries it.</summary>
         public DeviceWiring? DeviceWiring { get; init; }
 
+        /// <summary>A zip's assets, readable while the parsed stream is open; null for JSON.</summary>
+        public ProfilePackageAssets? Assets { get; init; }
+
         public static Parsed Fail(string error) => new() { Error = error };
     }
 
-    public static bool LooksLikeZip(byte[] bytes) =>
-        bytes.Length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04;
+    public static bool LooksLikeZip(ReadOnlySpan<byte> head) =>
+        head.Length >= 4 && head[0] == 0x50 && head[1] == 0x4B && head[2] == 0x03 && head[3] == 0x04;
 
-    public static Parsed Parse(byte[] bytes)
+    public static Parsed Parse(byte[] bytes) => Parse(new MemoryStream(bytes));
+
+    /// <summary>A zip is read in place from the seekable <paramref name="stream"/>, which stays open for its assets.</summary>
+    public static Parsed Parse(Stream stream)
     {
-        if (LooksLikeZip(bytes))
-        {
-            using var ms = new MemoryStream(bytes);
-            var archive = ProfileArchivePackage.Read(ms);
-            if (!archive.Ok)
-            {
-                return Parsed.Fail(archive.Error!);
-            }
-            var fromArchive = new Dictionary<string, Dictionary<string, JsonElement>>(StringComparer.Ordinal);
-            foreach (var entry in archive.AppData)
-            {
-                if (!fromArchive.TryGetValue(entry.AppId, out var docs))
-                {
-                    docs = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-                    fromArchive[entry.AppId] = docs;
-                }
-                docs[entry.Key] = entry.Data;
-            }
-            var archiveExport = JsonSerializer.Deserialize(archive.ProfileJson!, PersistenceJsonContext.Default.ProfileExport);
-            return new Parsed
-            {
-                Name = archiveExport?.Name ?? "Imported",
-                ProfileJson = archive.ProfileJson!,
-                AppData = fromArchive,
-                Format = "archive",
-            };
-        }
+        var head = new byte[4];
+        var headLength = stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+        stream.Position = 0;
+        return LooksLikeZip(head.AsSpan(0, headLength)) ? ParseZip(stream) : ParseJson(stream);
+    }
 
-        var json = Encoding.UTF8.GetString(bytes);
+    private static Parsed ParseZip(Stream stream)
+    {
+        var archive = ProfileArchivePackage.Read(stream);
+        if (!archive.Ok)
+        {
+            return Parsed.Fail(archive.Error!);
+        }
+        var export = archive.Export!;
+        var appData = Sanitize(export.AppData);
+        foreach (var entry in archive.AppData)
+        {
+            if (!appData.TryGetValue(entry.AppId, out var docs))
+            {
+                docs = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                appData[entry.AppId] = docs;
+            }
+            docs[entry.Key] = entry.Data;
+        }
+        return new Parsed
+        {
+            Name = export.Name ?? "Imported",
+            ProfileJson = archive.ProfileJson!,
+            AppData = appData,
+            Format = "archive",
+            InstallDigest = export.InstallDigest,
+            DeviceWiring = export.DeviceWiring,
+            Assets = archive.Assets,
+        };
+    }
+
+    private static Parsed ParseJson(Stream stream)
+    {
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        var json = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
         try
         {
             var export = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.ProfileExport);

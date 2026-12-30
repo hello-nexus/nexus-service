@@ -3,12 +3,13 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Text;
 using System.Text.Json;
+using Nexus.Service.Deck;
 using Nexus.Service.Media;
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Panel;
 using Nexus.Service.Persistence;
+using Nexus.Service.Platform;
 using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Profiles;
@@ -51,6 +52,28 @@ public sealed class PresetPackageManifest
     public CoolingPreset? Cooling { get; set; }
     public List<CurveDocument>? CoolingCurves { get; set; }
     public LogitechEqPreset? SpeakerEq { get; set; }
+
+    /// <summary>Deck presets shown by the layout's deck widgets; panel and dashboard kinds only.</summary>
+    public List<DeckPreset>? DeckPresets { get; set; }
+    public List<PresetPackageDeckBinding>? DeckBindings { get; set; }
+    /// <summary>Every bundled file, keyed by the id the preset references it by.</summary>
+    public List<PresetPackageAsset>? Assets { get; set; }
+}
+
+/// <summary>Which of <see cref="PresetPackageManifest.DeckPresets"/> one deck widget shows.</summary>
+public sealed class PresetPackageDeckBinding
+{
+    public string WidgetId { get; set; } = "";
+    public string PresetId { get; set; } = "";
+    public string Mode { get; set; } = "custom";
+    public bool? ShowPageNumbers { get; set; }
+}
+
+public sealed class PresetPackageAsset
+{
+    public string Id { get; set; } = "";
+    public string Path { get; set; } = "";
+    public string ContentType { get; set; } = "";
 }
 
 public sealed class PresetPackageReadResult
@@ -68,6 +91,10 @@ public sealed class PresetPackageReadResult
     public IReadOnlyDictionary<string, Dictionary<string, byte[]>> LightingMediaAssets { get; init; } =
         new Dictionary<string, Dictionary<string, byte[]>>(StringComparer.Ordinal);
 
+    /// <summary>Deck key and page icon images, keyed by their content hash id.</summary>
+    public IReadOnlyDictionary<string, (byte[] Bytes, string Ext)> DeckImages { get; init; } =
+        new Dictionary<string, (byte[], string)>(StringComparer.Ordinal);
+
     public static PresetPackageReadResult Fail(string code, string error) => new()
     {
         ErrorCode = code,
@@ -84,31 +111,12 @@ public static class PresetPackage
 {
     public const int CurrentFormat = 1;
     public const long MaxPackageBytes = 64 * 1024 * 1024;
-    public const long MaxAssetBytes = 32 * 1024 * 1024;
+    public const long MaxAssetBytes = PackageAssets.MaxAssetBytes;
     public const int MaxEntries = 512;
 
     private const string PresetJsonName = "preset.json";
-    private const string PanelBgPrefix = "assets/panel-bg/";
-    private const string LightingMediaPrefix = "assets/lighting-media/";
-
-    private static readonly HashSet<string> AllowedPanelBgFiles = new(StringComparer.Ordinal)
-    {
-        "meta.json",
-        "thumb.jpg",
-        "thumb.png",
-    };
-
-    private static readonly HashSet<string> AllowedPanelBgMediaExts = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".mp4", ".webm", ".mov", ".m4v",
-    };
-
-    private static readonly HashSet<string> AllowedLightingMediaFiles = new(StringComparer.Ordinal)
-    {
-        "meta.json",
-        "thumb.jpg",
-        "frames.bin",
-    };
+    // Room left under MaxPackageBytes for the manifest's asset list.
+    private const long AssetListReserveBytes = 128 * 1024;
 
     /// <summary>
     /// Deduplicates <paramref name="baseName"/> against <paramref name="existingNames"/>
@@ -203,7 +211,13 @@ public static class PresetPackage
         }
     }
 
-    public static byte[] WritePanel(PanelPreset preset, string deviceId, string? surface, PanelBgLibrary? bgLibrary)
+    public static byte[] WritePanel(
+        PanelPreset preset,
+        string deviceId,
+        string? surface,
+        PanelBgLibrary? bgLibrary,
+        StreamDeckSettings? decks = null,
+        DeckImageStore? images = null)
     {
         var canonicalSurface = PanelSurfaces.Canonical(surface) ?? "";
         var copy = CloneViaPersistence(preset, PersistenceJsonContext.Default.PanelPreset);
@@ -217,39 +231,29 @@ public static class PresetPackage
             Name = copy.Name,
             Panel = copy,
         };
+        var layouts = new[] { copy.Layout, copy.PortraitLayout };
+        PresetDeckBundle.Collect(manifest, decks, layouts);
 
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
         {
-            WriteManifest(zip, manifest);
+            var assets = Assets(zip, manifest);
 
             if (bgLibrary is not null && PanelBgLibrary.IsValidId(deviceId))
             {
-                foreach (var assetId in CollectPanelBgAssetIds(copy))
+                foreach (var assetId in PackageAssets.PanelBgIds(copy))
                 {
-                    var itemDir = bgLibrary.GetItemDir(deviceId, assetId);
-                    if (!Directory.Exists(itemDir))
-                    {
-                        continue;
-                    }
-                    foreach (var filePath in Directory.EnumerateFiles(itemDir))
-                    {
-                        var fileName = Path.GetFileName(filePath);
-                        if (!IsAllowedPanelBgFileName(fileName))
-                        {
-                            continue;
-                        }
-                        var bytes = File.ReadAllBytes(filePath);
-                        using var entry = zip.CreateEntry($"{PanelBgPrefix}{assetId}/{fileName}").Open();
-                        entry.Write(bytes);
-                    }
+                    assets.TryAddItem(PackageAssetKind.PanelBg, assetId, bgLibrary.GetItemDir(deviceId, assetId), PackageAssets.IsAllowedPanelBgFileName);
                 }
             }
+
+            WriteDeckImages(assets, manifest, layouts, images);
+            WriteManifest(zip, manifest);
         }
         return ms.ToArray();
     }
 
-    public static byte[] WriteDashboard(DashboardPreset preset)
+    public static byte[] WriteDashboard(DashboardPreset preset, StreamDeckSettings? decks = null, DeckImageStore? images = null)
     {
         var copy = CloneViaPersistence(preset, PersistenceJsonContext.Default.DashboardPreset);
         var manifest = new PresetPackageManifest
@@ -259,10 +263,13 @@ public static class PresetPackage
             Name = copy.Name,
             Dashboard = copy,
         };
+        var layouts = new[] { copy.Layout };
+        PresetDeckBundle.Collect(manifest, decks, layouts);
 
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
         {
+            WriteDeckImages(Assets(zip, manifest), manifest, layouts, images);
             WriteManifest(zip, manifest);
         }
         return ms.ToArray();
@@ -284,30 +291,53 @@ public static class PresetPackage
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
         {
-            WriteManifest(zip, manifest);
-
             var mediaId = copy.Look?.LastMediaId;
             if (mediaLibrary is not null && !string.IsNullOrWhiteSpace(mediaId) && MediaLibrary.IsValidId(mediaId))
             {
-                var itemDir = mediaLibrary.GetItemDir(mediaId);
-                if (Directory.Exists(itemDir))
-                {
-                    foreach (var fileName in AllowedLightingMediaFiles)
-                    {
-                        var filePath = Path.Combine(itemDir, fileName);
-                        if (!File.Exists(filePath))
-                        {
-                            continue;
-                        }
-                        var bytes = File.ReadAllBytes(filePath);
-                        using var entry = zip.CreateEntry($"{LightingMediaPrefix}{mediaId}/{fileName}").Open();
-                        entry.Write(bytes);
-                    }
-                }
+                Assets(zip, manifest).TryAddItem(PackageAssetKind.LightingMedia, mediaId, mediaLibrary.GetItemDir(mediaId), PackageAssets.AllowedLightingMediaFiles.Contains);
             }
+            WriteManifest(zip, manifest);
         }
         return ms.ToArray();
     }
+
+    private static void WriteDeckImages(
+        PackageAssetWriter assets,
+        PresetPackageManifest manifest,
+        IReadOnlyList<PanelLayoutDto?> layouts,
+        DeckImageStore? images)
+    {
+        if (images is null)
+        {
+            return;
+        }
+        foreach (var id in PresetDeckBundle.ImageIds(manifest, layouts))
+        {
+            assets.TryAddDeckImage(id, images);
+        }
+    }
+
+    private static PackageAssetWriter Assets(ZipArchive zip, PresetPackageManifest manifest) => new(
+        zip,
+        MaxPackageBytes - AssetListReserveBytes
+            - JsonSerializer.SerializeToUtf8Bytes(manifest, PersistenceJsonContext.Default.PresetPackageManifest).Length,
+        MaxEntries - 1,
+        "preset",
+        (id, path) => (manifest.Assets ??= new()).Add(new PresetPackageAsset { Id = id, Path = path, ContentType = ContentTypeFor(path) }));
+
+    private static string ContentTypeFor(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".png" => "image/png",
+        ".gif" => "image/gif",
+        ".webp" => "image/webp",
+        ".bmp" => "image/bmp",
+        ".mp4" or ".m4v" => "video/mp4",
+        ".webm" => "video/webm",
+        ".mov" => "video/quicktime",
+        ".json" => "application/json",
+        _ => "application/octet-stream",
+    };
 
     public static byte[] WriteCooling(CoolingPreset preset, IReadOnlyList<CurveDocument> allCurves)
     {
@@ -385,7 +415,7 @@ public static class PresetPackage
         byte[] presetBytes;
         using (var s = presetEntry.Open())
         {
-            presetBytes = ReadBounded(s, MaxPackageBytes - totalBytesRead);
+            presetBytes = PackageAssets.ReadBounded(s, MaxPackageBytes - totalBytesRead);
             totalBytesRead += presetBytes.Length;
         }
 
@@ -477,65 +507,41 @@ public static class PresetPackage
         var panelBgAssets = new Dictionary<string, Dictionary<string, byte[]>>(StringComparer.Ordinal);
         var lightingMediaAssets = new Dictionary<string, Dictionary<string, byte[]>>(StringComparer.Ordinal);
 
+        var deckImages = new Dictionary<string, (byte[], string)>(StringComparer.Ordinal);
+
         foreach (var entry in zip.Entries)
         {
             if (entry.FullName == PresetJsonName || entry.FullName.EndsWith('/'))
             {
                 continue;
             }
-
-            if (entry.FullName.StartsWith(PanelBgPrefix, StringComparison.Ordinal))
+            if (!PackageAssets.TryParsePath(entry.FullName, includeLcd: false, out var path, out var pathError))
             {
-                var rel = entry.FullName[PanelBgPrefix.Length..];
-                var slash = rel.IndexOf('/');
-                if (slash <= 0 || rel.IndexOf('/', slash + 1) >= 0)
+                if (pathError is not null)
                 {
-                    return PresetPackageReadResult.Fail(PresetPackageError.InvalidFile, $"invalid asset path {entry.FullName}");
+                    return PresetPackageReadResult.Fail(PresetPackageError.InvalidFile, pathError);
                 }
-                var assetId = rel[..slash];
-                var fileName = rel[(slash + 1)..];
-                if (!PanelBgLibrary.IsValidId(assetId) || !IsAllowedPanelBgFileName(fileName))
-                {
-                    return PresetPackageReadResult.Fail(PresetPackageError.InvalidFile, $"invalid panel media asset {entry.FullName}");
-                }
-                var remaining = Math.Min(MaxAssetBytes, MaxPackageBytes - totalBytesRead);
-                using var stream = entry.Open();
-                var bytes = ReadBounded(stream, remaining);
-                totalBytesRead += bytes.Length;
-
-                if (!panelBgAssets.TryGetValue(assetId, out var files))
-                {
-                    files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-                    panelBgAssets[assetId] = files;
-                }
-                files[fileName] = bytes;
+                continue;
             }
-            else if (entry.FullName.StartsWith(LightingMediaPrefix, StringComparison.Ordinal))
+            var bytes = PackageAssets.ReadAsset(entry, path, MaxPackageBytes - totalBytesRead);
+            if (bytes is null)
             {
-                var rel = entry.FullName[LightingMediaPrefix.Length..];
-                var slash = rel.IndexOf('/');
-                if (slash <= 0 || rel.IndexOf('/', slash + 1) >= 0)
-                {
-                    return PresetPackageReadResult.Fail(PresetPackageError.InvalidFile, $"invalid asset path {entry.FullName}");
-                }
-                var mediaId = rel[..slash];
-                var fileName = rel[(slash + 1)..];
-                if (!MediaLibrary.IsValidId(mediaId) || !AllowedLightingMediaFiles.Contains(fileName))
-                {
-                    return PresetPackageReadResult.Fail(PresetPackageError.InvalidFile, $"invalid lighting media asset {entry.FullName}");
-                }
-                var remaining = Math.Min(MaxAssetBytes, MaxPackageBytes - totalBytesRead);
-                using var stream = entry.Open();
-                var bytes = ReadBounded(stream, remaining);
-                totalBytesRead += bytes.Length;
-
-                if (!lightingMediaAssets.TryGetValue(mediaId, out var files))
-                {
-                    files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-                    lightingMediaAssets[mediaId] = files;
-                }
-                files[fileName] = bytes;
+                return PresetPackageReadResult.Fail(PresetPackageError.InvalidFile, $"invalid deck image asset {entry.FullName}");
             }
+            totalBytesRead += bytes.Length;
+
+            if (path.Kind == PackageAssetKind.DeckImage)
+            {
+                deckImages[path.Id] = (bytes, Path.GetExtension(path.FileName));
+                continue;
+            }
+            var target = path.Kind == PackageAssetKind.PanelBg ? panelBgAssets : lightingMediaAssets;
+            if (!target.TryGetValue(path.Id, out var files))
+            {
+                files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+                target[path.Id] = files;
+            }
+            files[path.FileName] = bytes;
         }
 
         return new PresetPackageReadResult
@@ -543,100 +549,60 @@ public static class PresetPackage
             Manifest = manifest,
             PanelBgAssets = panelBgAssets,
             LightingMediaAssets = lightingMediaAssets,
+            DeckImages = deckImages,
         };
     }
 
+    /// <summary>Restores bundled backgrounds, then points <paramref name="preset"/> at the ids they landed under.</summary>
     public static void RestorePanelBgAssets(
         PanelBgLibrary bgLibrary,
         string targetDeviceId,
-        IReadOnlyDictionary<string, Dictionary<string, byte[]>> assets)
+        IReadOnlyDictionary<string, Dictionary<string, byte[]>> assets,
+        PanelPreset preset)
     {
         if (!PanelBgLibrary.IsValidId(targetDeviceId) || assets.Count == 0)
         {
             return;
         }
 
+        var restored = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (assetId, files) in assets)
         {
-            if (!PanelBgLibrary.IsValidId(assetId))
+            if (PackageAssets.RestorePanelBg(bgLibrary, targetDeviceId, assetId, files) is { } landed)
             {
-                continue;
+                restored[assetId] = landed;
             }
-            if (!files.ContainsKey("meta.json"))
-            {
-                continue;
-            }
-            var itemDir = bgLibrary.GetItemDir(targetDeviceId, assetId);
-            if (File.Exists(Path.Combine(itemDir, "meta.json")))
-            {
-                continue;
-            }
-            Directory.CreateDirectory(itemDir);
-            foreach (var (fileName, bytes) in files)
-            {
-                if (fileName == "meta.json" || !IsAllowedPanelBgFileName(fileName))
-                {
-                    continue;
-                }
-                File.WriteAllBytes(Path.Combine(itemDir, fileName), bytes);
-            }
-            File.WriteAllBytes(Path.Combine(itemDir, "meta.json"), files["meta.json"]);
         }
+        PackageAssets.Remap(preset, restored);
     }
 
+    /// <summary>Restores bundled media, then points <paramref name="preset"/> at the ids it landed under. True when an item was added.</summary>
     public static bool RestoreLightingMediaAssets(
         MediaLibrary mediaLibrary,
-        IReadOnlyDictionary<string, Dictionary<string, byte[]>> assets)
+        IReadOnlyDictionary<string, Dictionary<string, byte[]>> assets,
+        LayoutPreset preset)
     {
         var added = false;
         foreach (var (mediaId, files) in assets)
         {
-            if (!MediaLibrary.IsValidId(mediaId))
+            if (PackageAssets.RestoreLightingMedia(mediaLibrary, mediaId, files, out var itemAdded) is not { } landed)
             {
                 continue;
             }
-            if (!files.ContainsKey("meta.json") || !files.ContainsKey("thumb.jpg") || !files.ContainsKey("frames.bin"))
+            added |= itemAdded;
+            if (preset.Look is { } look && look.LastMediaId == mediaId)
             {
-                continue;
+                look.LastMediaId = landed;
             }
-            var itemDir = mediaLibrary.GetItemDir(mediaId);
-            if (File.Exists(Path.Combine(itemDir, "meta.json")))
-            {
-                continue;
-            }
-            Directory.CreateDirectory(itemDir);
-            foreach (var (fileName, bytes) in files)
-            {
-                if (fileName == "meta.json" || !AllowedLightingMediaFiles.Contains(fileName))
-                {
-                    continue;
-                }
-                File.WriteAllBytes(Path.Combine(itemDir, fileName), bytes);
-            }
-            File.WriteAllBytes(Path.Combine(itemDir, "meta.json"), files["meta.json"]);
-            added = true;
         }
         return added;
     }
 
-    private static IEnumerable<string> CollectPanelBgAssetIds(PanelPreset preset)
+    public static void RestoreDeckImages(DeckImageStore images, IReadOnlyDictionary<string, (byte[] Bytes, string Ext)> assets)
     {
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        if (!string.IsNullOrWhiteSpace(preset.BackgroundMediaId)
-            && PanelBgLibrary.IsValidId(preset.BackgroundMediaId)
-            && seen.Add(preset.BackgroundMediaId))
+        foreach (var (id, asset) in assets)
         {
-            yield return preset.BackgroundMediaId;
-        }
-        if (preset.BackgroundMediaOrder is not null)
-        {
-            foreach (var id in preset.BackgroundMediaOrder)
-            {
-                if (!string.IsNullOrWhiteSpace(id) && PanelBgLibrary.IsValidId(id) && seen.Add(id))
-                {
-                    yield return id;
-                }
-            }
+            PackageAssets.RestoreDeckImage(images, id, asset.Bytes, asset.Ext);
         }
     }
 
@@ -689,20 +655,6 @@ public static class PresetPackage
         return result;
     }
 
-    private static bool IsAllowedPanelBgFileName(string fileName)
-    {
-        if (AllowedPanelBgFiles.Contains(fileName))
-        {
-            return true;
-        }
-        if (fileName.StartsWith("media.", StringComparison.Ordinal))
-        {
-            var ext = fileName["media".Length..];
-            return AllowedPanelBgMediaExts.Contains(ext);
-        }
-        return false;
-    }
-
     private static void WriteManifest(ZipArchive zip, PresetPackageManifest manifest)
     {
         using var stream = zip.CreateEntry(PresetJsonName).Open();
@@ -713,23 +665,5 @@ public static class PresetPackage
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(value, typeInfo);
         return JsonSerializer.Deserialize(bytes, typeInfo)!;
-    }
-
-    private static byte[] ReadBounded(Stream source, long limit)
-    {
-        using var ms = new MemoryStream();
-        var buffer = new byte[81920];
-        long total = 0;
-        int read;
-        while ((read = source.Read(buffer, 0, (int)Math.Min(buffer.Length, limit - total + 1))) > 0)
-        {
-            total += read;
-            if (total > limit)
-            {
-                throw new InvalidDataException("entry exceeds its allowed size");
-            }
-            ms.Write(buffer, 0, read);
-        }
-        return ms.ToArray();
     }
 }

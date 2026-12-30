@@ -55,7 +55,7 @@ public static class RemoteAssistDenylist
         // Panel hardware and factory resets.
         "/panel/devices/{id}/factory-reset", "/panel/devices/{id}/reset-hardware",
 
-        "/system/audio/play", "/system/soundpad", "/clipboard/history/{id}/copy",
+        "/system/audio/play", "/system/soundpad", "/clipboard/history/{id}/copy", "/clipboard/text",
         "/keeb/macro", "/keeb/layer/{layer}/key",
         "/displays/touch-mapping", "/conflicts/autostart", "/conflicts/dynamic-lighting",
 

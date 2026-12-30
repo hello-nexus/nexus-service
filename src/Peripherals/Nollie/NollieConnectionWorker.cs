@@ -32,6 +32,14 @@ public sealed class NollieConnectionWorker : BackgroundService
     private const int DefaultChannelLedCount = 60;
 
     private readonly IHidEnumerator _hid;
+    private readonly INollieSerialPorts _serialPorts;
+    private readonly HashSet<string> _warnedOpen = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<(int, int)> _warnedSerialFailure = new();
+    private readonly HashSet<(int, int)> _warnedNoPort = new();
+    private readonly Dictionary<(int, int), int> _noPortPolls = new();
+
+    /// <summary>Reconciles a present OS3 board with no serial port holds open before settling on the periodic recheck.</summary>
+    internal const int NoPortSettleReconciles = 3;
     private readonly NollieHub _hub;
     private readonly NollieLightingDeviceProvider _lighting;
     private readonly DeviceControlGate _gate;
@@ -49,10 +57,11 @@ public sealed class NollieConnectionWorker : BackgroundService
     /// <summary>The Nollie devnodes present at the last reconcile that left every board attached; null forces the next poll to reconcile.</summary>
     private string? _settledBus;
 
-    public NollieConnectionWorker(IHidEnumerator hid, NollieHub hub, NollieLightingDeviceProvider lighting, DeviceControlGate gate, IConfigStore store, HardwarePresence presence, Func<long>? clock = null, Nexus.Service.Lifecycle.FeatureGates? gates = null)
+    public NollieConnectionWorker(IHidEnumerator hid, NollieHub hub, NollieLightingDeviceProvider lighting, DeviceControlGate gate, IConfigStore store, HardwarePresence presence, Func<long>? clock = null, Nexus.Service.Lifecycle.FeatureGates? gates = null, INollieSerialPorts? serialPorts = null)
     {
         _gates = gates ?? Nexus.Service.Lifecycle.FeatureGates.AllEnabled;
         _hid = hid;
+        _serialPorts = serialPorts ?? new NollieSerialPorts();
         _hub = hub;
         _lighting = lighting;
         _gate = gate;
@@ -227,9 +236,20 @@ public sealed class NollieConnectionWorker : BackgroundService
         var changed = false;
         settled = true;
         var livePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var serialPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenVidPid = new HashSet<(int, int)>();
         var ids = new HashSet<(int, int)>();
         foreach (var entry in present) ids.Add((entry.VendorId, entry.ProductId));
+        // A board that left starts its no-port count and warning over on its
+        // return; an empty bus is a failed enumeration, not every board leaving.
+        if (_presence.AnyUsbEnumerated())
+        {
+            foreach (var key in _noPortPolls.Keys)
+            {
+                if (!ids.Contains(key)) _noPortPolls.Remove(key);
+            }
+            _warnedNoPort.RemoveWhere(k => !ids.Contains(k));
+        }
         // Attached boards stay in the lookup: an enumerator that failed reads as
         // an empty bus, which must not detach them.
         foreach (var controller in _hub.Controllers)
@@ -240,6 +260,11 @@ public sealed class NollieConnectionWorker : BackgroundService
         foreach (var (vid, pid) in ids)
         {
             var spec = NollieProtocol.Lookup(vid, pid)!;
+            if (spec.Transport == NollieTransport.Serial)
+            {
+                if (!ReconcileSerialGuarded(spec, serialPaths, ref changed)) settled = false;
+                continue;
+            }
             // The USB devnode can land before its HID interface does.
             var matched = false;
             foreach (var info in _hid.Find(vid, pid))
@@ -282,7 +307,7 @@ public sealed class NollieConnectionWorker : BackgroundService
                 // Never on the bus; it leaves through DetachSimulated.
                 continue;
             }
-            if (!livePaths.Contains(controller.Path))
+            if (!livePaths.Contains(controller.Path) && !serialPaths.Contains(controller.Path))
             {
                 _hub.Detach(controller.DeviceId);
                 changed = true;
@@ -298,6 +323,150 @@ public sealed class NollieConnectionWorker : BackgroundService
         }
 
         return changed;
+    }
+
+    /// <summary>
+    /// The serial path never throws into the HID reconcile. A failure keeps
+    /// this model's attached boards, as a failed lookup is no evidence they left.
+    /// </summary>
+    private bool ReconcileSerialGuarded(NollieDevice spec, HashSet<string> serialPaths, ref bool changed)
+    {
+        var key = (spec.VendorId, spec.ProductId);
+        try
+        {
+            var settled = ReconcileSerial(spec, serialPaths, ref changed);
+            _warnedSerialFailure.Remove(key);
+            return settled;
+        }
+        catch (Exception ex)
+        {
+            foreach (var controller in _hub.Controllers)
+            {
+                if (controller.Spec == spec) serialPaths.Add(controller.Path);
+            }
+            if (_warnedSerialFailure.Add(key))
+            {
+                ServiceLog.Warn($"[nollie] {spec.Name} serial port lookup failed ({ex.GetType().Name}: {ex.Message}); keeping attached boards, retrying");
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Attaches the NollieOS 3 boards of one model by their CDC serial ports.
+    /// False while one is unattached: a port that would not open, or no port
+    /// yet (the devnode can land before its serial function). A port still
+    /// missing after <see cref="NoPortSettleReconciles"/> is logged and left to
+    /// the periodic recheck.
+    /// </summary>
+    private bool ReconcileSerial(NollieDevice spec, HashSet<string> serialPaths, ref bool changed)
+    {
+        var key = (spec.VendorId, spec.ProductId);
+        var ports = _serialPorts.Find(spec.VendorId, spec.ProductId);
+        if (ports.Count == 0)
+        {
+            var polls = _noPortPolls.TryGetValue(key, out var n) ? n + 1 : 1;
+            _noPortPolls[key] = polls;
+            if (polls < NoPortSettleReconciles) return false;
+            if (_warnedNoPort.Add(key))
+            {
+                ServiceLog.Warn($"[nollie] {spec.Name} ({spec.VendorId:X4}:{spec.ProductId:X4}) is present but has no serial port; it will not be driven until one appears");
+            }
+            return true;
+        }
+        _noPortPolls.Remove(key);
+
+        var settled = true;
+        foreach (var found in ports)
+        {
+            serialPaths.Add(found.PortName);
+            if (_hub.HasPath(found.PortName)) continue;
+            if (_hub.IsClosing(found.PortName))
+            {
+                settled = false;
+                continue;
+            }
+
+            var serial = SavedSerialCasing(HidSerialCasing(spec, found.Serial));
+            INollieLink? link;
+            try
+            {
+                link = _serialPorts.Open(found with { Serial = serial });
+            }
+            catch (Exception ex)
+            {
+                link = null;
+                if (_warnedOpen.Add(found.PortName))
+                {
+                    ServiceLog.Warn($"[nollie] {spec.Name} on {found.PortName} could not be opened ({ex.GetType().Name}: {ex.Message}); retrying");
+                }
+            }
+            if (link is null)
+            {
+                settled = false;
+                continue;
+            }
+            _warnedOpen.Remove(found.PortName);
+            Attach(new NollieController(link, spec));
+            changed = true;
+        }
+        return settled;
+    }
+
+    /// <summary>
+    /// The serial re-cased to a saved card id that differs from its own only
+    /// in letter case, so the board keeps its counts, chains and layouts
+    /// whichever case the OS reports the serial in.
+    /// </summary>
+    private string SavedSerialCasing(string serial)
+    {
+        if (serial.Length == 0) return serial;
+        var id = NollieController.BuildDeviceId(serial, "");
+        // Copied under the store's read lock: the LED map editor writes these maps concurrently.
+        var keys = new List<string>();
+        _store.Read(s =>
+        {
+            keys.AddRange(s.Devices.ZoneLedCounts.Keys);
+            keys.AddRange(s.Devices.PortChains.Keys);
+            keys.AddRange(s.Devices.ZonePartitions.Keys);
+            keys.AddRange(s.Lighting.DeviceLayouts.Keys);
+        });
+        string? match = null;
+        foreach (var key in keys)
+        {
+            var colon = key.IndexOf(':');
+            if (colon != id.Length) continue;
+            var saved = key.AsSpan(0, colon);
+            if (saved.SequenceEqual(id)) return serial;
+            if (match is null && saved.Equals(id, StringComparison.OrdinalIgnoreCase)) match = saved.ToString();
+        }
+        if (match is null) return serial;
+        // The id maps the serial one character to one, so its letters line up.
+        var savedSerial = match.AsSpan(id.Length - serial.Length);
+        var chars = serial.ToCharArray();
+        for (var i = 0; i < chars.Length; i++)
+        {
+            if (char.IsLetter(chars[i])) chars[i] = savedSerial[i];
+        }
+        return new string(chars);
+    }
+
+    /// <summary>
+    /// The serial exactly as the board's HID interface reports it, which is
+    /// what earlier firmware's card ids were built from; a PnP instance id
+    /// tail can differ from it in case.
+    /// </summary>
+    private string HidSerialCasing(NollieDevice spec, string serial)
+    {
+        if (serial.Length == 0) return serial;
+        foreach (var info in _hid.Find(spec.VendorId, spec.ProductId))
+        {
+            if (info.Serial is { Length: > 0 } hidSerial && string.Equals(hidSerial, serial, StringComparison.OrdinalIgnoreCase))
+            {
+                return hidSerial;
+            }
+        }
+        return serial;
     }
 
     /// <summary>Everything a newly present board gets: its persisted-state cleanup, port seeds and standalone settings.</summary>
@@ -416,13 +585,15 @@ public sealed class NollieConnectionWorker : BackgroundService
     {
         var missing = new List<NolliePort>();
         var counts = _store.Load().Devices.ZoneLedCounts;
+        var seed = Math.Min(DefaultChannelLedCount, controller.Spec.MaxLedsPerChannel);
         foreach (var port in controller.Spec.Ports)
         {
-            if (!counts.ContainsKey(NollieLightingDeviceProvider.PortId(controller.DeviceId, port))) missing.Add(port);
+            var portId = NollieLightingDeviceProvider.PortId(controller.DeviceId, port);
+            Nexus.Service.Lighting.Zones.ZoneSeedCounts.Note(portId, Math.Min(seed, port.MaxLedCount));
+            if (!counts.ContainsKey(portId)) missing.Add(port);
         }
         if (missing.Count == 0) return;
 
-        var seed = Math.Min(DefaultChannelLedCount, controller.Spec.MaxLedsPerChannel);
         var seededCounts = 0;
         var wiredProducts = 0;
         _store.Update(s =>

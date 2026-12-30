@@ -92,8 +92,8 @@ public sealed class ProfileAppDataRoutesIntegrationTests : IDisposable
     {
         var res = await client.GetAsync($"/profiles/{id}/export");
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-        Assert.Equal("application/json", res.Content.Headers.ContentType!.MediaType);
-        return await res.Content.ReadAsStringAsync();
+        Assert.Equal("application/zip", res.Content.Headers.ContentType!.MediaType);
+        return await ProfileExportFile.ReadJsonAsync(res.Content);
     }
 
     private static ByteArrayContent Bytes(byte[] bytes) => new(bytes);
@@ -218,17 +218,6 @@ public sealed class ProfileAppDataRoutesIntegrationTests : IDisposable
         Assert.True(doc.RootElement.TryGetProperty("settings", out _));
         Assert.False(doc.RootElement.TryGetProperty("appData", out var appData) && appData.TryGetProperty(App, out _));
         Assert.Contains("app-secret-7731", await ExportAsync(AuthedClient(), id));
-    }
-
-    [Fact]
-    public async Task Export_ignores_the_legacy_format_query_and_never_returns_a_zip()
-    {
-        var client = AuthedClient();
-        var res = await client.GetAsync($"/profiles/{_profiles.ActiveProfileId}/export?format=archive");
-
-        Assert.Equal("application/json", res.Content.Headers.ContentType!.MediaType);
-        var bytes = await res.Content.ReadAsByteArrayAsync();
-        Assert.False(bytes.Length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B);
     }
 
     [Fact]

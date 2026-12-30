@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Nexus.Service.Auth;
 using Nexus.Service.Models.Clipboard;
+using Nexus.Service.Platform.Clipboard;
 using Nexus.Service.Platform.Clipboard.History;
 
 namespace Nexus.Service.Tests.Integration;
@@ -37,6 +38,7 @@ public sealed class ClipboardHistoryAccessTests : IClassFixture<ClipboardHistory
         { "DELETE", "/clipboard/history/abc", "remove abc" },
         { "DELETE", "/clipboard/history", "clear" },
         { "PUT", "/clipboard/history/paused", "paused True" },
+        { "POST", "/clipboard/text", "text 1200" },
     };
 
     private static HttpRequestMessage Request(string method, string path)
@@ -45,6 +47,10 @@ public sealed class ClipboardHistoryAccessTests : IClassFixture<ClipboardHistory
         if (method == "PUT")
         {
             req.Content = new StringContent("""{"paused":true}""", System.Text.Encoding.UTF8, "application/json");
+        }
+        if (path == "/clipboard/text")
+        {
+            req.Content = new StringContent("""{"text":"1200"}""", System.Text.Encoding.UTF8, "application/json");
         }
         return req;
     }
@@ -151,13 +157,21 @@ public sealed class ClipboardHistoryAccessTests : IClassFixture<ClipboardHistory
             {
                 services.RemoveAll<IClipboardHistory>();
                 services.AddSingleton<IClipboardHistory>(History);
+                services.RemoveAll<IClipboardProvider>();
+                services.AddSingleton<IClipboardProvider>(History);
             });
         }
     }
 
     /// <summary>Records each call the routes make and answers success.</summary>
-    public sealed class RecordingClipboardHistory : IClipboardHistory
+    public sealed class RecordingClipboardHistory : IClipboardHistory, IClipboardProvider
     {
+        public bool SetText(string text)
+        {
+            Calls.Enqueue("text " + text);
+            return true;
+        }
+
         public ConcurrentQueue<string> Calls { get; } = new();
 
         public event Action? Changed { add { } remove { } }

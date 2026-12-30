@@ -385,6 +385,7 @@ internal static class AppBootstrap
         {
             rgbBridge.DeviceSetChanged += () => PanelTopics.BroadcastLighting(muxHub);
             rgbBridge.ZoneResizeApplied += () => PanelTopics.BroadcastLighting(muxHub);
+            rgbBridge.Profiles = app.Services.GetRequiredService<ProfileManager>();
         }
 
         Nexus.Service.Persistence.LoadProblems.Changed += () => PanelTopics.BroadcastLoadProblems(muxHub);

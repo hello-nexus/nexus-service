@@ -70,6 +70,81 @@ public class BulkPanelStreamTransportTests
         Assert.True(SpinWait.SpinUntil(() => pipe.PipeWrites.ToArray().Any(w => w.Data[2] == 0x04), 5000));
     }
 
+    [Fact]
+    public void The_lmk100_gets_picture_mode_before_its_first_backlight_frame_on_every_attach()
+    {
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver(ZMatricesModel.Lmk100));
+        using var transport = new BulkPanelStreamTransport(hub, "serial");
+        transport.BindBrightness(() => 40);
+        foreach (var pipe in new[] { new RecordingPipe(), new RecordingPipe() })
+        {
+            hub.Detach();
+            Assert.True(hub.Attach(pipe, null));
+            transport.ApplyBrightness();
+
+            // As captured from the vendor app on firmware 1.0.3, with the level at 40.
+            var commands = pipe.PipeWrites.Select(w => Convert.ToHexString(w.Data)).ToArray();
+            Assert.Equal(new[] { "AA2E0501" + new string('0', 74) + "DE00", "AA2E040028" + new string('0', 78) + "2C00" }, commands);
+        }
+    }
+
+    // Firmware 1.0.3 shows no picture while the level is 0, and applies a later level only once a picture is shown again.
+    [Fact]
+    public void Waking_an_lmk100_from_0_keeps_pictures_flowing_after_the_new_level()
+    {
+        var pipe = new RecordingPipe();
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver(ZMatricesModel.Lmk100));
+        Assert.True(hub.Attach(pipe, null));
+        using var transport = new BulkPanelStreamTransport(hub, "serial");
+        int? wanted = 0;
+        transport.BindBrightness(() => wanted);
+        transport.Open();
+        transport.Write(new byte[hub.FrameBytes]);
+        transport.ApplyBrightness();
+
+        wanted = 100;
+        Assert.True(transport.ApplyBrightness());
+
+        // No new frame comes from the page: the keepalive alone must follow the wake with a picture.
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var writes = pipe.Sequence.ToArray();
+            int wake = Array.FindIndex(writes, w => w.Pipe == ZMatricesProtocol.CommandPipe && w.Data.Length == 46 && w.Data[2] == 0x04 && w.Data[4] == 100);
+            return wake >= 0 && writes.Skip(wake + 1).Any(w => w.Pipe == 0 && w.Data.AsSpan().StartsWith("Start"u8));
+        }, 5000));
+        var levels = pipe.PipeWrites.Where(w => w.Data[2] == 0x04).Select(w => w.Data[4]).ToArray();
+        Assert.Equal(new byte[] { 0, 100 }, levels);
+    }
+
+    [Theory]
+    [InlineData("lmk100")]
+    [InlineData("zmatrices-max-e87")]
+    [InlineData("zmatrices-lcd")]
+    [InlineData("arc")]
+    public void A_replugged_panel_on_a_static_page_gets_a_picture_after_its_backlight(string handlerId)
+    {
+        var model = new[] { ZMatricesModel.Lmk100, ZMatricesModel.MaxE87, ZMatricesModel.GlacierMatrix, ZMatricesModel.Arc }.Single(m => m.HandlerId == handlerId);
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver(model));
+        Assert.True(hub.Attach(new RecordingPipe(), null));
+        using var transport = new BulkPanelStreamTransport(hub, "serial");
+        transport.BindBrightness(() => 40);
+        transport.Open();
+        transport.Write(new byte[hub.FrameBytes]);
+
+        hub.Detach();
+        var pipe = new RecordingPipe();
+        Assert.True(hub.Attach(pipe, null));
+
+        // The page renders nothing after the replug: the picture has to come from the transport itself.
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var writes = pipe.Sequence.ToArray();
+            int backlight = Array.FindIndex(writes, w => w.Pipe == ZMatricesProtocol.CommandPipe && w.Data[2] == 0x04 && w.Data[4] == 40);
+            return backlight >= 0 && writes.Skip(backlight + 1).Any(w => w.Pipe == 0 && w.Data.AsSpan().StartsWith("Start"u8));
+        }, 5000));
+        Assert.Equal(0x05, pipe.Sequence.First().Data[2]);
+    }
+
     [Theory]
     [InlineData(true, 100)]
     [InlineData(false, null)]
@@ -435,6 +510,8 @@ public class BulkPanelStreamTransportTests
     {
         public List<(byte Pipe, byte[] Data)> PipeWrites { get; } = new();
         public ConcurrentBag<byte[]> FrameWrites { get; } = new();
+        /// <summary>Every write in order: frame-pipe writes as 0, command writes as their pipe id.</summary>
+        public ConcurrentQueue<(byte Pipe, byte[] Data)> Sequence { get; } = new();
         public ConcurrentQueue<byte[]> Input { get; } = new();
 
         public int RejectWrites;
@@ -446,12 +523,14 @@ public class BulkPanelStreamTransportTests
                 return false;
             }
             FrameWrites.Add(data.ToArray());
+            Sequence.Enqueue((0, data.ToArray()));
             return true;
         }
 
         public bool Write(byte pipeId, ReadOnlySpan<byte> data)
         {
             PipeWrites.Add((pipeId, data.ToArray()));
+            Sequence.Enqueue((pipeId, data.ToArray()));
             return true;
         }
 

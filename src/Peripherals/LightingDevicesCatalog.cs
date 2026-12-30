@@ -317,6 +317,8 @@ public static class LightingDevicesCatalog
         Native("Nollie",  "Nollie 16 (OS2.1)",      "light",    "0x16D5", "0x2A16"),
         Native("Nollie",  "Nollie 32 (OS2.1)",      "light",    "0x16D5", "0x2A32"),
         Native("Nollie",  "Prism8 (OS2.1)",         "light",    "0x16D5", "0x2C08"),
+        Native("Nollie",  "Nollie 1 (OS3)",         "light",    "0x3A59", "0x2A01"),
+        Native("Nollie",  "Nollie 8 (OS3)",         "light",    "0x3A59", "0x2A08"),
 
         // Tryx - PIDs from src/Peripherals/Tryx/Panorama. All are LCD-screen AIOs.
         Native("Tryx",    "Panorama",               "aio",      "0x391A", "0x1011", screen: true),

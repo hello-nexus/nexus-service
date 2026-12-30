@@ -30,7 +30,7 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
     private readonly INp50PortDiscovery _discovery;
     private readonly Func<Np50PortInfo, INp50Transport> _transportFactory;
     private readonly object _lock = new();
-    private INp50Transport? _transport;
+    private volatile INp50Transport? _transport;
     private bool _disposed;
     // Starts at 0 (the silent default) so a device absent from boot never logs
     // "discovery returned 0"; only a real change (0->N found, or N->0 disconnect) logs.
@@ -108,8 +108,9 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
                 try
                 {
                     var t = _transportFactory(port);
-                    _transport = t;
+                    // The heartbeat reads IsConnected without taking _lock, then builds the device ID.
                     State.Serial = port.Serial;
+                    _transport = t;
                     ServiceLog.Info($"[minihub] connected to {port.PortName} (serial={port.Serial})");
                     return true;
                 }
