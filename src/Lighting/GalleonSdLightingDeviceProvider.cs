@@ -91,6 +91,7 @@ public sealed class GalleonSdLightingDeviceProvider : ILightingDeviceProvider, I
 
         return new LightingDevice
         {
+            Brand = "Corsair",
             Id = zone.Id,
             DeviceKey = zone.DeviceKey,
             Name = zone.Name,

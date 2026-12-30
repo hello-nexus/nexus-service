@@ -137,6 +137,7 @@ public sealed class CompositeLightingDeviceProvider : ILightingDeviceProvider
         settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref);
         return new LightingDevice
         {
+            Brand = "Lian Li",
             Id = id,
             DeviceId = id,
             ParentDeviceId = id,

@@ -95,6 +95,7 @@ public sealed class IbpPeripheralLightingDeviceProvider : ILightingDeviceProvide
 
         return new LightingDevice
         {
+            Brand = "iBUYPOWER",
             Id = zone.Id,
             DeviceKey = zone.DeviceKey,
             Name = zone.Name,
