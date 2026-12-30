@@ -208,7 +208,6 @@ public sealed partial class LightingEngine : IDisposable
         _devices = devices;
         PruneAreaCaches(devices);
         EnsureNewFramesPublish(devices);
-        InvalidateLook();
     }
 
     // A new frame is zeroed until published, and the SLV3 writer holds a chain whose frame was never
@@ -1011,8 +1010,7 @@ public sealed partial class LightingEngine : IDisposable
                         TrackPinAhead(effect);
                         SampleDevicesFromCanvas(devices);
                         ApplyLedColorLocks(devices);
-                        var reacted = KeyReactive?.Apply(devices, _reactionBlocked, Environment.TickCount64) == true;
-                        if (reacted)
+                        if (KeyReactive?.Apply(devices, _reactionBlocked, Environment.TickCount64) == true)
                         {
                             ApplyLedColorLocks(devices);
                         }
@@ -1034,8 +1032,7 @@ public sealed partial class LightingEngine : IDisposable
                                 dev.Publish();
                             }
                         }
-                        // A key reaction is transient, so a frame carrying one is not the look.
-                        if (wakeLevel >= 1f && !reacted && !_pinsPending && _assignPending.Count == 0
+                        if (wakeLevel >= 1f && !_pinsPending && _assignPending.Count == 0
                             && Volatile.Read(ref _frozenRenderedEpoch) == epoch
                             && effect is not IContentPendingEffect { ContentPending: true })
                         {
@@ -1129,7 +1126,7 @@ public sealed partial class LightingEngine : IDisposable
                         SetBlackout(false);
                     }
                     // Paused, the devices hold the paused frame once no repaint is owed.
-                    if (_paused && !_blackout && !_resampleOnce && !_pinsPending && _assignPending.Count == 0)
+                    if (_paused && !_blackout && !_resampleOnce && _assignPending.Count == 0)
                     {
                         MarkSettled(look);
                     }

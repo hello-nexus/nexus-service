@@ -234,4 +234,29 @@ public class IbpStaticOnlyWriterTests
         Assert.Equal(3, dev.Features.Count);
         Assert.Contains(dev.Features[^1].Skip(IbpPeripheralProtocol.Mek4ColorOffset), b => b != 0);
     }
+
+    [Fact]
+    public void Mek4_ignores_device_refreshes_and_retakes_once_when_its_own_frame_moves()
+    {
+        var mek4 = IbpPeripheralProtocol.Mek4Keyboard;
+        using var rig = new Rig(mek4, IbpPeripheralProtocol.Km7Keyboard);
+        var dev = rig.Device(mek4);
+        rig.Engine.SetEffect(new Cycling());
+        rig.Pump(30);
+        Assert.Single(dev.Features);
+
+        rig.Engine.UpdateDevices(rig.Engine.Devices.ToArray());
+        rig.Pump(30);
+        Assert.Single(dev.Features);
+
+        // The canvas layout mirror moves frames in place.
+        var own = rig.Engine.Devices.Single(d => d.Id == rig.DeviceId(mek4) + IbpPeripheralLightingDeviceProvider.LedsSuffix);
+        own.X += 40;
+        rig.Pump(30);
+        Assert.Equal(2, dev.Features.Count);
+
+        rig.Engine.Devices.Single(d => d.Id != own.Id).X += 40;
+        rig.Pump(30);
+        Assert.Equal(2, dev.Features.Count);
+    }
 }

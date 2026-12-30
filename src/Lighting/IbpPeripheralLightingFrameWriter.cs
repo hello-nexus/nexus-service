@@ -46,6 +46,7 @@ public sealed class IbpPeripheralLightingFrameWriter : IHostedService, IDisposab
     private sealed class HeldLook
     {
         public int Version;
+        public int Layout;
         public List<DeviceFrame> Frames = new();
     }
 
@@ -151,7 +152,7 @@ public sealed class IbpPeripheralLightingFrameWriter : IHostedService, IDisposab
             SegmentFrameComposer.EnsureBuffers(structure, ref buffers);
             _buffers[unit.DeviceId] = buffers;
 
-            IReadOnlyList<DeviceFrame> frames = unit.Model.StaticOnly ? HeldFrames(unit.DeviceId, zones, devices) : devices;
+            IReadOnlyList<DeviceFrame> frames = unit.Model.StaticOnly ? HeldFrames(unit.DeviceId, zones, devices, settings) : devices;
             var touched = SegmentFrameComposer.Compose(
                 structure, zones, frames, disabled, uncontrolled, prefs, globalBrightness, 1.0, nowTicks, _identify, buffers, _engine.Live);
             if (touched[IbpPeripheralLightingDeviceProvider.LedsSegment])
@@ -196,9 +197,17 @@ public sealed class IbpPeripheralLightingFrameWriter : IHostedService, IDisposab
     /// published the current look settled, or when a zone has a frame the hold
     /// lacks; until the first settled look there are none, so nothing is sent.
     /// </summary>
-    private IReadOnlyList<DeviceFrame> HeldFrames(string deviceId, IReadOnlyList<ResolvedZone> zones, DeviceFrame[] devices)
+    private IReadOnlyList<DeviceFrame> HeldFrames(string deviceId, IReadOnlyList<ResolvedZone> zones, DeviceFrame[] devices, NexusSettings settings)
     {
         _held.TryGetValue(deviceId, out var held);
+        // Canvas moves and sampling edits change what the unit's frames read without moving LookVersion; a
+        // version bump makes the engine settle a frame sampled after the edit.
+        var layout = LayoutOf(zones, devices, settings);
+        if (held is not null && held.Layout != layout)
+        {
+            held.Layout = layout;
+            _engine.InvalidateLook();
+        }
         var version = _engine.LookVersion;
         if (_engine.SettledLookVersion != version)
         {
@@ -225,11 +234,34 @@ public sealed class IbpPeripheralLightingFrameWriter : IHostedService, IDisposab
             copy.Publish();
             copies.Add(copy);
         }
-        held ??= new HeldLook();
+        held ??= new HeldLook { Layout = layout };
         held.Version = version;
         held.Frames = copies;
         _held[deviceId] = held;
         return held.Frames;
+    }
+
+    private static int LayoutOf(IReadOnlyList<ResolvedZone> zones, DeviceFrame[] devices, NexusSettings settings)
+    {
+        var h = new HashCode();
+        foreach (var zone in zones)
+        {
+            h.Add(zone.Id);
+            settings.Devices.SamplingModes.TryGetValue(zone.Id, out var sampling);
+            settings.Devices.ColorSamplingModes.TryGetValue(zone.Id, out var color);
+            h.Add(sampling);
+            h.Add(color);
+            if (Find(devices, zone.Id) is not { } d) continue;
+            h.Add(d.X);
+            h.Add(d.Y);
+            h.Add(d.W);
+            h.Add(d.H);
+            h.Add(d.Rotation);
+            if (d.LedU is { } u) foreach (var x in u) h.Add(x);
+            if (d.LedV is { } v) foreach (var y in v) h.Add(y);
+            if (d.LedDisabled is { } off) foreach (var b in off) h.Add(b);
+        }
+        return h.ToHashCode();
     }
 
     private static bool MissesZone(List<DeviceFrame> held, IReadOnlyList<ResolvedZone> zones, DeviceFrame[] devices)

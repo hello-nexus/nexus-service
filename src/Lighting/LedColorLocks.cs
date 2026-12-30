@@ -20,7 +20,7 @@ public sealed class LedColorLockTracker
     private Dictionary<string, LockedLed[]> _locks = new(StringComparer.Ordinal);
     private int _version;
 
-    /// <summary>Moves on every <see cref="Set"/> and <see cref="ClearDevice"/>.</summary>
+    /// <summary>Moves whenever the locks change.</summary>
     public int Version => Volatile.Read(ref _version);
 
     public LedColorLockTracker(IConfigStore? store = null)
@@ -49,6 +49,7 @@ public sealed class LedColorLockTracker
             }
             if (SameAs(rebuilt)) return;
             Volatile.Write(ref _locks, rebuilt);
+            Interlocked.Increment(ref _version);
         }
     }
 
