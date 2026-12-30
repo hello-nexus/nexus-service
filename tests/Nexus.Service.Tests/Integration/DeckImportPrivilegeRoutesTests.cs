@@ -1,15 +1,18 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Nexus.Service.Auth;
 using Nexus.Service.Deck;
+using Nexus.Service.Models;
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Panel;
 using Nexus.Service.Persistence;
 using Nexus.Service.Profiles;
+using Nexus.Service.Routes;
 
 namespace Nexus.Service.Tests.Integration;
 
@@ -118,35 +121,71 @@ public sealed class DeckImportPrivilegeRoutesTests : IClassFixture<DeckImportPri
     {
         var client = Desktop();
         client.DefaultRequestHeaders.Add(RemoteAssistDenylist.ActorHeader, RemoteAssistDenylist.ActorRep);
-        var file = Package(route, out _);
+        var file = Package(route, out _, new DeckAction { Type = "nexus", NexusAction = new DeckNexusAction { Op = "deviceSetting" } });
         var before = Snapshot();
 
         var res = await client.PostAsync(route + "?privileged=keep", new ByteArrayContent(file));
 
         Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Equal("deck_action_requires_desktop", doc.RootElement.GetProperty("msg").GetString());
         Assert.Equal(before, Snapshot());
     }
 
+    // The helper is tested directly: these routes are not AllowPanel, so the auth middleware would refuse a panel session first.
     [Theory]
-    [MemberData(nameof(Routes))]
-    public async Task Keep_FromAPanelSession_IsRefused(string route)
+    [InlineData("?privileged=keep")]
+    [InlineData("?allowPrivileged=1")]
+    public void Keep_WithoutTheDesktopToken_IsRefusedByTheImportCheck(string query)
     {
-        var pairing = _factory.Services.GetRequiredService<PanelPhonePairingService>();
-        await pairing.SetRemoteControlEnabledAsync(true);
-        var pairToken = System.Web.HttpUtility.ParseQueryString(new Uri(pairing.CreatePairQr().Url).Query)["pair"]!;
-        var claim = pairing.ClaimCoreApproved(
-            pairToken, deviceName: "Phone", userAgent: "",
-            remoteAddress: "192.168.1.50", deviceId: "import-privilege", overRelay: false, claimedOverHttps: true);
-        Assert.True(claim.Ok, claim.Error);
-        var client = _factory.CreateClient();
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", claim.SessionToken);
-        var file = Package(route, out _);
-        var before = Snapshot();
+        var ctx = new DefaultHttpContext();
+        ctx.Connection.RemoteIpAddress = IPAddress.Loopback;
+        ctx.Request.Host = new HostString("localhost");
+        ctx.Request.QueryString = new QueryString(query);
+        ctx.Request.Headers.Authorization = "Bearer phone-session-token";
 
-        var res = await client.PostAsync(route + "?privileged=keep", new ByteArrayContent(file));
+        var refusal = DeckImportPrivilege.Check(ctx, _factory.Services.GetRequiredService<TokenService>(), [], out var drop);
 
-        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
-        Assert.Equal(before, Snapshot());
+        Assert.False(drop);
+        Assert.Equal(403, Assert.IsAssignableFrom<IStatusCodeHttpResult>(refusal).StatusCode);
+        var body = Assert.IsType<ApiResponse>(Assert.IsAssignableFrom<IValueHttpResult>(refusal).Value);
+        Assert.Equal("deck_action_requires_desktop", body.Msg);
+    }
+
+    [Fact]
+    public void Drop_StripsNestedPrivilegedActions_AndKeepsTheirNeighbours()
+    {
+        static DeckAction Hotkey() => new() { Type = "hotkey", Keys = "ctrl+c" };
+        static DeckAction Url() => new() { Type = "openUrl", Url = "https://hellonexus.com" };
+        static DeckDial Dial(DeckAction turnRight) => new() { Action = new DeckDialAction { Type = "custom", TurnRight = turnRight } };
+        var deck = new DeckConfig
+        {
+            Pages =
+            [
+                new DeckPage
+                {
+                    Slots =
+                    [
+                        new DeckSlot { Action = new DeckAction { Type = "sequence", Steps = [new DeckSequenceStep { Action = Url() }, new DeckSequenceStep { Action = Hotkey() }] } },
+                        new DeckSlot { Action = new DeckAction { Type = "toggle", On = Url(), Off = Hotkey() } },
+                        new DeckSlot { Folder = new DeckFolder { Slots = [new DeckSlot { Action = Hotkey() }, new DeckSlot { Action = Url() }] } },
+                    ],
+                    Dials = [Dial(Hotkey()), new DeckDial { Stack = [Dial(Hotkey()), Dial(Url())] }],
+                },
+            ],
+        };
+
+        DeckLayoutPolicy.StripPrivileged(deck, null);
+
+        var page = deck.Pages[0];
+        Assert.Null(page.Slots[0].Action);
+        Assert.Null(page.Slots[1].Action);
+        Assert.Null(page.Slots[2].Folder!.Slots[0].Action);
+        Assert.NotNull(page.Slots[2].Folder!.Slots[1].Action);
+        Assert.Null(page.Dials![0].Action);
+        Assert.Null(page.Dials[1].Stack![0].Action);
+        Assert.NotNull(page.Dials[1].Stack![1].Action);
+        Assert.Empty(DeckLayoutPolicy.PrivilegedActions(deck));
     }
 
     [Fact]
@@ -179,7 +218,7 @@ public sealed class DeckImportPrivilegeRoutesTests : IClassFixture<DeckImportPri
     }
 
     /// <summary>A file for the route whose deck holds a hotkey, a text key and a URL key, the first with an image the service does not have yet.</summary>
-    private byte[] Package(string route, out string imageId)
+    private byte[] Package(string route, out string imageId, DeckAction? only = null)
     {
         var source = new DeckImageStore(Path.Combine(_factory.Root, "src-" + Guid.NewGuid().ToString("N")));
         var png = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }.Concat(Guid.NewGuid().ToByteArray()).ToArray();
@@ -206,6 +245,12 @@ public sealed class DeckImportPrivilegeRoutesTests : IClassFixture<DeckImportPri
                 ],
             },
         };
+        if (only is not null)
+        {
+            var slots = preset.Deck.Pages[0].Slots;
+            slots[0].Action = only;
+            slots.RemoveRange(1, slots.Count - 1);
+        }
         if (route == ImportDeck)
         {
             return DeckPresetPackage.Write(preset, source);
