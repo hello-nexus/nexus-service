@@ -11,9 +11,10 @@ public enum IbpPeripheralKind
 }
 
 /// <summary>
-/// Wire dialects the iBUYPOWER keyboards and mice speak. All of them stream a
-/// full frame through HID feature reports (report id in byte 0); they differ
-/// in header, report length and how many reports a frame spans.
+/// Wire dialects the iBUYPOWER keyboards and mice speak. Each streams a full
+/// frame as HID reports (report id in byte 0), feature reports except an MK11
+/// whose descriptor offers only an output report; they differ in header,
+/// report length and how many reports a frame spans.
 /// </summary>
 public enum IbpWireFormat
 {
@@ -316,7 +317,7 @@ public static class IbpPeripheralProtocol
     // ── Mode switching ──
 
     /// <summary>
-    /// Feature report that hands the LEDs to the host before the first
+    /// Report that hands the LEDs to the host before the first
     /// streamed frame, or null when the model switches on the first frame by
     /// itself (MK9, MEK 4, MK11).
     /// </summary>
@@ -328,7 +329,7 @@ public static class IbpPeripheralProtocol
     };
 
     /// <summary>
-    /// Feature report that returns the LEDs to the onboard animation once
+    /// Report that returns the LEDs to the onboard animation once
     /// streaming stops, or null when the firmware has no such command (MK9) or
     /// its spec documents none (MK11).
     /// </summary>
@@ -422,7 +423,7 @@ public static class IbpPeripheralProtocol
 
     // MK11: one wire slot per grid cell, row-major. Slots with no key on the
     // ANSI board stay black and out of frame order: the spec's keyless slots
-    // plus its ISO/JIS-only keys EUR_K42 (75), EUR_K45 (85), JAP_1_K56 (96).
+    // plus its ISO/JIS-only keys EUR_K42, EUR_K45 and JAP_1_K56.
     // The knob and the four indicator LEDs have no slot.
     private static IbpLed[] Mk11Leds()
     {

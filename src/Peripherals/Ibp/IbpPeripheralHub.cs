@@ -148,17 +148,27 @@ public sealed class IbpPeripheralHub : IDisposable
 
         var opened = new List<Slot>();
         var claimed = new HashSet<string>(StringComparer.Ordinal);
+        var featureModels = new HashSet<IbpPeripheralModel>();
         var attached = Attached;
         foreach (var (info, model, transport) in candidates)
         {
-            var serial = !string.IsNullOrWhiteSpace(info.Serial) ? info.Serial! : StableIdFromPath(info.Path);
+            var serialLess = string.IsNullOrWhiteSpace(info.Serial);
+            var serial = !serialLess ? info.Serial! : StableIdFromPath(info.Path);
             // One slot per physical unit: a second matching collection on the
-            // same serial would otherwise mint a duplicate device id. An output
-            // candidate claims only after its report-id check passes.
+            // same serial would otherwise mint a duplicate device id. A model
+            // that checks report ids claims only after the check passes.
             var unitKey = model.Id + "|" + serial;
             if (claimed.Contains(unitKey)) continue;
-            if (transport == IbpReportTransport.Feature) claimed.Add(unitKey);
-            if (IsAttached(attached, model, serial, info.Path)) continue;
+            // Path-derived ids differ per collection, so a serial-less unit's output collection yields to the model's feature one.
+            if (transport == IbpReportTransport.Output && serialLess && featureModels.Contains(model)) continue;
+            var checkReportId = model.AcceptsOutputReport;
+            if (!checkReportId) claimed.Add(unitKey);
+            if (IsAttached(attached, model, serial, info.Path))
+            {
+                claimed.Add(unitKey);
+                if (transport == IbpReportTransport.Feature) featureModels.Add(model);
+                continue;
+            }
 
             IHidDevice? dev = null;
             try { dev = _hid.Open(info.Path); }
@@ -173,19 +183,20 @@ public sealed class IbpPeripheralHub : IDisposable
                 if (first) ServiceLog.Error($"[ibp] open failed for {model.Id} at {info.Path}");
                 continue;
             }
-            if (transport == IbpReportTransport.Output)
+            if (checkReportId)
             {
-                var rejected = OutputReportIdMismatch(dev, IbpPeripheralProtocol.ReportIdMk11);
+                var rejected = ReportIdMismatch(dev, transport, IbpPeripheralProtocol.ReportIdMk11);
                 if (rejected is not null)
                 {
                     try { dev.Dispose(); } catch { /* best effort */ }
                     bool first;
                     lock (_openFailed) first = _openFailed.Add(info.Path);
-                    if (first) ServiceLog.Warn($"[ibp] {model.Id} at {info.Path}: {model.ReportLength}-byte output report skipped, {rejected}");
+                    if (first) ServiceLog.Warn($"[ibp] {model.Id} at {info.Path}: {model.ReportLength}-byte {transport.ToString().ToLowerInvariant()} report skipped, {rejected}");
                     continue;
                 }
                 claimed.Add(unitKey);
             }
+            if (transport == IbpReportTransport.Feature) featureModels.Add(model);
             lock (_openFailed) _openFailed.Remove(info.Path);
             opened.Add(new Slot(new IbpAttachedPeripheral(model, serial, info.Path), dev, transport));
         }
@@ -286,16 +297,23 @@ public sealed class IbpPeripheralHub : IDisposable
         return null;
     }
 
-    /// <summary>Null when the collection's output value caps carry <paramref name="reportId"/>; otherwise why not.</summary>
-    private static string? OutputReportIdMismatch(IHidDevice dev, byte reportId)
+    /// <summary>
+    /// Null when the collection's value caps for <paramref name="transport"/>
+    /// carry <paramref name="reportId"/>; otherwise why not. Unreadable feature
+    /// caps pass (the length match alone, as for every model, and the only
+    /// signal off Windows); unreadable output caps fail.
+    /// </summary>
+    private static string? ReportIdMismatch(IHidDevice dev, IbpReportTransport transport, byte reportId)
     {
-        var list = (dev as IHidFeatureCaps)?.ReadOutputValueCaps();
-        if (list is null) return "output caps unreadable";
+        var caps = dev as IHidFeatureCaps;
+        var output = transport == IbpReportTransport.Output;
+        var list = output ? caps?.ReadOutputValueCaps() : caps?.ReadFeatureValueCaps();
+        if (list is null) return output ? "output caps unreadable" : null;
         foreach (var c in list)
         {
             if (c.ReportId == reportId) return null;
         }
-        return $"no report id 0x{reportId:X2} in its output caps";
+        return $"no report id 0x{reportId:X2} in its {(output ? "output" : "feature")} caps";
     }
 
     private static long MinGapStamps(int hz) => (long)(Stopwatch.Frequency / (double)hz * MinGapFraction);
