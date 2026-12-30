@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.Linq;
 using Nexus.Service.Lighting;
 using Nexus.Service.Lighting.Zones;
 using Nexus.Service.Models;
@@ -246,10 +245,40 @@ public class TlArgbSyncSizerTests
     }
 
     [Fact]
-    public void The_only_header_carrying_the_tl_chain_replaces_a_source_with_another_chain()
+    public void A_saved_source_on_a_header_with_another_chain_is_kept()
     {
         var settings = Wired("hdr-1", ("hdr-1", [new ChainEntry { Key = "generic:fan", LedCount = 8 }]), ("hdr-2", TlChain(3)));
-        Assert.Equal("hdr-2", Sizer().PickSource(settings, ["hdr-0", "hdr-1", "hdr-2"]));
+        Assert.Null(Sizer().PickSource(settings, ["hdr-0", "hdr-1", "hdr-2"]));
+    }
+
+    [Fact]
+    public void An_explicit_pick_onto_a_header_with_another_chain_is_saved_and_kept()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s =>
+        {
+            s.Devices.TlLighting.ArgbSync = true;
+            s.Devices.PortChains[ZoneResolution.ChainKey("hdr-1", 0)] = [new ChainEntry { Key = "generic:fan", LedCount = 8 }];
+            s.Devices.PortChains[ZoneResolution.ChainKey("hdr-2", 0)] = TlChain(3);
+        });
+        var listed = new[] { new LianLiArgbSourceDto { Id = "hdr-1", Name = "Header 1" }, new LianLiArgbSourceDto { Id = "hdr-2", Name = "Header 2" } };
+        Assert.Null(DevicesRoutes.ValidateSyncSource("hdr-1", null, () => listed));
+        store.Update(s => s.Devices.TlLighting.ArgbSyncSource = "hdr-1");
+
+        var sizer = new TlArgbSyncSizer(new TlFanHub(), store, null!);
+        Assert.Null(sizer.PickSource(store.Load(), ["hdr-1", "hdr-2"]));
+        // A pick made from an older read (source unset) does not replace the user's save.
+        Assert.False(sizer.SavePick(null, "hdr-2"));
+        Assert.Equal("hdr-1", store.Load().Devices.TlLighting.ArgbSyncSource);
+    }
+
+    [Fact]
+    public void An_auto_pick_is_saved_over_the_source_it_was_made_from()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.TlLighting.ArgbSyncSource = "gone");
+        Assert.True(new TlArgbSyncSizer(new TlFanHub(), store, null!).SavePick("gone", "hdr-2"));
+        Assert.Equal("hdr-2", store.Load().Devices.TlLighting.ArgbSyncSource);
     }
 
     [Theory]
@@ -311,34 +340,6 @@ public class TlArgbSyncSizerTests
         shared.Add(new ChainEntry { Key = "generic:fan", LedCount = 8 });
         var settings = Wired("hdr-1", ("hdr-1", shared), ("hdr-2", TlChain(3)));
         Assert.Null(Sizer().PickSource(settings, ["hdr-1", "hdr-2"]));
-    }
-
-    [Theory]
-    [InlineData("hdr-1", "hdr-0", true)]
-    [InlineData("hdr-0", "hdr-1", false)]
-    [InlineData("hdr-3", "hdr-0", false)]
-    [InlineData("hdr-2", "hdr-0", false)]
-    [InlineData("", "hdr-0", false)]
-    [InlineData(null, "hdr-0", false)]
-    public void An_explicit_header_with_another_chain_is_refused_while_one_header_carries_the_tl_chain(string? patch, string stored, bool refused)
-    {
-        var settings = Wired(stored, ("hdr-1", [new ChainEntry { Key = "generic:fan", LedCount = 8 }]), ("hdr-2", TlChain(3)));
-        var listed = new[] { "hdr-0", "hdr-1", "hdr-2", "hdr-3" }.Select(id => new LianLiArgbSourceDto { Id = id, Name = id }).ToArray();
-        Assert.Equal(refused, DevicesRoutes.RefuseOffChainSource(patch, settings, () => listed) is not null);
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(2)]
-    public void An_explicit_header_with_another_chain_is_accepted_without_a_single_tl_chain(int tlHeaders)
-    {
-        var settings = Wired("hdr-0", ("hdr-1", [new ChainEntry { Key = "generic:fan", LedCount = 8 }]));
-        for (var i = 0; i < tlHeaders; i++)
-        {
-            settings.Devices.PortChains[ZoneResolution.ChainKey($"tl-{i}", 0)] = TlChain(3);
-        }
-        var listed = new[] { "hdr-0", "hdr-1", "tl-0", "tl-1" }.Select(id => new LianLiArgbSourceDto { Id = id, Name = id }).ToArray();
-        Assert.Null(DevicesRoutes.RefuseOffChainSource("hdr-1", settings, () => listed));
     }
 
     [Fact]

@@ -92,27 +92,37 @@ public class TlArgbSyncSizer
         }
         if (PickSource(settings, listed) is { } picked)
         {
-            ServiceLog.Info($"[lianli-tl] sync header set to {picked}, the only header carrying the TL fan chain (was {settings.Devices.TlLighting.ArgbSyncSource ?? "none"})");
-            var seen = settings.Devices.TlLighting.ArgbSyncSource;
-            // A save that landed since the load above wins over this pick.
-            _store.Update(s =>
+            var was = settings.Devices.TlLighting.ArgbSyncSource;
+            if (SavePick(was, picked))
             {
-                if (s.Devices.TlLighting.ArgbSyncSource == seen)
-                {
-                    s.Devices.TlLighting.ArgbSyncSource = picked;
-                }
-            });
+                ServiceLog.Info($"[lianli-tl] sync header set to {picked}, the only header carrying the TL fan chain (was {was ?? "none"}, not listed)");
+            }
             settings = _store.Load();
         }
         return Ensure(settings, snap.PortFanCounts, topology.FindStructure, lighting.SetZoneLedCount);
     }
 
-    /// <summary>The only listed header whose chain is all TL fans, when the saved source is missing, unlisted or carries another chain; null keeps the saved source.</summary>
+    /// <summary>Saves the pick only while the source is still the one it was made from, so a user save that landed since wins; false when skipped.</summary>
+    internal bool SavePick(string? seen, string picked)
+    {
+        var saved = false;
+        _store.Update(s =>
+        {
+            if (s.Devices.TlLighting.ArgbSyncSource == seen)
+            {
+                s.Devices.TlLighting.ArgbSyncSource = picked;
+                saved = true;
+            }
+        });
+        return saved;
+    }
+
+    /// <summary>The only listed header whose chain is all TL fans, when the saved source is missing or unlisted; null keeps the saved source.</summary>
     internal string? PickSource(NexusSettings settings, IReadOnlyList<string> listed)
     {
         var tl = TlChainHeaders(settings, listed);
         var stored = settings.Devices.TlLighting.ArgbSyncSource;
-        if (!string.IsNullOrEmpty(stored) && Keeps(settings, listed, stored))
+        if (!string.IsNullOrEmpty(stored) && listed.Contains(stored))
         {
             return null;
         }
@@ -148,27 +158,6 @@ public class TlArgbSyncSizer
             }
         }
         return tl;
-    }
-
-    /// <summary>A listed header with no chain or with TL fans on it (a splitter shares the line), so a source the auto-pick leaves alone.</summary>
-    internal static bool Keeps(NexusSettings settings, IReadOnlyList<string> listed, string id)
-    {
-        if (!listed.Contains(id))
-        {
-            return false;
-        }
-        if (!settings.Devices.PortChains.TryGetValue(ZoneResolution.ChainKey(id, 0), out var chain))
-        {
-            return true;
-        }
-        foreach (var entry in chain)
-        {
-            if (entry.Key == TlFanProduct)
-            {
-                return true;
-            }
-        }
-        return chain.Count == 0;
     }
 
     internal static bool IsTlChain(List<ChainEntry> chain)
