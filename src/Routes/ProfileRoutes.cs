@@ -248,15 +248,17 @@ public static class ProfileRoutes
             }
         });
 
-        app.MapGet("/profiles/{id}/export", (string id, HttpContext ctx, ProfileManager pm, AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts) =>
+        app.MapGet("/profiles/{id}/export", (string id, HttpContext ctx, ProfileManager pm, IConfigStore store, AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts) =>
         {
             // The PC setup rides in the app-data bundle; the file names this machine so an import can tell it from another's.
             string? json;
             try
             {
-                // Marketplace apps store their own keys and tokens in app data, so a rep's export leaves it out.
+                // Marketplace apps store their own keys and tokens in app data, and device ids can name serials, so a rep's export leaves both out.
+                var rep = Nexus.Service.Auth.RemoteAssistRequest.IsRepMarked(ctx);
                 json = AppDataStore.IsValidProfileId(id)
-                    ? pm.ExportProfileJson(id, Nexus.Service.Cloud.CoolingLayoutBackup.Attach(Nexus.Service.Cloud.PcSetupBackup.Attach(Nexus.Service.Auth.RemoteAssistRequest.IsRepMarked(ctx) ? new() : appDataStore.ReadProfile(id), scene.Setup, out _), scene.Cooling, out _), Nexus.Service.Cloud.PcSetupBackup.MachineDigest(accounts.ResolveStableInstallId()))
+                    ? pm.ExportProfileJson(id, Nexus.Service.Cloud.CoolingLayoutBackup.Attach(Nexus.Service.Cloud.PcSetupBackup.Attach(rep ? new() : appDataStore.ReadProfile(id), scene.Setup, out _), scene.Cooling, out _), Nexus.Service.Cloud.PcSetupBackup.MachineDigest(accounts.ResolveStableInstallId()),
+                        rep ? null : DeviceWiringBackup.Capture(store))
                     : null;
             }
             catch (AppDataUnreadableException)
@@ -282,7 +284,9 @@ public static class ProfileRoutes
         });
 
         app.MapPost("/profiles/import", async (HttpRequest req, ProfileManager pm, MultiplexHub hub, IConfigStore store,
-            AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts, bool? replace, string? appData) =>
+            AppDataStore appDataStore, Nexus.Service.Lighting.Scene.LightingSceneStore scene, Nexus.Service.Cloud.CloudAccountService accounts,
+            Nexus.Service.Devices.ILightingDeviceProvider lightingDevices, Nexus.Service.Lighting.Zones.ZoneTopology topology, Nexus.Service.Lighting.Rgb.RgbBridge? bridge,
+            Nexus.Service.Lighting.NollieLightingDeviceProvider nollie, bool? replace, string? appData) =>
         {
             var parsed = ProfileBundle.Parse(await ReadBodyAsync(req));
             if (!parsed.Ok)
@@ -332,6 +336,16 @@ public static class ProfileRoutes
                     }
                 }
 
+                // Only a replace restores wiring, and only onto devices this PC shows; the file's install digest is not checked, since a reinstall changes the install id.
+                // Wiring is this PC's, not the profile's, so replacing an inactive profile restores it too; only replacing the active one loaded the file's layouts.
+                WiringImportOutcome? wiringOutcome = null;
+                if (parsed.DeviceWiring is { } wiring)
+                {
+                    wiringOutcome = replace == true
+                        ? RestoreWiring(wiring, store, lightingDevices, topology, bridge, nollie, layoutsFromFile: entry.Id == pm.ActiveProfileId)
+                        : new WiringImportOutcome { Outcome = "skipped_new_profile" };
+                }
+
                 if (replace == true)
                 {
                     // A replace can overwrite the active profile; refetch the
@@ -340,7 +354,7 @@ public static class ProfileRoutes
                     PanelTopics.BroadcastLighting(hub);
                     PanelTopics.BroadcastCooling(hub);
                 }
-                return Results.Ok(new ProfileResponse { Profile = entry, PcSetup = setupOutcome });
+                return Results.Ok(new ProfileResponse { Profile = entry, PcSetup = setupOutcome, Wiring = wiringOutcome });
             }
             catch (ProfileNameConflictException)
             {
@@ -829,6 +843,34 @@ public static class ProfileRoutes
                 Nexus.Service.Telemetry.AppLifecycleTelemetry.LayoutChanged(telemetry, dashboardBefore, dashboardAfter, "desktop");
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
+    }
+
+    /// <summary>Restores a file's wiring onto the devices this PC shows, then runs the follow-up the chain route runs after writing counts directly.</summary>
+    private static WiringImportOutcome RestoreWiring(DeviceWiring wiring, IConfigStore store, Nexus.Service.Devices.ILightingDeviceProvider lightingDevices,
+        Nexus.Service.Lighting.Zones.ZoneTopology topology, Nexus.Service.Lighting.Rgb.RgbBridge? bridge, Nexus.Service.Lighting.NollieLightingDeviceProvider nollie,
+        bool layoutsFromFile)
+    {
+        // Device lists are read before the store lock is taken, as the chain route does.
+        var cardIds = lightingDevices.GetAll().Devices.Select(d => d.Id).ToList();
+        var structures = topology.AllStructures().ToList();
+        var result = new WiringRestoreResult();
+        WiringPresence? presence = null;
+        var changed = store.TryUpdate(s =>
+        {
+            presence = WiringPresence.From(structures, s, cardIds);
+            return (result = DeviceWiringBackup.Restore(s, wiring, presence, layoutsFromFile)).Restored > 0;
+        });
+        var outcome = new WiringImportOutcome { Restored = result.Restored, Absent = result.Absent, Invalid = result.Invalid };
+        if (!changed || presence is null)
+        {
+            return outcome;
+        }
+        foreach (var id in (wiring.ZoneLedCounts ?? new()).Keys.Where(k => result.RestoredIds.Contains(presence.OwnerOf(k))))
+        {
+            nollie.PushLedCountHandshakeFor(id);
+        }
+        bridge?.RequestTopologyRefresh();
+        return outcome;
     }
 
     private static async Task<byte[]> ReadBodyAsync(HttpRequest req)

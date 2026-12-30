@@ -41,7 +41,12 @@ public sealed class MiniHubLightingDeviceProvider :
         var sig = BuildSignature();
         if (sig == _lastSignature) return;
         _lastSignature = sig;
-        try { DevicesChanged?.Invoke(); } catch { /* swallow subscriber failures */ }
+        RaiseDevicesChanged();
+    }
+
+    private void RaiseDevicesChanged()
+    {
+        try { DevicesChanged?.Invoke(); } catch { }
     }
 
     private string BuildSignature()
@@ -224,12 +229,27 @@ public sealed class MiniHubLightingDeviceProvider :
 
     public void SetZoneLedCount(string id, int count)
     {
-        if (count < 0) return;
+        // Match the editor limit before allocating a frame from the requested size.
+        if (count is < 0 or > 1024) return;
+        var prefix = _hub.DeviceId + ":";
+        var port = id.StartsWith(prefix, StringComparison.Ordinal) ? id[prefix.Length..] switch
+        {
+            "port1" => _hub.State.Port1,
+            "port2" => _hub.State.Port2,
+            "port3" => _hub.State.Port3,
+            "port4" => _hub.State.Port4,
+            _ => null,
+        } : null;
+        var changed = false;
         _store.Update(s =>
         {
+            var before = s.Devices.ZoneLedCounts.TryGetValue(id, out var previous) ? previous : port?.LedCount;
+            changed = before != count
+                || s.Devices.PortChains.ContainsKey(ZoneResolution.ChainKey(id, 0));
             s.Devices.ZoneLedCounts[id] = count;
             ZoneResolution.DropChainForCount(s, id);
         });
+        if (changed && port is not null && _hub.IsConnected) RaiseDevicesChanged();
     }
 
     public void Identify(string id, int durationMs) => _identify.Schedule(id, durationMs);

@@ -239,13 +239,14 @@ public sealed class CorsairLinkHub : IDisposable
     {
         lock (_lock)
         {
+            var remaining = DrainReads;
             if (_device != null && _softwareMode && handBack && !ForeignHostSeen)
             {
-                HandBackLocked();
+                remaining = HandBackLocked();
             }
             // Drain replies still queued for this handle, or the next session's
             // listen hears them as another program.
-            for (var i = 0; i < DrainReads && ReadStrippedLocked() > 0; i++) { }
+            for (var i = 0; i < remaining && ReadStrippedLocked() > 0; i++) { }
             _device?.Dispose();
             _device = null;
             State.IsConnected = false;
@@ -270,7 +271,7 @@ public sealed class CorsairLinkHub : IDisposable
     // Close what Nexus opened, return the chain to firmware so the fans keep running on
     // the hub's own curve, and read the mode back to confirm. The leading mode read
     // keeps the measured order of another host's hand-back.
-    private void HandBackLocked()
+    private int HandBackLocked()
     {
         _sequencing = true;
         try
@@ -282,12 +283,25 @@ public sealed class CorsairLinkHub : IDisposable
                 _colorHandleOpen = false;
             }
             for (byte h = 1; h < CorsairLinkProtocol.TakeoverHandleCount; h++) CloseHandleIfOpenLocked(h);
-            Transfer(CorsairLinkProtocol.CmdHardwareMode);
-            var mode = ReadModeLocked();
+            var set = Transfer(CorsairLinkProtocol.CmdHardwareMode);
+            var displaced = set == 0 || (set > CorsairLinkProtocol.ResponseStatusOffset
+                && _read[CorsairLinkProtocol.ResponseCommandOffset] is 0x09 or 0x05);
+            var n = Transfer(CorsairLinkProtocol.CmdGetMode);
+            var remaining = DrainReads;
+            if (displaced && Accepted(CorsairLinkProtocol.CmdHardwareMode, n) && _read[CorsairLinkProtocol.ResponseBusyOffset] == 0)
+            {
+                // A late SET displaced the GET. Interpret the first cleanup read while the GET is still ours.
+                n = ReadStrippedLocked();
+                remaining = n > 0 ? DrainReads - 1 : 0;
+            }
+            const int modeOffset = CorsairLinkProtocol.ResponseStatusOffset + 1;
+            var mode = n > modeOffset && Accepted(CorsairLinkProtocol.CmdGetMode, n) && _read[CorsairLinkProtocol.ResponseBusyOffset] == 0
+                ? _read[modeOffset] : -1;
             if (mode != CorsairLinkProtocol.ModeHardware)
             {
                 ServiceLog.Warn($"[corsair] hand-back: hub reports mode {(mode < 0 ? "unreadable" : mode.ToString())} after the hardware mode command");
             }
+            return remaining;
         }
         finally
         {

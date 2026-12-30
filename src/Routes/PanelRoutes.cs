@@ -652,11 +652,13 @@ public static class PanelRoutes
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
         });
 
-        app.MapDelete("/panel/devices/{id}/presets/{presetId}", (string id, string presetId, PanelDeviceRegistry registry) =>
+        app.MapDelete("/panel/devices/{id}/presets/{presetId}", (string id, string presetId, PanelDeviceRegistry registry, MultiplexHub hub) =>
         {
             var presets = registry.DeletePreset(id, presetId);
             if (presets is null)
                 return Results.NotFound(ApiResponse.Fail("device not found"));
+            // Deleting the loaded preset loads its neighbor into the live record.
+            BroadcastDeviceChanged(hub, id);
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
         });
 
@@ -669,25 +671,30 @@ public static class PanelRoutes
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
         });
 
-        app.MapGet("/panel/devices/{id}/presets/{presetId}/export", (string id, string presetId, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary) =>
+        app.MapGet("/panel/devices/{id}/presets/{presetId}/export", (string id, string presetId, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary,
+            Nexus.Service.Persistence.IConfigStore store, Nexus.Service.Deck.DeckImageStore images) =>
         {
             var preset = registry.GetPresetForExport(id, presetId, out var surface);
             if (preset is null)
                 return Results.NotFound(ApiResponse.Fail("preset not found"));
-            var bytes = Nexus.Service.Profiles.PresetPackage.WritePanel(preset, id, surface, bgLibrary);
+            var bytes = Nexus.Service.Profiles.PresetPackage.WritePanel(preset, id, surface, bgLibrary, store.Load().StreamDeck, images);
             var fileName = Nexus.Service.Profiles.PresetPackage.SafeExportFileName(preset.Name) + ".nexus-preset";
             return Results.File(bytes, "application/zip", fileName);
         }).LocalhostOnly();
 
-        app.MapPost("/panel/devices/{id}/presets/import", async (HttpContext ctx, string id, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary, MultiplexHub hub) =>
+        app.MapPost("/panel/devices/{id}/presets/import", async (HttpContext ctx, string id, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary, MultiplexHub hub,
+            Nexus.Service.Persistence.IConfigStore store, Nexus.Service.Deck.DeckImageStore images, Nexus.Service.Deck.ListedAppIds listed, TokenService tokens) =>
         {
             var record = registry.Get(id);
             if (record is null)
                 return Results.NotFound(ApiResponse.Fail("device not found"));
 
             var existing = registry.ListPresets(id);
-            if (existing is not null && existing.Presets.Count >= PanelPresets.Cap)
+            if (existing is not null && !Nexus.Service.Profiles.PresetListRules.Fits(
+                    existing.Presets.Count, existing.Presets.Exists(p => p.Id == existing.ActiveId), PanelPresets.Cap))
+            {
                 return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
+            }
 
             using var body = await Nexus.Service.Profiles.PresetPackage.ReadRequestBodyAsync(ctx);
             if (body is null)
@@ -699,14 +706,35 @@ public static class PanelRoutes
 
             if (RemoteAssistRequest.IsRepMarked(ctx)
                 && (Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(read.Manifest!.Panel!.Layout, stored: null)
-                    || Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(read.Manifest.Panel.PortraitLayout, stored: null)))
+                    || Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(read.Manifest.Panel.PortraitLayout, stored: null)
+                    || Nexus.Service.Profiles.PresetDeckBundle.IntroducesOsTouching(read.Manifest)))
             {
                 return RemoteAssistRequest.RefuseOsAction();
             }
 
-            Nexus.Service.Profiles.PresetPackage.RestorePanelBgAssets(bgLibrary, id, read.PanelBgAssets);
-
-            var result = registry.ImportPreset(id, read.Manifest!.Panel!, read.Manifest.Name, out var capped);
+            var panel = read.Manifest!.Panel!;
+            var isListed = listed.Snapshot();
+            if (DeckImportPrivilege.Check(ctx, tokens,
+                    Nexus.Service.Profiles.PresetDeckBundle.PrivilegedActions(read.Manifest, [panel.Layout, panel.PortraitLayout], isListed),
+                    out var dropPrivileged) is { } refusal)
+            {
+                return refusal;
+            }
+            if (dropPrivileged)
+            {
+                Nexus.Service.Deck.DeckLayoutPolicy.StripPrivileged(panel.Layout, isListed);
+                Nexus.Service.Deck.DeckLayoutPolicy.StripPrivileged(panel.PortraitLayout, isListed);
+            }
+            Nexus.Service.Profiles.PresetPackage.RestorePanelBgAssets(bgLibrary, id, read.PanelBgAssets, panel);
+            Nexus.Service.Profiles.PresetPackage.RestoreDeckImages(images, read.DeckImages);
+            var deckAdded = false;
+            var result = registry.ImportPreset(id, panel, read.Manifest.Name, out var capped, ctx.Request.Query["liveName"].ToString(),
+                s => deckAdded = Nexus.Service.Profiles.PresetDeckBundle.Restore(
+                    s, read.Manifest, [panel.Layout, panel.PortraitLayout], dropPrivileged, isListed));
+            if (deckAdded)
+            {
+                DeckRoutes.BroadcastPresetsChanged(hub, store);
+            }
             if (capped)
                 return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
             if (result is null)

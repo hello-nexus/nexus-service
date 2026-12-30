@@ -1029,12 +1029,12 @@ public sealed class LightingSettings : System.Text.Json.Serialization.IJsonOnDes
     /// <summary>When true, BeatsProvider runs audio capture + spectrum analysis and
     /// publishes to AudioState so shaders react via the u_audio* uniforms.</summary>
     public bool MusicReactive { get; set; } = InstallDefaults.Lighting.MusicReactive;
-    /// <summary>Render endpoint the Windows loopback captures; empty follows the
-    /// system default. An unplugged pick falls back to the default until it returns.</summary>
+    /// <summary>Device audio-reactive capture listens to (Windows endpoint id, Linux
+    /// sink/source name); empty follows the system default. An unplugged pick falls back to the default until it returns.</summary>
     public string AudioOutputDeviceId { get; set; } = "";
     /// <summary>Name captured with the pick, shown while the device is unplugged.</summary>
     public string AudioOutputDeviceName { get; set; } = "";
-    /// <summary>"output" or "input"; empty means "output". Windows capture only.</summary>
+    /// <summary>"output" or "input"; empty means "output". Windows and Linux capture.</summary>
     public string AudioOutputDeviceDirection { get; set; } = "";
     /// <summary>Post-process applied to the Screen Mirror frame stream (hue / colorize / saturation / contrast). Persists across sessions so the user's tweak survives a service restart.</summary>
     public PostProcessSettings ScreenEffect { get; set; } = new();

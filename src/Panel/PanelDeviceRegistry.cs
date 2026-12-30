@@ -4,6 +4,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Persistence;
+using Nexus.Service.Profiles;
 using Nexus.Service.Peripherals.Nzxt;
 using Nexus.Service.Platform;
 using Nexus.Service.Platform.Displays;
@@ -916,7 +917,8 @@ public sealed class PanelDeviceRegistry
             if (!PanelRotation.IsFirmwareRotatedFamily(record.Capabilities?.Family)
                 && PanelRotation.TryResolve(record, patch, out var rotation) && rotation is { } turn)
             {
-                record.Rotation = turn == 0 ? null : turn;
+                // Null follows the glass's default, so a turn away from it is stored even when it is 0.
+                record.Rotation = turn == PanelRotation.DefaultFor(record.Capabilities) ? null : turn;
                 record.Flip180 = null;
                 record.Portrait = null;
             }
@@ -1210,8 +1212,7 @@ public sealed class PanelDeviceRegistry
                 hitCap = true;
                 return;
             }
-            // With no preset active, fresh would discard the only copy of the live layout.
-            var useStarter = fresh && record.Presets.Exists(p => p.Id == record.ActivePresetId);
+            var useStarter = PresetListRules.StartsFresh(fresh, PanelPresets.HasActive(record));
             PanelPresets.CaptureActive(record);
             // A fresh preset takes the starter layout a new panel of this surface gets and keeps the rest of the personalization; the live record follows so the next switch-away capture does not write the old layout back.
             if (useStarter)
@@ -1221,12 +1222,11 @@ public sealed class PanelDeviceRegistry
                         ?? PanelLayoutDefaults.ForSurface(record.Capabilities?.Surface ?? PanelSurfaces.Y70),
                     record.Id);
                 PanelLayoutSlots.ClearPortraitSlot(record);
+                // A skin is a stock default too: a fresh preset starts without one.
+                record.Skin = null;
+                record.SkinOverrides = null;
             }
-            var preset = new PanelPreset { Id = Guid.NewGuid().ToString("n"), Name = name };
-            PanelPresets.Copy(record, preset);
-            PanelPresets.Stamp(record, preset);
-            record.Presets.Add(preset);
-            record.ActivePresetId = preset.Id;
+            PanelPresets.SaveLive(record, name);
             result = PanelPresets.ToResponse(record);
         });
         capped = hitCap;
@@ -1259,9 +1259,23 @@ public sealed class PanelDeviceRegistry
         {
             if (!s.PanelDevices.TryGetValue(id, out var record))
                 return;
-            record.Presets?.RemoveAll(p => p.Id == presetId);
+            var index = record.Presets?.FindIndex(p => p.Id == presetId) ?? -1;
+            if (index < 0)
+            {
+                result = PanelPresets.ToResponse(record);
+                return;
+            }
+            record.Presets!.RemoveAt(index);
             if (record.ActivePresetId == presetId)
+            {
                 record.ActivePresetId = null;
+                var nextIndex = PresetListRules.NextAfterDelete(index, record.Presets.Count);
+                if (nextIndex >= 0)
+                {
+                    PanelPresets.Copy(record.Presets[nextIndex], record, toLive: true);
+                    record.ActivePresetId = record.Presets[nextIndex].Id;
+                }
+            }
             result = PanelPresets.ToResponse(record);
         });
         return result;
@@ -1313,8 +1327,8 @@ public sealed class PanelDeviceRegistry
         return snapshot;
     }
 
-    /// <summary>Adds an imported preset (deduping its name on clash), activates it, and returns the updated list.</summary>
-    public PanelPresetsResponse? ImportPreset(string id, PanelPreset imported, string name, out bool capped)
+    /// <summary>Adds an imported preset (deduping its name on clash), activates it, and returns the updated list. <paramref name="onAccepted"/> runs in the same settings update, only when the import goes ahead.</summary>
+    public PanelPresetsResponse? ImportPreset(string id, PanelPreset imported, string name, out bool capped, string? liveName = null, Action<NexusSettings>? onAccepted = null)
     {
         PanelPresetsResponse? result = null;
         var hitCap = false;
@@ -1325,12 +1339,14 @@ public sealed class PanelDeviceRegistry
                 return;
             }
             record.Presets ??= new List<PanelPreset>();
-            if (record.Presets.Count >= PanelPresets.Cap)
+            if (!PresetListRules.Fits(record.Presets.Count, PanelPresets.HasActive(record), PanelPresets.Cap))
             {
                 hitCap = true;
                 return;
             }
+            onAccepted?.Invoke(s);
             PanelPresets.CaptureActive(record);
+            PresetListRules.SaveLiveIfNone(PanelPresets.HasActive(record), liveName, record.Presets.ConvertAll(p => p.Name), n => PanelPresets.SaveLive(record, n));
             var uniqueName = Nexus.Service.Profiles.PresetPackage.DedupeName(
                 name,
                 record.Presets.Select(p => p.Name),
@@ -1493,7 +1509,7 @@ public sealed class PanelDeviceRegistry
             Capabilities = r.Capabilities,
             LayoutSlots = r.LayoutSlots,
             // A response clone always carries a number and what the glass supports; neither is a user's choice.
-            Rotation = r.Rotation == 0 ? 0 : null,
+            Rotation = r.Rotation == PanelRotation.DefaultFor(r.Capabilities) ? r.Rotation : null,
             SupportedRotations = r.SupportedRotations,
             RenderWidth = r.RenderWidth,
             RenderHeight = r.RenderHeight,

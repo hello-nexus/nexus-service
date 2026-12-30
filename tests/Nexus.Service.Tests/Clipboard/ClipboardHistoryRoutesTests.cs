@@ -96,4 +96,61 @@ public sealed class ClipboardHistoryRoutesTests
         Assert.Equal(200, clearStatus);
         Assert.Equal(0, clearBody.GetProperty("items").GetArrayLength());
     }
+
+    private sealed class FakeClipboardProvider(bool ok) : Nexus.Service.Platform.Clipboard.IClipboardProvider
+    {
+        public List<string> Set { get; } = new();
+
+        public bool SetText(string text)
+        {
+            Set.Add(text);
+            return ok;
+        }
+    }
+
+    [Fact]
+    public async Task SetText_WritesTheTextToThePcClipboard()
+    {
+        var clipboard = new FakeClipboardProvider(ok: true);
+
+        var (status, body) = await Run(ClipboardHistoryRoutes.SetText("-1234.5", clipboard));
+
+        Assert.Equal(200, status);
+        Assert.False(body.GetProperty("error").GetBoolean());
+        Assert.Equal(new[] { "-1234.5" }, clipboard.Set);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task SetText_RefusesEmptyText(string? text)
+    {
+        var clipboard = new FakeClipboardProvider(ok: true);
+
+        var (status, body) = await Run(ClipboardHistoryRoutes.SetText(text, clipboard));
+
+        Assert.Equal(400, status);
+        Assert.True(body.GetProperty("error").GetBoolean());
+        Assert.Empty(clipboard.Set);
+    }
+
+    [Fact]
+    public async Task SetText_RefusesTextOverTheCap()
+    {
+        var clipboard = new FakeClipboardProvider(ok: true);
+
+        var (status, _) = await Run(ClipboardHistoryRoutes.SetText(new string('1', ClipboardHistoryRoutes.MaxTextChars + 1), clipboard));
+
+        Assert.Equal(400, status);
+        Assert.Empty(clipboard.Set);
+    }
+
+    [Fact]
+    public async Task SetText_ReportsAnUnavailableClipboard()
+    {
+        var (status, body) = await Run(ClipboardHistoryRoutes.SetText("1", new FakeClipboardProvider(ok: false)));
+
+        Assert.Equal(503, status);
+        Assert.True(body.GetProperty("error").GetBoolean());
+    }
 }
