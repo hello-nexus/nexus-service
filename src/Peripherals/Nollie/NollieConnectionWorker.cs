@@ -32,6 +32,8 @@ public sealed class NollieConnectionWorker : BackgroundService
     private const int DefaultChannelLedCount = 60;
 
     private readonly IHidEnumerator _hid;
+    private readonly INollieSerialPorts _serialPorts;
+    private readonly HashSet<string> _warnedOpen = new(StringComparer.OrdinalIgnoreCase);
     private readonly NollieHub _hub;
     private readonly NollieLightingDeviceProvider _lighting;
     private readonly DeviceControlGate _gate;
@@ -49,10 +51,11 @@ public sealed class NollieConnectionWorker : BackgroundService
     /// <summary>The Nollie devnodes present at the last reconcile that left every board attached; null forces the next poll to reconcile.</summary>
     private string? _settledBus;
 
-    public NollieConnectionWorker(IHidEnumerator hid, NollieHub hub, NollieLightingDeviceProvider lighting, DeviceControlGate gate, IConfigStore store, HardwarePresence presence, Func<long>? clock = null, Nexus.Service.Lifecycle.FeatureGates? gates = null)
+    public NollieConnectionWorker(IHidEnumerator hid, NollieHub hub, NollieLightingDeviceProvider lighting, DeviceControlGate gate, IConfigStore store, HardwarePresence presence, Func<long>? clock = null, Nexus.Service.Lifecycle.FeatureGates? gates = null, INollieSerialPorts? serialPorts = null)
     {
         _gates = gates ?? Nexus.Service.Lifecycle.FeatureGates.AllEnabled;
         _hid = hid;
+        _serialPorts = serialPorts ?? new NollieSerialPorts();
         _hub = hub;
         _lighting = lighting;
         _gate = gate;
@@ -240,6 +243,11 @@ public sealed class NollieConnectionWorker : BackgroundService
         foreach (var (vid, pid) in ids)
         {
             var spec = NollieProtocol.Lookup(vid, pid)!;
+            if (spec.Transport == NollieTransport.Serial)
+            {
+                if (!ReconcileSerial(spec, livePaths, ref changed)) settled = false;
+                continue;
+            }
             // The USB devnode can land before its HID interface does.
             var matched = false;
             foreach (var info in _hid.Find(vid, pid))
@@ -298,6 +306,56 @@ public sealed class NollieConnectionWorker : BackgroundService
         }
 
         return changed;
+    }
+
+    /// <summary>
+    /// Attaches the NollieOS 3 boards of one model by their CDC serial ports.
+    /// False while one is unattached: no port yet (the devnode can land
+    /// before the serial function), or a port that would not open.
+    /// </summary>
+    private bool ReconcileSerial(NollieDevice spec, HashSet<string> livePaths, ref bool changed)
+    {
+        var ports = _serialPorts.Find(spec.VendorId, spec.ProductId);
+        if (ports.Count == 0) return false;
+        var settled = true;
+        foreach (var found in ports)
+        {
+            livePaths.Add(found.PortName);
+            if (_hub.HasPath(found.PortName)) continue;
+
+            var link = _serialPorts.Open(found with { Serial = HidSerialCasing(spec, found.Serial) });
+            if (link is null)
+            {
+                settled = false;
+                if (_warnedOpen.Add(found.PortName))
+                {
+                    ServiceLog.Warn($"[nollie] {spec.Name} on {found.PortName} could not be opened (in use by another program?); retrying");
+                }
+                continue;
+            }
+            _warnedOpen.Remove(found.PortName);
+            Attach(new NollieController(link, spec));
+            changed = true;
+        }
+        return settled;
+    }
+
+    /// <summary>
+    /// The serial exactly as the board's HID interface reports it, which is
+    /// what earlier firmware's card ids were built from; a PnP instance id
+    /// tail can differ from it in case.
+    /// </summary>
+    private string HidSerialCasing(NollieDevice spec, string serial)
+    {
+        if (serial.Length == 0) return serial;
+        foreach (var info in _hid.Find(spec.VendorId, spec.ProductId))
+        {
+            if (info.Serial is { Length: > 0 } hidSerial && string.Equals(hidSerial, serial, StringComparison.OrdinalIgnoreCase))
+            {
+                return hidSerial;
+            }
+        }
+        return serial;
     }
 
     /// <summary>Everything a newly present board gets: its persisted-state cleanup, port seeds and standalone settings.</summary>

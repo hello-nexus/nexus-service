@@ -1,30 +1,58 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using Nexus.Service.Peripherals.Hid;
 
 namespace Nexus.Service.Peripherals.Nollie;
 
-/// <summary>One attached controller; owns its HID handle and a scratch report buffer so writes never allocate on the 30 Hz path.</summary>
+/// <summary>One attached controller; owns its link and scratch buffers so writes never allocate on the 30 Hz path.</summary>
 public sealed class NollieController : IDisposable
 {
     private readonly object _lock = new();
     private readonly byte[] _report;
-    private IHidDevice? _device;
+    private INollieLink? _device;
     private int _consecutiveWriteFailures;
     private bool _disposed;
     private bool _released;
 
+    // Serial transport only: the frame SendChannel fills, and its pacing.
+    private readonly byte[] _serialFrame = Array.Empty<byte>();
+    private int _serialFirstChannelLeds;
+    private bool _serialFrameSent;
+    private long _serialLastFrameAt;
+    private long _serialNextFrameAt;
+    private readonly Func<long> _clock;
+    private readonly Action<TimeSpan> _sleep;
+
     public NollieController(IHidDevice device, NollieDevice spec)
+        : this(new HidNollieLink(device), spec)
+    {
+    }
+
+    /// <param name="clock">Stopwatch ticks; tests pass their own with <paramref name="sleep"/>.</param>
+    public NollieController(INollieLink device, NollieDevice spec, Func<long>? clock = null, Action<TimeSpan>? sleep = null)
     {
         _device = device;
         Spec = spec;
         Serial = device.Serial ?? "";
         Path = device.Path;
         DeviceId = BuildDeviceId(Serial, device.Path);
-        _report = new byte[spec.Transport == NollieTransport.Wide
-            ? NollieProtocol.WideReportSize
-            : NollieProtocol.ChunkedReportSize];
+        _clock = clock ?? Stopwatch.GetTimestamp;
+        _sleep = sleep ?? Thread.Sleep;
+        switch (spec.Transport)
+        {
+            case NollieTransport.Wide:
+                _report = new byte[NollieProtocol.WideReportSize];
+                break;
+            case NollieTransport.Serial:
+                _report = new byte[NollieProtocol.SerialPacketCapacity(spec)];
+                _serialFrame = new byte[NollieProtocol.SerialFrameBytes(spec)];
+                break;
+            default:
+                _report = new byte[NollieProtocol.ChunkedReportSize];
+                break;
+        }
     }
 
     public NollieDevice Spec { get; }
@@ -87,6 +115,14 @@ public sealed class NollieController : IDisposable
         {
             if (_device is null || _released) return false;
 
+            // Buffered; the latch sends the whole frame.
+            if (Spec.Transport == NollieTransport.Serial)
+            {
+                var leds = NollieProtocol.WriteSerialChannel(_serialFrame, Spec, hardwareChannel, rgb);
+                if (hardwareChannel == 0) _serialFirstChannelLeds = leds;
+                return true;
+            }
+
             if (Spec.Transport == NollieTransport.Wide)
             {
                 NollieProtocol.WriteWide(_report, Spec, hardwareChannel, rgb);
@@ -108,16 +144,47 @@ public sealed class NollieController : IDisposable
         }
     }
 
-    /// <summary>Latches a chunked update; the wide transport applies on receipt and takes no latch.</summary>
+    /// <summary>Latches a chunked update, or sends the buffered serial frame; the wide transport applies on receipt and takes no latch.</summary>
     public bool SendLatch()
     {
         lock (_lock)
         {
             if (_device is null || _released || Spec.Transport == NollieTransport.Wide) return false;
+            if (Spec.Transport == NollieTransport.Serial) return SendSerialFrame();
             NollieProtocol.WriteLatch(_report);
             return Write();
         }
     }
+
+    /// <summary>
+    /// One frame on the serial port, sent twice after a pause the board
+    /// spent on its own effects, and never before the board has clocked the
+    /// previous one out (both per NollieCDCController::SendFrame). The buffer
+    /// is blanked after, so a channel the next tick does not send goes dark.
+    /// Caller holds _lock.
+    /// </summary>
+    private bool SendSerialFrame()
+    {
+        var now = _clock();
+        var repeat = !_serialFrameSent || ElapsedMs(_serialLastFrameAt, now) > NollieProtocol.SerialResendAfterMs ? 2 : 1;
+        var length = NollieProtocol.WriteSerialFrame(_report, Spec, _serialFrame, _serialFirstChannelLeds);
+        var wireTicks = NollieProtocol.SerialWireTimeMicros(Spec, _serialFirstChannelLeds) * Stopwatch.Frequency / 1_000_000;
+        var ok = true;
+        for (var i = 0; i < repeat; i++)
+        {
+            var wait = _serialNextFrameAt - _clock();
+            if (wait > 0) _sleep(TimeSpan.FromSeconds((double)wait / Stopwatch.Frequency));
+            _serialNextFrameAt = _clock() + wireTicks;
+            if (!Write(_report.AsSpan(0, length))) ok = false;
+        }
+        _serialLastFrameAt = _clock();
+        _serialFrameSent = true;
+        Array.Clear(_serialFrame);
+        _serialFirstChannelLeds = 0;
+        return ok;
+    }
+
+    private static long ElapsedMs(long from, long to) => (to - from) * 1000 / Stopwatch.Frequency;
 
     /// <summary>
     /// Tells the firmware what to run on its own: a colour to hold, or its
@@ -169,9 +236,12 @@ public sealed class NollieController : IDisposable
     }
 
     // Caller holds _lock.
-    private bool Write()
+    private bool Write() => Write(_report);
+
+    // Caller holds _lock.
+    private bool Write(ReadOnlySpan<byte> data)
     {
-        var ok = _device!.Write(_report);
+        var ok = _device!.Write(data);
         if (ok)
         {
             Volatile.Write(ref _consecutiveWriteFailures, 0);
@@ -213,7 +283,7 @@ public sealed class NollieHub : IDisposable
     /// <summary>Attached controllers. Snapshot array so the 30 Hz writer iterates without holding the lock.</summary>
     public IReadOnlyList<NollieController> Controllers => Volatile.Read(ref _snapshot);
 
-    /// <summary>True when this HID path already backs an attached controller.</summary>
+    /// <summary>True when this HID path or serial port already backs an attached controller.</summary>
     public bool HasPath(string path)
     {
         lock (_lock)
@@ -227,7 +297,7 @@ public sealed class NollieHub : IDisposable
     }
 
     /// <summary>
-    /// Adds a controller. An id already held by a DIFFERENT HID path means two
+    /// Adds a controller. An id already held by a DIFFERENT path means two
     /// units share a serial, so the newcomer falls back to its path-derived id
     /// rather than collapsing both onto one card and re-opening every poll.
     /// </summary>

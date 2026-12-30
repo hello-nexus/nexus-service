@@ -159,6 +159,82 @@ public sealed unsafe class MacUsbEnumerator : IUsbEnumerator
         return result;
     }
 
+    /// <summary>
+    /// Callout devices (/dev/cu.*) of the serial ports whose USB device is
+    /// <paramref name="vendorId"/>:<paramref name="productId"/>, with that
+    /// device's USB Serial Number: each IOSerialBSDClient walked up the
+    /// IOService plane to its IOUSBHostDevice. Read-only.
+    /// </summary>
+    internal static List<(string Port, string Serial)> FindSerialPorts(int vendorId, int productId)
+    {
+        var result = new List<(string, string)>();
+        if (!OperatingSystem.IsMacOS())
+        {
+            return result;
+        }
+        var matching = IOServiceMatching("IOSerialBSDClient");
+        uint iterator;
+        if (matching == IntPtr.Zero || IOServiceGetMatchingServices(0, matching, &iterator) != 0)
+        {
+            return result;
+        }
+        try
+        {
+            for (var service = IOIteratorNext(iterator); service != 0; service = IOIteratorNext(iterator))
+            {
+                try
+                {
+                    var port = StringProperty(service, "IOCalloutDevice");
+                    if (port.Length == 0)
+                    {
+                        continue;
+                    }
+                    var current = service;
+                    var ownsCurrent = false;
+                    for (var depth = 0; depth < 16; depth++)
+                    {
+                        uint parent;
+                        var rc = IORegistryEntryGetParentEntry(current, "IOService", &parent);
+                        if (ownsCurrent)
+                        {
+                            IOObjectRelease(current);
+                            ownsCurrent = false;
+                        }
+                        if (rc != 0)
+                        {
+                            break;
+                        }
+                        current = parent;
+                        ownsCurrent = true;
+                        // The interface above the serial driver carries idVendor/idProduct too; the serial lives on the device.
+                        if (IOObjectConformsTo(current, "IOUSBHostDevice") == 0)
+                        {
+                            continue;
+                        }
+                        if (IntProperty(current, "idVendor") == vendorId && IntProperty(current, "idProduct") == productId)
+                        {
+                            result.Add((port, StringProperty(current, "USB Serial Number")));
+                        }
+                        break;
+                    }
+                    if (ownsCurrent)
+                    {
+                        IOObjectRelease(current);
+                    }
+                }
+                finally
+                {
+                    IOObjectRelease(service);
+                }
+            }
+        }
+        finally
+        {
+            IOObjectRelease(iterator);
+        }
+        return result;
+    }
+
     private static Nexus.Service.Diagnostics.UsbTopologyNode? TopologyNode(uint entry)
     {
         var vid = IntProperty(entry, "idVendor");
@@ -262,6 +338,8 @@ public sealed unsafe class MacUsbEnumerator : IUsbEnumerator
     [System.Runtime.InteropServices.DllImport(IOKit)] private static extern uint IOIteratorNext(uint iterator);
     [System.Runtime.InteropServices.DllImport(IOKit)] private static extern int IOObjectRelease(uint obj);
     [System.Runtime.InteropServices.DllImport(IOKit)] private static extern int IORegistryEntryGetParentEntry(uint entry, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPStr)] string plane, uint* parent);
+    // boolean_t is a 32-bit int.
+    [System.Runtime.InteropServices.DllImport(IOKit)] private static extern int IOObjectConformsTo(uint obj, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPStr)] string className);
     [System.Runtime.InteropServices.DllImport(IOKit)] private static extern IntPtr IORegistryEntryCreateCFProperty(uint entry, IntPtr key, IntPtr allocator, uint options);
     [System.Runtime.InteropServices.DllImport(CoreFoundation)] private static extern IntPtr CFStringCreateWithCString(IntPtr allocator, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPStr)] string str, uint encoding);
     [System.Runtime.InteropServices.DllImport(CoreFoundation)] private static extern void CFRelease(IntPtr cf);

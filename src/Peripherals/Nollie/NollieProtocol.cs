@@ -8,7 +8,7 @@ namespace Nexus.Service.Peripherals.Nollie;
 /// the firmware). Ported from OpenRGB's NollieController, which is
 /// GPL-2.0-or-later and so compatible with this project's AGPL-3.0.
 ///
-/// Two transports, picked by PID:
+/// Three transports, picked by VID/PID:
 ///
 /// <list type="bullet">
 /// <item><b>Wide</b> - one 1025-byte report carries a whole channel. Used by the
@@ -16,6 +16,9 @@ namespace Nexus.Service.Peripherals.Nollie;
 /// <item><b>Chunked</b> - 65-byte reports carrying 21 LEDs each, with the report
 /// id encoding both the chunk number and the channel. Used by everything
 /// else.</item>
+/// <item><b>Serial</b> - NollieOS 3 firmware on the USB CDC serial port: the
+/// chunked reports without the report id, every channel in one frame. Ported
+/// from the fork's NollieCDCController.</item>
 /// </list>
 ///
 /// Colour order is GRB on the wide transport and on the 1/8-channel chunked
@@ -33,6 +36,8 @@ public static class NollieProtocol
     public const int VendorIdLegacy = 0x16D2;
     /// <summary>Original 16/32-channel controllers.</summary>
     public const int VendorIdHighChannel = 0x3061;
+    /// <summary>NollieOS 3 firmware; RGB moves to the CDC serial port, HID interface 2 keeps only the firmware's effect slots.</summary>
+    public const int VendorIdOs3 = 0x3A59;
 
     /// <summary>Vendor HID usage page the RGB interface advertises.</summary>
     public const int VendorUsagePage = 0xFF00;
@@ -105,6 +110,11 @@ public static class NollieProtocol
         new(VendorIdOs2, 0x2A08, "Nollie 8_OS2_1",   8, 126, Identity, NollieTransport.Chunked, 2, ChunkStride: 6),
         new(VendorIdOs2, 0x2C08, "Prism8 8_OS2_1",   8, 126, Identity, NollieTransport.Chunked, 2, ChunkStride: 6),
         new(VendorIdOs2, 0x2A01, "Nollie 1_OS2_1",   1, 630, Identity, NollieTransport.Chunked, 2, ChunkStride: 30),
+
+        // NollieOS 3 on the CDC serial port. The 16/32-channel parts take a
+        // different compact stream and stay with OpenRGB, as do the 8/16 Plus.
+        new(VendorIdOs3, 0x2A08, "Nollie 8CH OS3", 8, 126, Identity, NollieTransport.Serial, -1, ChunkStride: 6),
+        new(VendorIdOs3, 0x2A01, "Nollie 1CH OS3", 1, 630, Identity, NollieTransport.Serial, -1, ChunkStride: 30),
     };
 
     /// <summary>
@@ -346,6 +356,91 @@ public static class NollieProtocol
         }
     }
 
+    // ── Serial (NollieOS 3) ──
+    // 64-byte blocks: [0] block index, [1..63] 21 GRB LEDs of the frame, the
+    // channels laid back to back at MaxLedsPerChannel each; then one block
+    // with [0]=0xFF shows the frame. The 8-channel part takes every block each
+    // frame; the 1-channel part lights as many LEDs as its blocks cover, so
+    // it gets max(21, count). The board goes back to its own effects 3 s
+    // after the last frame.
+
+    /// <summary>Nominal: the board ignores the baud rate. Matches the reference driver.</summary>
+    public const int SerialBaudRate = 115200;
+    public const int SerialBlockSize = 64;
+    private const byte SerialShow = 0xFF;
+
+    /// <summary>Without a frame for this long the board has fallen back to its own effects and drops the first frame back, so that one goes out twice.</summary>
+    public const int SerialResendAfterMs = 2000;
+
+    /// <summary>Bytes of the frame buffer <see cref="WriteSerialChannel"/> fills.</summary>
+    public static int SerialFrameBytes(NollieDevice device) => device.Channels * device.MaxLedsPerChannel * 3;
+
+    /// <summary>Largest packet <see cref="WriteSerialFrame"/> writes: every block plus the show block.</summary>
+    public static int SerialPacketCapacity(NollieDevice device)
+        => (SerialBlocks(device, device.MaxLedsPerChannel) + 1) * SerialBlockSize;
+
+    private static int SerialBlocks(NollieDevice device, int firstChannelLeds)
+    {
+        var leds = device.Channels == 1
+            ? Math.Max(LedsPerChunk, firstChannelLeds)
+            : device.Channels * device.MaxLedsPerChannel;
+        return (leds + LedsPerChunk - 1) / LedsPerChunk;
+    }
+
+    /// <summary>
+    /// Writes one channel into the frame buffer as GRB, clamped to the
+    /// channel's ceiling, and blanks the rest of the channel. Returns the LEDs
+    /// written.
+    /// </summary>
+    public static int WriteSerialChannel(Span<byte> frame, NollieDevice device, int hardwareChannel, ReadOnlySpan<byte> rgb)
+    {
+        if (hardwareChannel < 0 || hardwareChannel >= device.Channels) return 0;
+        var slot = frame.Slice(hardwareChannel * device.MaxLedsPerChannel * 3, device.MaxLedsPerChannel * 3);
+        var leds = Math.Min(rgb.Length / 3, device.MaxLedsPerChannel);
+        for (var i = 0; i < leds; i++)
+        {
+            slot[i * 3]     = rgb[i * 3 + 1]; // G
+            slot[i * 3 + 1] = rgb[i * 3];     // R
+            slot[i * 3 + 2] = rgb[i * 3 + 2]; // B
+        }
+        slot[(leds * 3)..].Clear();
+        return leds;
+    }
+
+    /// <summary>
+    /// Packs the frame buffer into blocks plus the show block. Returns the
+    /// packet length; <paramref name="firstChannelLeds"/> sizes a 1-channel
+    /// frame and is ignored otherwise.
+    /// </summary>
+    public static int WriteSerialFrame(Span<byte> packet, NollieDevice device, ReadOnlySpan<byte> frame, int firstChannelLeds)
+    {
+        var blocks = SerialBlocks(device, firstChannelLeds);
+        var length = (blocks + 1) * SerialBlockSize;
+        packet[..length].Clear();
+        const int blockBytes = LedsPerChunk * 3;
+        for (var block = 0; block < blocks; block++)
+        {
+            var src = block * blockBytes;
+            var size = Math.Min(blockBytes, frame.Length - src);
+            var dst = packet.Slice(block * SerialBlockSize, SerialBlockSize);
+            dst[0] = (byte)block;
+            if (size > 0) frame.Slice(src, size).CopyTo(dst[1..]);
+        }
+        packet[blocks * SerialBlockSize] = SerialShow;
+        return length;
+    }
+
+    /// <summary>Microseconds the board needs to clock a frame out to the LEDs; the next frame waits for it, per the reference driver.</summary>
+    public static int SerialWireTimeMicros(NollieDevice device, int firstChannelLeds)
+    {
+        if (device.Channels == 1)
+        {
+            // 27.84 us per LED of the blocks sent, plus reset.
+            return SerialBlocks(device, firstChannelLeds) * LedsPerChunk * 2784 / 100 + 400;
+        }
+        return device.MaxLedsPerChannel * 30 + 1000;
+    }
+
     /// <summary>Latch report ending a chunked update cycle (report[1]=0xFF).</summary>
     public static void WriteLatch(Span<byte> report)
     {
@@ -379,6 +474,8 @@ public enum NollieTransport
     Wide,
     /// <summary>65-byte reports carrying 21 LEDs each.</summary>
     Chunked,
+    /// <summary>NollieOS 3 CDC serial port: 64-byte blocks, one write per frame.</summary>
+    Serial,
 }
 
 /// <summary>One entry of the supported-controller table.</summary>
@@ -389,7 +486,7 @@ public enum NollieTransport
 /// <param name="MaxLedsPerChannel">Ceiling the firmware accepts on one channel.</param>
 /// <param name="ChannelMap">Card index to hardware channel.</param>
 /// <param name="Transport">Which report shape this controller takes.</param>
-/// <param name="InterfaceNumber">USB interface carrying the RGB endpoint, or -1 when the device is not composite.</param>
+/// <param name="InterfaceNumber">USB interface carrying the HID RGB endpoint, or -1 when the device is not composite or not driven over HID.</param>
 /// <param name="ChunkStride">Multiplier applied to the channel when packing the chunked report id.</param>
 public sealed record NollieDevice(
     int VendorId,
