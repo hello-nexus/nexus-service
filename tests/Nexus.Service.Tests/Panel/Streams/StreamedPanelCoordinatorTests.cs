@@ -498,6 +498,243 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
         Assert.Equal("legacy", Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId);
     }
 
+    private static StreamedPanelDeviceInfo WideScreen(string serial, string family, string name) => new()
+    {
+        Serial = serial,
+        Profile = new StreamedPanelProfile
+        {
+            Kind = family, DisplayName = name, Surface = PanelSurfaces.LcdWide, Family = family, CssWidth = 1280, CssHeight = 440,
+        },
+    };
+
+    private const string KeyboardName = "Keyboard screen";
+    private const string CoolerName = "Cooler screen";
+
+    // The state an allocate that reused records across types left: both serials on one record.
+    private PanelDeviceRecord SharedWideRecord(string name, string stampedFamily)
+    {
+        var shared = _registry.Allocate(name, new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdWide, Family = stampedFamily });
+        _registry.Patch(shared.Id, new PanelDevicePatch { AccentColor = "#abc", ThemeMode = "light" });
+        _store.Save(new Dictionary<string, StreamedPanelRecord>(StringComparer.Ordinal)
+        {
+            ["kb"] = new() { PanelDeviceId = shared.Id, Fps = 24 },
+            ["cooler"] = new() { PanelDeviceId = shared.Id, Fps = 20 },
+        });
+        return shared;
+    }
+
+    private string PanelOf(StreamedPanelCoordinator coordinator, string panelName) =>
+        coordinator.GetAssignments().Assignments.Single(a => _registry.Get(a.PanelDeviceId)!.DisplayName == panelName).PanelDeviceId;
+
+    [Fact]
+    public void Two_screen_types_on_one_surface_connected_together_get_their_own_records_the_second_starting_from_the_first_look()
+    {
+        var keyboard = _registry.Allocate(KeyboardName, new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdWide, Family = "lmk100" });
+        _registry.Patch(keyboard.Id, new PanelDevicePatch { AccentColor = "#abc" });
+        _store.Save(new Dictionary<string, StreamedPanelRecord>(StringComparer.Ordinal) { ["kb"] = new() { PanelDeviceId = keyboard.Id } });
+        _discovery.Devices.Add(WideScreen("kb", "lmk100", KeyboardName));
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+
+        _discovery.Devices.Add(WideScreen("cooler", "arc", CoolerName));
+        coordinator.TickOnce();
+
+        var records = _store.Load();
+        Assert.Equal(keyboard.Id, records["kb"].PanelDeviceId);
+        var cooler = _registry.Get(records["cooler"].PanelDeviceId)!;
+        Assert.NotEqual(keyboard.Id, cooler.Id);
+        Assert.Equal(CoolerName, cooler.DisplayName);
+        Assert.Equal("arc", cooler.Capabilities!.Family);
+        Assert.Equal("#abc", cooler.AccentColor);
+        var kept = _registry.Get(keyboard.Id)!;
+        Assert.Equal(KeyboardName, kept.DisplayName);
+        Assert.Equal("lmk100", kept.Capabilities!.Family);
+        Assert.Equal(2, coordinator.GetAssignments().Assignments.Select(a => a.PanelDeviceId).Distinct().Count());
+    }
+
+    [Fact]
+    public void A_shared_record_splits_when_the_device_it_is_named_for_connects_first()
+    {
+        var shared = SharedWideRecord(KeyboardName, stampedFamily: "arc");
+        _discovery.Devices.Add(WideScreen("kb", "lmk100", KeyboardName));
+        _discovery.Devices.Add(WideScreen("cooler", "arc", CoolerName));
+        var coordinator = Coordinator();
+
+        coordinator.TickOnce();
+
+        var records = _store.Load();
+        Assert.Equal(shared.Id, records["kb"].PanelDeviceId);
+        Assert.Equal(24, records["kb"].Fps);
+        Assert.Equal(20, records["cooler"].Fps);
+        var kept = _registry.Get(shared.Id)!;
+        Assert.Equal(KeyboardName, kept.DisplayName);
+        Assert.Equal("lmk100", kept.Capabilities!.Family);
+        var cooler = _registry.Get(records["cooler"].PanelDeviceId)!;
+        Assert.NotEqual(shared.Id, cooler.Id);
+        Assert.Equal(CoolerName, cooler.DisplayName);
+        Assert.Equal("arc", cooler.Capabilities!.Family);
+        Assert.Equal("#abc", cooler.AccentColor);
+        Assert.Equal("light", cooler.ThemeMode);
+        Assert.Equal(cooler.Id, PanelOf(coordinator, CoolerName));
+        Assert.Equal(shared.Id, PanelOf(coordinator, KeyboardName));
+        Assert.Equal(2, _registry.List().Count);
+    }
+
+    [Fact]
+    public void A_shared_record_splits_when_the_other_device_connects_first_and_the_names_follow_the_devices()
+    {
+        var shared = SharedWideRecord(KeyboardName, stampedFamily: "arc");
+        _discovery.Devices.Add(WideScreen("cooler", "arc", CoolerName));
+        _discovery.Devices.Add(WideScreen("kb", "lmk100", KeyboardName));
+        var coordinator = Coordinator();
+
+        coordinator.TickOnce();
+
+        var records = _store.Load();
+        Assert.Equal(shared.Id, records["cooler"].PanelDeviceId);
+        var kept = _registry.Get(shared.Id)!;
+        Assert.Equal(CoolerName, kept.DisplayName);
+        Assert.Equal("arc", kept.Capabilities!.Family);
+        var keyboard = _registry.Get(records["kb"].PanelDeviceId)!;
+        Assert.NotEqual(shared.Id, keyboard.Id);
+        Assert.Equal(KeyboardName, keyboard.DisplayName);
+        Assert.Equal("lmk100", keyboard.Capabilities!.Family);
+        Assert.Equal("#abc", keyboard.AccentColor);
+        Assert.Equal(2, _registry.List().Count);
+    }
+
+    [Fact]
+    public void A_shared_record_the_user_renamed_stays_with_the_device_already_on_it()
+    {
+        var shared = SharedWideRecord("Desk screen", stampedFamily: "arc");
+        _discovery.Devices.Add(WideScreen("kb", "lmk100", KeyboardName));
+        _discovery.Devices.Add(WideScreen("cooler", "arc", CoolerName));
+        var coordinator = Coordinator();
+
+        coordinator.TickOnce();
+
+        var records = _store.Load();
+        Assert.Equal(shared.Id, records["cooler"].PanelDeviceId);
+        Assert.Equal("Desk screen", _registry.Get(shared.Id)!.DisplayName);
+        var keyboard = _registry.Get(records["kb"].PanelDeviceId)!;
+        Assert.Equal(KeyboardName, keyboard.DisplayName);
+        Assert.Equal("#abc", keyboard.AccentColor);
+    }
+
+    [Fact]
+    public void A_shared_record_splits_on_a_later_reconnect_of_one_device_and_stays_split()
+    {
+        var shared = SharedWideRecord(KeyboardName, stampedFamily: "lmk100");
+        _discovery.Devices.Add(WideScreen("kb", "lmk100", KeyboardName));
+        _discovery.Devices.Add(WideScreen("cooler", "arc", CoolerName));
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+        var first = _store.Load();
+
+        _discovery.Devices.Clear();
+        _nowMs += StreamedPanelCoordinator.DetachLingerMs + 1;
+        coordinator.TickOnce();
+        _discovery.Devices.Add(WideScreen("cooler", "arc", CoolerName));
+        _discovery.Devices.Add(WideScreen("kb", "lmk100", KeyboardName));
+        coordinator.TickOnce();
+
+        var records = _store.Load();
+        Assert.Equal(shared.Id, records["kb"].PanelDeviceId);
+        Assert.NotEqual(shared.Id, records["cooler"].PanelDeviceId);
+        Assert.Equal(first["cooler"].PanelDeviceId, records["cooler"].PanelDeviceId);
+        Assert.Equal(2, _registry.List().Count);
+    }
+
+    [Fact]
+    public void A_cooler_swapped_for_another_type_on_the_same_surface_keeps_the_record_and_its_look()
+    {
+        var old = _registry.Allocate(KeyboardName, new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdWide, Family = "lmk100" });
+        _registry.Patch(old.Id, new PanelDevicePatch { AccentColor = "#abc" });
+        _store.Save(new Dictionary<string, StreamedPanelRecord>(StringComparer.Ordinal) { ["kb"] = new() { PanelDeviceId = old.Id } });
+        _discovery.Devices.Add(WideScreen("cooler", "arc", CoolerName));
+        var coordinator = Coordinator();
+
+        coordinator.TickOnce();
+
+        Assert.Equal(old.Id, Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId);
+        Assert.Equal("#abc", _registry.Get(old.Id)!.AccentColor);
+        Assert.Equal("arc", _registry.Get(old.Id)!.Capabilities!.Family);
+        Assert.Single(_registry.List());
+    }
+
+    [Fact]
+    public void A_cooler_swapped_back_alone_takes_its_record_back_without_a_new_one()
+    {
+        var old = _registry.Allocate(KeyboardName, new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdWide, Family = "lmk100" });
+        _registry.Patch(old.Id, new PanelDevicePatch { AccentColor = "#abc" });
+        _store.Save(new Dictionary<string, StreamedPanelRecord>(StringComparer.Ordinal) { ["kb"] = new() { PanelDeviceId = old.Id } });
+        _discovery.Devices.Add(WideScreen("cooler", "arc", CoolerName));
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+
+        _discovery.Devices.Clear();
+        _nowMs += StreamedPanelCoordinator.DetachLingerMs + 1;
+        coordinator.TickOnce();
+        _discovery.Devices.Add(WideScreen("kb", "lmk100", KeyboardName));
+        coordinator.TickOnce();
+
+        Assert.Equal(old.Id, Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId);
+        Assert.Equal("#abc", _registry.Get(old.Id)!.AccentColor);
+        Assert.Equal("lmk100", _registry.Get(old.Id)!.Capabilities!.Family);
+        Assert.Single(_registry.List());
+    }
+
+    [Fact]
+    public void A_screen_of_the_same_type_under_a_new_serial_still_reuses_the_record_while_the_old_serial_lingers()
+    {
+        var record = _registry.Allocate(CoolerName, new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdWide, Family = "arc" });
+        _store.Save(new Dictionary<string, StreamedPanelRecord>(StringComparer.Ordinal) { ["old"] = new() { PanelDeviceId = record.Id } });
+        _discovery.Devices.Add(WideScreen("old", "arc", CoolerName));
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+
+        _discovery.Devices.Clear();
+        _discovery.Devices.Add(WideScreen("new", "arc", CoolerName));
+        coordinator.TickOnce();
+
+        Assert.Equal(record.Id, _store.Load()["new"].PanelDeviceId);
+        Assert.Single(_registry.List());
+    }
+
+    [Fact]
+    public void A_q60_keeps_its_record_across_a_reconnect()
+    {
+        var q60 = new StreamedPanelDeviceInfo { Serial = "q60", Profile = D213Profiles.Default(D213Profiles.Q60Kind) };
+        _discovery.Devices.Add(q60);
+        var coordinator = Coordinator();
+        coordinator.TickOnce();
+        var id = Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId;
+        _registry.Patch(id, new PanelDevicePatch { AccentColor = "#abc" });
+
+        _discovery.Devices.Clear();
+        _nowMs += StreamedPanelCoordinator.DetachLingerMs + 1;
+        coordinator.TickOnce();
+        _discovery.Devices.Add(q60);
+        coordinator.TickOnce();
+
+        Assert.Equal(id, Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId);
+        Assert.Equal("#abc", _registry.Get(id)!.AccentColor);
+        Assert.Single(_registry.List());
+    }
+
+    [Fact]
+    public void A_q60_under_a_new_serial_reuses_the_q60_record()
+    {
+        var existing = _registry.Allocate("Q60", new PanelDeviceCapabilities { Surface = PanelSurfaces.Q60 });
+        _discovery.Devices.Add(new StreamedPanelDeviceInfo { Serial = "q60-new", Profile = D213Profiles.Default(D213Profiles.Q60Kind) });
+        var coordinator = Coordinator();
+
+        coordinator.TickOnce();
+
+        Assert.Equal(existing.Id, Assert.Single(coordinator.GetAssignments().Assignments).PanelDeviceId);
+        Assert.Single(_registry.List());
+    }
+
     [Fact]
     public void A_new_panel_of_ordinary_shape_keeps_the_client_seed()
     {

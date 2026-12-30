@@ -109,6 +109,70 @@ public sealed class PanelDeviceRegistryTests : IDisposable
         Assert.Equal(legacy.Id, again.Id);
     }
 
+    private static PanelDeviceCapabilities Wide(string family) => new() { Surface = PanelSurfaces.LcdWide, Family = family, SupportsPortrait = true };
+
+    [Fact]
+    public void Allocate_KeepApart_MintsARecordOfItsOwnStartingFromTheCandidatesLook()
+    {
+        var shown = _registry.Allocate("Keyboard screen", Wide("lmk100"));
+        var layout = new PanelLayoutDto { Pages = [new PanelPageDto { Id = "p1", Widgets = [new PanelWidgetDto { Id = "w1", Type = "clock", Size = "2x2" }] }] };
+        _registry.Patch(shown.Id, new PanelDevicePatch { AccentColor = "#abc", ThemeMode = "light", Layout = layout, LcdBrightness = 40 });
+        _registry.CreatePreset(shown.Id, "Desk", out _);
+
+        var apart = _registry.Allocate("Cooler screen", Wide("arc"), keepApart: _ => true);
+
+        Assert.NotEqual(shown.Id, apart.Id);
+        Assert.Equal("Cooler screen", apart.DisplayName);
+        Assert.Equal("arc", apart.Capabilities!.Family);
+        Assert.Equal("#abc", apart.AccentColor);
+        Assert.Equal("light", apart.ThemeMode);
+        Assert.Equal("w1", Assert.Single(Assert.Single(apart.Layout!.Pages).Widgets).Id);
+        Assert.Equal("Desk", Assert.Single(_registry.ListPresets(apart.Id)!.Presets).Name);
+        // Hardware settings belong to the glass, not the look.
+        Assert.Null(apart.LcdBrightness);
+        var kept = _registry.Get(shown.Id)!;
+        Assert.Equal("Keyboard screen", kept.DisplayName);
+        Assert.Equal("lmk100", kept.Capabilities!.Family);
+        Assert.Equal(40, kept.LcdBrightness);
+
+        _registry.Patch(apart.Id, new PanelDevicePatch { AccentColor = "#def" });
+        _registry.RenamePreset(apart.Id, _registry.ListPresets(apart.Id)!.Presets[0].Id, "Game");
+        Assert.Equal("#abc", _registry.Get(shown.Id)!.AccentColor);
+        Assert.Equal("Desk", Assert.Single(_registry.ListPresets(shown.Id)!.Presets).Name);
+    }
+
+    [Fact]
+    public void Allocate_KeepApartFalse_ReusesTheRecordAsBefore()
+    {
+        var first = _registry.Allocate("Old cooler", Wide("arc"));
+        _registry.Patch(first.Id, new PanelDevicePatch { AccentColor = "#abc" });
+
+        var swapped = _registry.Allocate("New cooler", Wide("zmatrices-lcd"), keepApart: _ => false);
+
+        Assert.Equal(first.Id, swapped.Id);
+        Assert.Equal("#abc", swapped.AccentColor);
+        Assert.Equal("zmatrices-lcd", swapped.Capabilities!.Family);
+        Assert.Single(_registry.List());
+    }
+
+    [Fact]
+    public void SplitOff_CopiesTheLookUnderTheNewName_AndRaisesRecordCreated()
+    {
+        var source = _registry.Allocate("Keyboard screen", Wide("lmk100"));
+        _registry.Patch(source.Id, new PanelDevicePatch { BackgroundColor = "#123456" });
+        var created = new List<string>();
+        _registry.RecordCreated += r => created.Add(r.Id);
+
+        var split = _registry.SplitOff(source.Id, "Cooler screen", Wide("arc"))!;
+
+        Assert.NotEqual(source.Id, split.Id);
+        Assert.Equal("Cooler screen", split.DisplayName);
+        Assert.Equal("#123456", split.BackgroundColor);
+        Assert.Equal(new[] { split.Id }, created);
+        Assert.Equal(2, _registry.List().Count);
+        Assert.Null(_registry.SplitOff("missing", "x", Wide("arc")));
+    }
+
     [Fact]
     public void Allocate_Phone_DoesNotDedup()
     {

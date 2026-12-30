@@ -1118,9 +1118,10 @@ public sealed class StreamedPanelCoordinator : BackgroundService
         }
         if (records.TryGetValue(info.Serial, out var rec)
             && !string.IsNullOrEmpty(rec.PanelDeviceId)
-            && _registry.Get(rec.PanelDeviceId) is not null
+            && _registry.Get(rec.PanelDeviceId) is { } current
             && !(info.Profile.MultiInstance && HeldByAnotherSession(rec.PanelDeviceId, info.Serial)))
         {
+            SplitFromOtherType(records, info, rec, current);
             // Re-stamp: the driver can report a different surface than it did when the
             // record was minted (a Thermalright splits square from wide by model), and a
             // reused record would otherwise keep the old one for the life of the install.
@@ -1143,10 +1144,12 @@ public sealed class StreamedPanelCoordinator : BackgroundService
 
         // A multi-screen device's screens never share a record, nor lend one to another panel.
         var multiInstanceIds = records.Values.Where(r => r.MultiInstance).Select(r => r.PanelDeviceId).ToHashSet(StringComparer.Ordinal);
+        var shownElsewhere = PanelsShownByOthers(info.Serial);
         var record = _registry.Allocate(
             info.Profile.DisplayName,
             info.Profile.BuildCapabilities(),
-            info.Profile.MultiInstance ? _ => false : candidate => !multiInstanceIds.Contains(candidate.Id));
+            info.Profile.MultiInstance ? _ => false : candidate => !multiInstanceIds.Contains(candidate.Id),
+            candidate => shownElsewhere.ContainsKey(candidate.Id) && OtherType(candidate.Capabilities?.Family, info.Profile.Family));
         if (IsStrip(info.Profile) && _registry.Get(record.Id)?.Layout is null)
         {
             _registry.Patch(record.Id, new PanelDevicePatch { Layout = PanelLayoutDefaults.ForStrip(info.Profile.Surface) });
@@ -1228,6 +1231,75 @@ public sealed class StreamedPanelCoordinator : BackgroundService
             ServiceLog.Warn($"[streamed-panel] customized check failed for '{panelId}': {ex.GetType().Name}: {ex.Message}");
             return true;
         }
+    }
+
+    /// <summary>
+    /// A record that other serials also point at while it carries another device type's stamp (an allocate that
+    /// reused it across types left both on it) is split: the device the record is named for keeps it, unless the
+    /// other device is showing it now; the device that leaves gets its own record with the shared look. The device
+    /// that keeps the record keeps its id, so saved profiles still pair with it.
+    /// </summary>
+    private void SplitFromOtherType(Dictionary<string, StreamedPanelRecord> records, StreamedPanelDeviceInfo info, StreamedPanelRecord rec, PanelDeviceRecord current)
+    {
+        var stamped = current.Capabilities?.Family;
+        if (!OtherType(stamped, info.Profile.Family))
+        {
+            return;
+        }
+        var others = records
+            .Where(p => !string.Equals(p.Key, info.Serial, StringComparison.Ordinal) && string.Equals(p.Value.PanelDeviceId, current.Id, StringComparison.Ordinal))
+            .Select(p => p.Value)
+            .ToList();
+        if (others.Count == 0)
+        {
+            return;
+        }
+        PanelsShownByOthers(info.Serial).TryGetValue(current.Id, out var liveName);
+        var namedForThis = string.Equals(current.DisplayName, info.Profile.DisplayName.Trim(), StringComparison.Ordinal);
+        if (namedForThis && liveName is null)
+        {
+            // The other device allocates again on its next connect, apart from this one while both are connected.
+            foreach (var other in others)
+            {
+                other.PanelDeviceId = "";
+            }
+            _store.Save(records);
+            ServiceLog.Info($"[streamed-panel] record {current.Id} kept by serial={info.Serial}; {others.Count} other serial(s) of type '{stamped}' re-allocate");
+            return;
+        }
+        var split = _registry.SplitOff(current.Id, info.Profile.DisplayName, info.Profile.BuildCapabilities());
+        if (split is null)
+        {
+            return;
+        }
+        if (namedForThis)
+        {
+            _registry.Patch(current.Id, new PanelDevicePatch { DisplayName = liveName });
+        }
+        rec.PanelDeviceId = split.Id;
+        _store.Save(records);
+        ServiceLog.Info($"[streamed-panel] serial={info.Serial} split from record {current.Id} (type '{stamped}') to {split.Id}");
+    }
+
+    /// <summary>Two driver families that are both known and differ; a record stamped by no family matches any device.</summary>
+    internal static bool OtherType(string? recordFamily, string? family) =>
+        recordFamily is not null && family is not null && !string.Equals(recordFamily, family, StringComparison.Ordinal);
+
+    /// <summary>Panel record id -> profile name of each live session of another serial.</summary>
+    private Dictionary<string, string> PanelsShownByOthers(string serial)
+    {
+        var shown = new Dictionary<string, string>(StringComparer.Ordinal);
+        lock (_lock)
+        {
+            foreach (var ds in _bySerial.Values)
+            {
+                if (!string.Equals(ds.Info.Serial, serial, StringComparison.Ordinal))
+                {
+                    shown.TryAdd(ds.Session.PanelDeviceId, ds.Info.Profile.DisplayName);
+                }
+            }
+        }
+        return shown;
     }
 
     /// <summary>
