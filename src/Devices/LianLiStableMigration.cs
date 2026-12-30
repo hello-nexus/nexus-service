@@ -21,7 +21,7 @@ public static class LianLiStableMigration
     internal static readonly string[] Handlers =
     {
         "lianli", "lianli-tl", "lianli-wireless", "lianli-flex", "lianli-aio",
-        "lianli-hydroshift-lcd", "lianli-galahad2-lcd", "lianli-screen88", "lianli-hydroshift2",
+        "lianli-hydroshift-lcd", "lianli-galahad2-lcd", "lianli-screen88", "lianli-screen92", "lianli-hydroshift2",
         "lianli-hydroshift2-curve", "lianli-edge-hub-adv",
     };
 
