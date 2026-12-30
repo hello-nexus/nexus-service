@@ -77,17 +77,23 @@ public static class PresetDeckBundle
     public static bool IntroducesOsTouching(PresetPackageManifest manifest) =>
         (manifest.DeckPresets ?? []).Any(p => DeckActionPolicy.IntroducesOsTouching(p.Deck, stored: null));
 
-    /// <summary>
-    /// Binds the imported layouts' deck widgets to the bundled presets. An identical deck preset is reused,
-    /// and a widget id already showing other keys is replaced in <paramref name="layouts"/> so that deck
-    /// stays as it is. Unless <paramref name="allowPrivileged"/>, a new preset loses the privileged actions
-    /// no local deck already holds. True when a deck preset was added.
-    /// </summary>
+    /// <summary>Every privileged action an import of this package would bring in.</summary>
+    public static IEnumerable<DeckAction> PrivilegedActions(
+        PresetPackageManifest manifest,
+        IReadOnlyList<PanelLayoutDto?> layouts,
+        Func<string, bool>? isListed) =>
+        layouts
+            .SelectMany(l => DeckLayoutPolicy.PrivilegedActions(l, isListed))
+            .Concat((manifest.DeckPresets ?? [])
+                .Where(p => p?.Deck?.Pages is not null)
+                .SelectMany(p => DeckLayoutPolicy.PrivilegedActions(p.Deck, isListed)));
+
+    /// <summary>Binds the imported layouts' deck widgets to the bundled presets, renaming a widget id that already shows other keys; true when a preset was added.</summary>
     public static bool Restore(
         NexusSettings doc,
         PresetPackageManifest manifest,
         IReadOnlyList<PanelLayoutDto?> layouts,
-        bool allowPrivileged,
+        bool dropPrivileged,
         Func<string, bool>? isListed)
     {
         if (manifest.DeckBindings is null || manifest.DeckPresets is null)
@@ -99,10 +105,6 @@ public static class PresetDeckBundle
             .Where(p => p?.Deck?.Pages is not null)
             .GroupBy(p => p.Id, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-        var held = settings.Presets
-            .SelectMany(p => DeckLayoutPolicy.PrivilegedActions(p.Deck, isListed))
-            .Select(a => JsonSerializer.Serialize(a, AppJsonContext.Default.DeckAction))
-            .ToHashSet(StringComparer.Ordinal);
         var added = false;
 
         foreach (var binding in manifest.DeckBindings)
@@ -117,6 +119,10 @@ public static class PresetDeckBundle
             var deck = DeckConfigNavigation.DeepCopyConfig(source.Deck);
             DeckPlatformKeys.ApplyHost(deck, OperatingSystem.IsMacOS());
             DeckPanelPageTargets.ClearDuplicates(deck);
+            if (dropPrivileged)
+            {
+                DeckLayoutPolicy.StripPrivileged(deck, isListed);
+            }
 
             var current = DeckInstanceResolver.ResolveActivePreset(settings, DeckInstanceResolver.WidgetInstanceId(binding.WidgetId));
             if (current is not null && Matches(current, cols, rows, deck))
@@ -126,33 +132,25 @@ public static class PresetDeckBundle
             var local = settings.Presets.Find(p => Matches(p, cols, rows, deck));
             if (local is null)
             {
-                if (!allowPrivileged)
+                if (settings.Presets.Count >= DeckRoutes.PresetCap)
                 {
-                    StripPrivileged(deck, held, isListed);
-                    local = settings.Presets.Find(p => Matches(p, cols, rows, deck));
+                    ServiceLog.Warn($"[preset] deck '{source.Name}' not restored: the deck preset cap is reached");
+                    continue;
                 }
-                if (local is null)
+                local = new DeckPreset
                 {
-                    if (settings.Presets.Count >= DeckRoutes.PresetCap)
-                    {
-                        ServiceLog.Warn($"[preset] deck '{source.Name}' not restored: the deck preset cap is reached");
-                        continue;
-                    }
-                    local = new DeckPreset
-                    {
-                        Id = DeckModesMigration.NewPresetId(),
-                        Name = PresetPackage.DedupeName(source.Name, settings.Presets.Select(p => p.Name), maxLength: 20),
-                        Cols = cols,
-                        Rows = rows,
-                        Deck = deck,
-                        TemplateId = source.TemplateId,
-                        Author = source.Author,
-                        Version = source.Version,
-                        Description = source.Description,
-                    };
-                    settings.Presets.Add(local);
-                    added = true;
-                }
+                    Id = DeckModesMigration.NewPresetId(),
+                    Name = PresetPackage.DedupeName(source.Name, settings.Presets.Select(p => p.Name), maxLength: 20),
+                    Cols = cols,
+                    Rows = rows,
+                    Deck = deck,
+                    TemplateId = source.TemplateId,
+                    Author = source.Author,
+                    Version = source.Version,
+                    Description = source.Description,
+                };
+                settings.Presets.Add(local);
+                added = true;
             }
 
             if (ReferenceEquals(current, local))
@@ -191,43 +189,4 @@ public static class PresetDeckBundle
         && preset.Rows == rows
         && JsonSerializer.Serialize(preset.Deck, PersistenceJsonContext.Default.DeckConfig)
             == JsonSerializer.Serialize(deck, PersistenceJsonContext.Default.DeckConfig);
-
-    private static void StripPrivileged(DeckConfig deck, HashSet<string> held, Func<string, bool>? isListed)
-    {
-        bool Refused(IEnumerable<DeckAction> privileged) =>
-            privileged.Any(a => !held.Contains(JsonSerializer.Serialize(a, AppJsonContext.Default.DeckAction)));
-
-        void Dials(List<DeckDial>? dials)
-        {
-            foreach (var dial in DeckDials.Flatten(dials))
-            {
-                if (Refused(DeckLayoutPolicy.PrivilegedDialActions([dial], isListed)))
-                {
-                    dial.Action = null;
-                }
-            }
-        }
-
-        void Slots(List<DeckSlot> slots)
-        {
-            foreach (var slot in slots)
-            {
-                if (Refused(DeckLayoutPolicy.PrivilegedActions(slot.Action, isListed)))
-                {
-                    slot.Action = null;
-                }
-                if (slot.Folder is not null)
-                {
-                    Slots(slot.Folder.Slots);
-                    Dials(slot.Folder.Dials);
-                }
-            }
-        }
-
-        foreach (var page in deck.Pages)
-        {
-            Slots(page.Slots);
-            Dials(page.Dials);
-        }
-    }
 }

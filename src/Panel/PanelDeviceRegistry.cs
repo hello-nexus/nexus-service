@@ -1327,8 +1327,8 @@ public sealed class PanelDeviceRegistry
         return snapshot;
     }
 
-    /// <summary>Adds an imported preset (deduping its name on clash), activates it, and returns the updated list.</summary>
-    public PanelPresetsResponse? ImportPreset(string id, PanelPreset imported, string name, out bool capped, string? liveName = null)
+    /// <summary>Adds an imported preset (deduping its name on clash), activates it, and returns the updated list. <paramref name="onAccepted"/> runs in the same settings update, only when the import goes ahead.</summary>
+    public PanelPresetsResponse? ImportPreset(string id, PanelPreset imported, string name, out bool capped, string? liveName = null, Action<NexusSettings>? onAccepted = null)
     {
         PanelPresetsResponse? result = null;
         var hitCap = false;
@@ -1344,6 +1344,7 @@ public sealed class PanelDeviceRegistry
                 hitCap = true;
                 return;
             }
+            onAccepted?.Invoke(s);
             PanelPresets.CaptureActive(record);
             PresetListRules.SaveLiveIfNone(PanelPresets.HasActive(record), liveName, record.Presets.ConvertAll(p => p.Name), n => PanelPresets.SaveLive(record, n));
             var uniqueName = Nexus.Service.Profiles.PresetPackage.DedupeName(

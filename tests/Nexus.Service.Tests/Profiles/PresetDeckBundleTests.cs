@@ -75,22 +75,18 @@ public sealed class PresetDeckBundleTests : IDisposable
         Assert.Equal(keyId, restored.Deck.Pages[0].Slots[0].Icon!.Value);
     }
 
-    [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    public void PrivilegedActions_NotHeldLocally_NeedAllowPrivileged(bool allowPrivileged, bool kept)
+    [Fact]
+    public void StripPrivileged_ReachesDecksCarriedInlineByAWidget()
     {
-        var images = Images("src");
-        var source = SettingsWithDeck("w1", images.Store(Png(1))!);
-        source.StreamDeck.Presets[0].Deck.Pages[0].Slots[0].Action = new DeckAction { Type = "hotkey", Keys = "ctrl+c" };
-        var (manifest, layout, _) = Export(PresetPackageKind.Panel, Layout("w1", null), source, images);
-        var target = new NexusSettings();
+        var deck = new DeckConfig { Pages = [new DeckPage { Slots = [new DeckSlot { Label = "K", Action = new DeckAction { Type = "hotkey", Keys = "ctrl+c" } }] }] };
+        var layout = Layout("w1", null);
+        layout.Pages[0].Widgets[0].Config = new() { ["deck"] = System.Text.Json.JsonSerializer.SerializeToElement(deck, Nexus.Service.Serialization.AppJsonContext.Default.DeckConfig) };
 
-        PresetDeckBundle.Restore(target, manifest, [layout], allowPrivileged, null);
+        DeckLayoutPolicy.StripPrivileged(layout, null);
 
-        var slot = target.StreamDeck.Presets.Single().Deck.Pages[0].Slots[0];
-        Assert.Equal(kept, slot.Action is not null);
-        Assert.NotNull(slot.Icon);
+        var slot = DeckLayoutPolicy.ReadDeckConfig(layout.Pages[0].Widgets[0])!.Pages[0].Slots[0];
+        Assert.Null(slot.Action);
+        Assert.Equal("K", slot.Label);
     }
 
     [Fact]

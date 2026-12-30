@@ -110,7 +110,7 @@ public static class DashboardPresetRoutes
         }).LocalhostOnly();
 
         app.MapPost("/dashboard/presets/import", async (HttpContext ctx, IConfigStore store, MultiplexHub hub,
-            Nexus.Service.Deck.DeckImageStore images, Nexus.Service.Deck.ListedAppIds listed) =>
+            Nexus.Service.Deck.DeckImageStore images, Nexus.Service.Deck.ListedAppIds listed, Nexus.Service.Auth.TokenService tokens) =>
         {
             using var body = await PresetPackage.ReadRequestBodyAsync(ctx);
             if (body is null)
@@ -127,8 +127,14 @@ public static class DashboardPresetRoutes
                 return RemoteAssistRequest.RefuseOsAction();
             }
 
+            var layout = read.Manifest!.Dashboard!.Layout;
+            var isListed = listed.Snapshot();
+            if (DeckImportPrivilege.Check(ctx, tokens, PresetDeckBundle.PrivilegedActions(read.Manifest, [layout], isListed), out var dropPrivileged) is { } refusal)
+                return refusal;
+            if (dropPrivileged)
+                Nexus.Service.Deck.DeckLayoutPolicy.StripPrivileged(layout, isListed);
+
             PresetPackage.RestoreDeckImages(images, read.DeckImages);
-            var allowPrivileged = ctx.Request.Query["allowPrivileged"] == "1";
             var deckAdded = false;
             var imported = false;
             DashboardPresetsResponse result = new();
@@ -137,7 +143,7 @@ public static class DashboardPresetRoutes
                 if (DashboardPresets.CanImport(s.Panel))
                 {
                     deckAdded = PresetDeckBundle.Restore(
-                        s, read.Manifest!, [read.Manifest!.Dashboard!.Layout], allowPrivileged, listed.Snapshot());
+                        s, read.Manifest!, [layout], dropPrivileged, isListed);
                 }
                 imported = DashboardPresets.Import(s.Panel, read.Manifest!.Dashboard!, read.Manifest.Name, ctx.Request.Query["liveName"].ToString());
                 result = DashboardPresets.ToResponse(s.Panel);

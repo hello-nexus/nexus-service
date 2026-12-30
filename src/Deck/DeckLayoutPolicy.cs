@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Serialization;
@@ -126,7 +127,7 @@ public static class DeckLayoutPolicy
         }
     }
 
-    internal static IEnumerable<DeckAction> PrivilegedDialActions(List<DeckDial>? dials, Func<string, bool>? isListed)
+    private static IEnumerable<DeckAction> PrivilegedDialActions(List<DeckDial>? dials, Func<string, bool>? isListed)
     {
         foreach (var dialAction in DeckDials.AllActions(dials))
         {
@@ -177,7 +178,7 @@ public static class DeckLayoutPolicy
         }
     }
 
-    internal static IEnumerable<DeckAction> PrivilegedActions(DeckAction? action, Func<string, bool>? isListed)
+    private static IEnumerable<DeckAction> PrivilegedActions(DeckAction? action, Func<string, bool>? isListed)
     {
         if (action is null)
         {
@@ -205,6 +206,68 @@ public static class DeckLayoutPolicy
         foreach (var nested in PrivilegedActions(action.Off, isListed))
         {
             yield return nested;
+        }
+    }
+
+    /// <summary>The stable wire id of a privileged action's kind, as an import confirmation lists it.</summary>
+    public static string PrivilegedKind(DeckAction action) => action.Type switch
+    {
+        "launchApp" => "unlistedApp",
+        "nexus" => "deviceSetting",
+        _ => action.Type,
+    };
+
+    /// <summary>Clears every key and dial action in <paramref name="deck"/> that holds a privileged one; labels and icons stay.</summary>
+    public static void StripPrivileged(DeckConfig deck, Func<string, bool>? isListed)
+    {
+        foreach (var page in deck.Pages)
+        {
+            StripSlots(page.Slots, isListed);
+            StripDials(page.Dials, isListed);
+        }
+    }
+
+    /// <summary><see cref="StripPrivileged(DeckConfig, Func{string, bool}?)"/> over the decks deck widgets carry inline.</summary>
+    public static void StripPrivileged(PanelLayoutDto? layout, Func<string, bool>? isListed)
+    {
+        if (layout is null)
+        {
+            return;
+        }
+        foreach (var widget in layout.AllWidgets())
+        {
+            if (ReadDeckConfig(widget) is { } deck && PrivilegedActions(deck, isListed).Any())
+            {
+                StripPrivileged(deck, isListed);
+                widget.Config![DeckConfigKey] = JsonSerializer.SerializeToElement(deck, AppJsonContext.Default.DeckConfig);
+            }
+        }
+    }
+
+    private static void StripSlots(List<DeckSlot> slots, Func<string, bool>? isListed)
+    {
+        foreach (var slot in slots)
+        {
+            if (PrivilegedActions(slot.Action, isListed).Any())
+            {
+                slot.Action = null;
+            }
+            if (slot.Folder is not null)
+            {
+                StripSlots(slot.Folder.Slots, isListed);
+                StripDials(slot.Folder.Dials, isListed);
+            }
+        }
+    }
+
+    private static void StripDials(List<DeckDial>? dials, Func<string, bool>? isListed)
+    {
+        foreach (var dial in DeckDials.Flatten(dials))
+        {
+            if (PrivilegedDialActions([dial], isListed).Any())
+            {
+                dial.Action = null;
+            }
         }
     }
 

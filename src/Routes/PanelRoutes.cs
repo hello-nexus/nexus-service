@@ -683,7 +683,7 @@ public static class PanelRoutes
         }).LocalhostOnly();
 
         app.MapPost("/panel/devices/{id}/presets/import", async (HttpContext ctx, string id, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary, MultiplexHub hub,
-            Nexus.Service.Persistence.IConfigStore store, Nexus.Service.Deck.DeckImageStore images, Nexus.Service.Deck.ListedAppIds listed) =>
+            Nexus.Service.Persistence.IConfigStore store, Nexus.Service.Deck.DeckImageStore images, Nexus.Service.Deck.ListedAppIds listed, TokenService tokens) =>
         {
             var record = registry.Get(id);
             if (record is null)
@@ -713,18 +713,28 @@ public static class PanelRoutes
             }
 
             var panel = read.Manifest!.Panel!;
+            var isListed = listed.Snapshot();
+            if (DeckImportPrivilege.Check(ctx, tokens,
+                    Nexus.Service.Profiles.PresetDeckBundle.PrivilegedActions(read.Manifest, [panel.Layout, panel.PortraitLayout], isListed),
+                    out var dropPrivileged) is { } refusal)
+            {
+                return refusal;
+            }
+            if (dropPrivileged)
+            {
+                Nexus.Service.Deck.DeckLayoutPolicy.StripPrivileged(panel.Layout, isListed);
+                Nexus.Service.Deck.DeckLayoutPolicy.StripPrivileged(panel.PortraitLayout, isListed);
+            }
             Nexus.Service.Profiles.PresetPackage.RestorePanelBgAssets(bgLibrary, id, read.PanelBgAssets, panel);
             Nexus.Service.Profiles.PresetPackage.RestoreDeckImages(images, read.DeckImages);
-            var allowPrivileged = ctx.Request.Query["allowPrivileged"] == "1";
             var deckAdded = false;
-            store.Update(s => deckAdded = Nexus.Service.Profiles.PresetDeckBundle.Restore(
-                s, read.Manifest, [panel.Layout, panel.PortraitLayout], allowPrivileged, listed.Snapshot()));
+            var result = registry.ImportPreset(id, panel, read.Manifest.Name, out var capped, ctx.Request.Query["liveName"].ToString(),
+                s => deckAdded = Nexus.Service.Profiles.PresetDeckBundle.Restore(
+                    s, read.Manifest, [panel.Layout, panel.PortraitLayout], dropPrivileged, isListed));
             if (deckAdded)
             {
                 DeckRoutes.BroadcastPresetsChanged(hub, store);
             }
-
-            var result = registry.ImportPreset(id, read.Manifest!.Panel!, read.Manifest.Name, out var capped, ctx.Request.Query["liveName"].ToString());
             if (capped)
                 return Results.BadRequest(ApiResponse.Fail(Nexus.Service.Profiles.PresetPackageError.CapReached));
             if (result is null)
