@@ -670,7 +670,7 @@ public static class DeckRoutes
         });
     }
 
-    private static void BroadcastPresetsChanged(MultiplexHub hub, IConfigStore store)
+    internal static void BroadcastPresetsChanged(MultiplexHub hub, IConfigStore store)
     {
         var presets = store.Load().StreamDeck.Presets.Select(ToSummary).ToList();
         PanelTopics.BroadcastDeck(hub, new DeckChangedFrame { Kind = "presets", Presets = presets });

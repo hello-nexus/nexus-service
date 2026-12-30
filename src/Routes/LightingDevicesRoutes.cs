@@ -903,7 +903,7 @@ public static partial class DevicesRoutes
             {
                 return Results.BadRequest(ApiResponse.Fail(read.ErrorCode!));
             }
-            if (Nexus.Service.Profiles.PresetPackage.RestoreLightingMediaAssets(mediaLibrary, read.LightingMediaAssets))
+            if (Nexus.Service.Profiles.PresetPackage.RestoreLightingMediaAssets(mediaLibrary, read.LightingMediaAssets, read.Manifest!.Lighting!))
             {
                 Nexus.Service.Sockets.PanelTopics.BroadcastMediaLibrary(hub);
             }

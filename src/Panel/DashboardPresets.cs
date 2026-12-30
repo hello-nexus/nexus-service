@@ -63,6 +63,10 @@ public static class DashboardPresets
         panel.DashboardActivePresetId = preset.Id;
     }
 
+    /// <summary>Room for an imported preset, plus the live layout's own when no preset is active.</summary>
+    public static bool CanImport(PanelSettings panel) =>
+        PresetListRules.Fits(panel.DashboardPresets?.Count ?? 0, HasActive(panel), Cap);
+
     private static bool HasActive(PanelSettings panel) =>
         panel.DashboardPresets?.Exists(p => p.Id == panel.DashboardActivePresetId) == true;
 
@@ -130,7 +134,7 @@ public static class DashboardPresets
     public static bool Import(PanelSettings panel, DashboardPreset imported, string name, string? liveName = null)
     {
         panel.DashboardPresets ??= new List<DashboardPreset>();
-        if (!PresetListRules.Fits(panel.DashboardPresets.Count, HasActive(panel), Cap))
+        if (!CanImport(panel))
             return false;
         CaptureActive(panel);
         PresetListRules.SaveLiveIfNone(HasActive(panel), liveName, panel.DashboardPresets.ConvertAll(p => p.Name), n => SaveLive(panel, n));
