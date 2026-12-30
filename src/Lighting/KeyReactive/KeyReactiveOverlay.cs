@@ -164,6 +164,7 @@ public sealed class KeyReactiveOverlay
 
     public static bool IsKeyboard(DeviceFrame dev) =>
         dev.Archetype == "keyboard"
+        && !dev.KeyReactionsBlocked
         && dev.LedCount >= KeyReactionCatalog.MinKeyLeds
         && dev.LedU is { } u && dev.LedV is { } v
         && u.Length == dev.LedCount && v.Length == dev.LedCount;

@@ -75,6 +75,8 @@ public sealed class DeviceFrame
     public PreviewLedPosition[]? PreviewLayout { get; set; }
     /// <summary>Semantic device class for effect routing. Null = no archetype, falls back to canvas sampling. Values: "keyboard", "mouse", "mousepad", "headset", "keypad", "chromalink".</summary>
     public string? Archetype { get; set; }
+    /// <summary>True when keystrokes must not light the device (a static-only keyboard): it is not offered key reactions and none are painted on it.</summary>
+    public bool KeyReactionsBlocked { get; set; }
     /// <summary>Physical device that owns this card (the LightingDevice DTO's DeviceId); per-device settings such as key reactions key on it. Null = the card is its own device.</summary>
     public string? DeviceId { get; set; }
     /// <summary>Hardware LED name per LED ("Key: A" on OpenRGB keyboards), null where the board names none. Key reactions resolve presses through it.</summary>

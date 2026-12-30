@@ -188,6 +188,43 @@ public class IbpPeripheralHandlerAndCardTests
     }
 
     [Fact]
+    public void Mek4_takes_no_key_reactions_and_a_stored_one_is_dropped()
+    {
+        var hid = new IbpPeripheralHubTests.ScriptedEnumerator();
+        hid.AddUnit(IbpPeripheralProtocol.Mek4Keyboard, "MEK1");
+        hid.AddUnit(IbpPeripheralProtocol.Mk11Keyboard, "M11");
+        using var hub = new IbpPeripheralHub(hid, matchOnLinux: true);
+        Assert.True(hub.Reconcile(IbpPeripheralHubTests.AllowAll));
+        var mekId = hub.Attached.Single(a => a.Model == IbpPeripheralProtocol.Mek4Keyboard).DeviceId;
+        var mk11Id = hub.Attached.Single(a => a.Model == IbpPeripheralProtocol.Mk11Keyboard).DeviceId;
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Lighting.KeyReactions = new Dictionary<string, KeyReaction>
+        {
+            [mekId] = new() { Enabled = true },
+            [mk11Id] = new() { Enabled = true },
+        });
+        var provider = new IbpPeripheralLightingDeviceProvider(hub, store, new Np50IdentifyTracker());
+
+        provider.GetAll();
+        Assert.Equal(new[] { mk11Id }, store.Load().Lighting.KeyReactions.Keys);
+
+        var frames = provider.BuildFrames(0).ToArray();
+        foreach (var f in frames)
+        {
+            f.LedU = new float[f.LedCount];
+            f.LedV = new float[f.LedCount];
+        }
+        var mek = frames.Single(f => f.DeviceId == mekId);
+        var mk11 = frames.Single(f => f.DeviceId == mk11Id);
+        Assert.Equal("keyboard", mek.Archetype);
+        Assert.True(mek.KeyReactionsBlocked);
+        Assert.False(mk11.KeyReactionsBlocked);
+        Assert.False(Nexus.Service.Lighting.KeyReactive.KeyReactiveOverlay.IsKeyboard(mek));
+        Assert.True(Nexus.Service.Lighting.KeyReactive.KeyReactiveOverlay.IsKeyboard(mk11));
+        Assert.DoesNotContain(Nexus.Service.Lighting.KeyReactive.KeyReactiveOverlay.Keyboards(frames), k => k.Id == mek.Id);
+    }
+
+    [Fact]
     public void Card_honours_persisted_prefs_and_power()
     {
         var unit = new IbpAttachedPeripheral(IbpPeripheralProtocol.Mk9Keyboard, "MK1", "path");

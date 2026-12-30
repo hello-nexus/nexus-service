@@ -59,9 +59,10 @@ public sealed class IbpPeripheralLightingDeviceProvider : ILightingDeviceProvide
         var settings = _store.Load();
         foreach (var unit in attached)
         {
-            if (!unit.Model.RateCapPicker && settings.Devices.LightingMaxRates.ContainsKey(unit.DeviceId))
+            if ((!unit.Model.RateCapPicker && settings.Devices.LightingMaxRates.ContainsKey(unit.DeviceId))
+                || (unit.Model.StaticOnly && settings.Lighting.KeyReactions.ContainsKey(unit.DeviceId)))
             {
-                DropStaleRateCap(unit.DeviceId);
+                DropStaleSettings(unit);
                 settings = _store.Load();
             }
             resp.Devices.AddRange(BuildCards(unit, settings));
@@ -69,14 +70,26 @@ public sealed class IbpPeripheralLightingDeviceProvider : ILightingDeviceProvide
         return resp;
     }
 
-    // A model without the picker has nothing to apply a saved cap.
-    private void DropStaleRateCap(string deviceId) => _store.TryUpdate(s =>
+    // A model without the picker has nothing to apply a saved cap; a static-only one takes no key reactions, and a
+    // stored one would keep the OS key watcher armed.
+    private void DropStaleSettings(IbpAttachedPeripheral unit) => _store.TryUpdate(s =>
     {
-        if (!s.Devices.LightingMaxRates.ContainsKey(deviceId)) return false;
-        var rates = new Dictionary<string, int>(s.Devices.LightingMaxRates);
-        rates.Remove(deviceId);
-        s.Devices.LightingMaxRates = rates;
-        return true;
+        var changed = false;
+        if (!unit.Model.RateCapPicker && s.Devices.LightingMaxRates.ContainsKey(unit.DeviceId))
+        {
+            var rates = new Dictionary<string, int>(s.Devices.LightingMaxRates);
+            rates.Remove(unit.DeviceId);
+            s.Devices.LightingMaxRates = rates;
+            changed = true;
+        }
+        if (unit.Model.StaticOnly && s.Lighting.KeyReactions.ContainsKey(unit.DeviceId))
+        {
+            var reactions = new Dictionary<string, KeyReaction>(s.Lighting.KeyReactions);
+            reactions.Remove(unit.DeviceId);
+            s.Lighting.KeyReactions = reactions;
+            changed = true;
+        }
+        return changed;
     });
 
     /// <summary>Card emission for one unit's current partition; static so tests cover it without a live hub.</summary>
@@ -283,6 +296,7 @@ public sealed class IbpPeripheralLightingDeviceProvider : ILightingDeviceProvide
             foreach (var zone in zones)
             {
                 var frame = BuildOrReuseFrame(zone.Id, zone.FrameLedCount, unit.Model.Kind, zone.Ordinal, layouts, ref idx);
+                frame.KeyReactionsBlocked = unit.Model.StaticOnly;
                 frame.DeviceId = structure.DeviceId;
                 frames.Add(frame);
             }
