@@ -14,7 +14,8 @@ namespace Nexus.Service.Tests.Integration;
 /// <summary>
 /// Clipboard history is local to this PC: the dashboard and the panels this PC
 /// renders (kiosks, the USB-glass stream host) reach every route on loopback with
-/// the desktop token; a LAN caller or a paired phone session never reaches one.
+/// the desktop token; a LAN caller, a paired phone session or a Q-series cooler's
+/// panel-only page never reaches one.
 /// </summary>
 public sealed class ClipboardHistoryAccessTests : IClassFixture<ClipboardHistoryAccessTests.RecordingHostFactory>
 {
@@ -78,6 +79,30 @@ public sealed class ClipboardHistoryAccessTests : IClassFixture<ClipboardHistory
         Assert.Empty(_factory.History.Calls);
     }
 
+    [Fact]
+    public async Task A_q_series_cooler_page_with_its_panel_only_token_is_refused_and_never_reaches_the_history()
+    {
+        // The cooler's page reaches loopback through the service's own adb, which pairs PanelOnly.
+        using var cooler = _factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<ILoopbackPeerResolver>();
+            services.AddSingleton<ILoopbackPeerResolver>(new FixedPeerResolver(
+                new LoopbackPeerInfo(99999, "user-1", 1, IsAdmin: false, IsServiceUser: true, ExecutablePath: "/usr/bin/adb")));
+        }));
+        using var client = cooler.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+            "Bearer", cooler.Services.GetRequiredService<TokenService>().Token);
+
+        foreach (var route in Routes)
+        {
+            var (method, path) = ((string)route[0], (string)route[1]);
+            using var req = Request(method, path);
+            var res = await client.SendAsync(req);
+            Assert.True(res.StatusCode == HttpStatusCode.Forbidden, $"{method} {path}: {(int)res.StatusCode}");
+        }
+        Assert.Empty(_factory.History.Calls);
+    }
+
     [Theory]
     [MemberData(nameof(Routes))]
     public async Task A_loopback_caller_without_the_desktop_token_never_reaches_the_history(string method, string path, string _)
@@ -103,6 +128,15 @@ public sealed class ClipboardHistoryAccessTests : IClassFixture<ClipboardHistory
 
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         Assert.Equal(new[] { call }, _factory.History.Calls.ToArray());
+    }
+
+    private sealed class FixedPeerResolver(LoopbackPeerInfo peer) : ILoopbackPeerResolver
+    {
+        public bool TryResolve(HttpContext ctx, out LoopbackPeerInfo? resolved)
+        {
+            resolved = peer;
+            return true;
+        }
     }
 
     /// <summary>The app host with <see cref="IClipboardHistory"/> swapped for a recorder.</summary>
