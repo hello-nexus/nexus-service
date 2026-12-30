@@ -227,6 +227,23 @@ public class IbpPeripheralHandlerAndCardTests
     }
 
     [Fact]
+    public void A_restored_Mek4_reaction_does_not_arm_the_key_watcher_while_detached()
+    {
+        var mekId = $"{IbpPeripheralProtocol.DeviceIdPrefix}{IbpPeripheralProtocol.Mek4Keyboard.Id}:MEK1";
+        var store = new InMemoryConfigStore();
+        var live = new Nexus.Service.Lighting.KeyReactive.KeyReactiveOverlay(store);
+
+        store.Update(s => s.Lighting.KeyReactions = new Dictionary<string, KeyReaction>
+        {
+            [mekId] = new() { Enabled = true },
+        });
+
+        Assert.False(live.Armed);
+        Assert.False(live.IsEnabled(mekId));
+        Assert.False(new Nexus.Service.Lighting.KeyReactive.KeyReactiveOverlay(store).Armed);
+    }
+
+    [Fact]
     public void Card_honours_persisted_prefs_and_power()
     {
         var unit = new IbpAttachedPeripheral(IbpPeripheralProtocol.Mk9Keyboard, "MK1", "path");

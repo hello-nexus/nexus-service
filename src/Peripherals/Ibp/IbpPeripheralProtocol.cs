@@ -223,6 +223,22 @@ public static class IbpPeripheralProtocol
         Km7Mouse, Km10Mouse,
     };
 
+    /// <summary>True when <paramref name="deviceId"/> names a unit of a static-only model, attached or not.</summary>
+    public static bool IsStaticOnlyDeviceId(string deviceId)
+    {
+        if (!deviceId.StartsWith(DeviceIdPrefix, StringComparison.Ordinal)) return false;
+        var rest = deviceId.AsSpan(DeviceIdPrefix.Length);
+        foreach (var m in Models)
+        {
+            if (m.StaticOnly && rest.StartsWith(m.Id, StringComparison.Ordinal)
+                && rest.Length > m.Id.Length && rest[m.Id.Length] == ':')
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static IbpPeripheralModel? ForProductId(int productId)
     {
         foreach (var m in Models)

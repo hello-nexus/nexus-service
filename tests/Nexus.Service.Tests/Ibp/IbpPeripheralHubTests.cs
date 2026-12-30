@@ -543,7 +543,7 @@ public class IbpPeripheralHubTests
         Assert.Equal(Enumerable.Range(0, 7).Select(i => (byte)i), dev.Features.Select(f => f[4]));
         Assert.Empty(dev.Writes);
 
-        // Ticks 1/60 s apart: a changed frame waits out the 30 Hz gap, then goes out.
+        // Ticks half the cap's interval apart: a changed frame waits out the gap, then goes out.
         var n = IbpPeripheralProtocol.Mk11Keyboard.LedCount;
         Assert.Equal(30, IbpPeripheralProtocol.Mk11Keyboard.MaxFrameRateHz);
         now += Stopwatch.Frequency / 60;

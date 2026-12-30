@@ -59,10 +59,8 @@ public sealed class IbpPeripheralLightingDeviceProvider : ILightingDeviceProvide
         var settings = _store.Load();
         foreach (var unit in attached)
         {
-            if ((!unit.Model.RateCapPicker && settings.Devices.LightingMaxRates.ContainsKey(unit.DeviceId))
-                || (unit.Model.StaticOnly && settings.Lighting.KeyReactions.ContainsKey(unit.DeviceId)))
+            if ((!unit.Model.RateCapPicker || unit.Model.StaticOnly) && DropStaleSettings(unit))
             {
-                DropStaleSettings(unit);
                 settings = _store.Load();
             }
             resp.Devices.AddRange(BuildCards(unit, settings));
@@ -70,9 +68,8 @@ public sealed class IbpPeripheralLightingDeviceProvider : ILightingDeviceProvide
         return resp;
     }
 
-    // A model without the picker has nothing to apply a saved cap; a static-only one takes no key reactions, and a
-    // stored one would keep the OS key watcher armed.
-    private void DropStaleSettings(IbpAttachedPeripheral unit) => _store.TryUpdate(s =>
+    // A model without the picker has nothing to apply a saved cap; a static-only one takes no key reactions.
+    private bool DropStaleSettings(IbpAttachedPeripheral unit) => _store.TryUpdate(s =>
     {
         var changed = false;
         if (!unit.Model.RateCapPicker && s.Devices.LightingMaxRates.ContainsKey(unit.DeviceId))
