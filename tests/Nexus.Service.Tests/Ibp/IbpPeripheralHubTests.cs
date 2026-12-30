@@ -16,7 +16,7 @@ namespace Nexus.Service.Tests.Ibp;
 /// </summary>
 public class IbpPeripheralHubTests
 {
-    private sealed class ScriptedHidDevice : IHidDevice, IHidFeatureCaps
+    internal sealed class ScriptedHidDevice : IHidDevice, IHidFeatureCaps
     {
         public ScriptedHidDevice(HidDeviceInfo info, IReadOnlyList<HidValueCap>? outputCaps, IReadOnlyList<HidValueCap>? featureCaps = null)
         {
@@ -59,7 +59,7 @@ public class IbpPeripheralHubTests
         public void Dispose() => Disposed = true;
     }
 
-    private sealed class ScriptedEnumerator : IHidEnumerator
+    internal sealed class ScriptedEnumerator : IHidEnumerator
     {
         public List<HidDeviceInfo> Infos { get; } = new();
         public Dictionary<string, ScriptedHidDevice> Opened { get; } = new();
@@ -126,7 +126,7 @@ public class IbpPeripheralHubTests
         return leds;
     }
 
-    private static readonly IReadOnlySet<IbpPeripheralModel> AllowAll = new HashSet<IbpPeripheralModel>(IbpPeripheralProtocol.Models);
+    internal static readonly IReadOnlySet<IbpPeripheralModel> AllowAll = new HashSet<IbpPeripheralModel>(IbpPeripheralProtocol.Models);
     private static readonly IReadOnlySet<IbpPeripheralModel> MiceOnly =
         new HashSet<IbpPeripheralModel>(IbpPeripheralProtocol.Models.Where(m => m.Kind == IbpPeripheralKind.Mouse));
 
@@ -227,7 +227,7 @@ public class IbpPeripheralHubTests
             now += step;
         }
         // Mek4 takes no software-mode report: one report per sent frame, every third tick.
-        Assert.Equal(IbpPeripheralProtocol.TypingKeyboardMaxFrameRateHz, mek.Features.Count);
+        Assert.Equal(IbpPeripheralProtocol.Mek4Keyboard.MaxFrameRateHz, mek.Features.Count);
         Assert.Equal(1 + 30 * 3, km7.Features.Count);
     }
 
@@ -243,7 +243,7 @@ public class IbpPeripheralHubTests
         var id = hub.Attached.Single().DeviceId;
         var leds = new RgbColor[IbpPeripheralProtocol.Mek4Keyboard.LedCount];
         var tick = Stopwatch.Frequency / 30;
-        var minGap = Stopwatch.Frequency / IbpPeripheralProtocol.TypingKeyboardMaxFrameRateHz - Stopwatch.Frequency / 1000;
+        var minGap = Stopwatch.Frequency / IbpPeripheralProtocol.Mek4Keyboard.MaxFrameRateHz - Stopwatch.Frequency / 1000;
         var sentAt = new List<long>();
         var seq = 0;
 
@@ -256,7 +256,7 @@ public class IbpPeripheralHubTests
         }
 
         for (var i = 0; i < 30; i++) Tick(tick);
-        Assert.Equal(IbpPeripheralProtocol.TypingKeyboardMaxFrameRateHz, sentAt.Count);
+        Assert.Equal(IbpPeripheralProtocol.Mek4Keyboard.MaxFrameRateHz, sentAt.Count);
 
         now += Stopwatch.Frequency * 2; // a stall
         for (var i = 0; i < 300; i++) Tick(i % 2 == 0 ? Stopwatch.Frequency * 31 / 1000 : Stopwatch.Frequency * 47 / 1000);
@@ -526,7 +526,7 @@ public class IbpPeripheralHubTests
     }
 
     [Fact]
-    public void Mk11_feature_collection_streams_seven_feature_reports_at_most_10_hz_and_only_on_change()
+    public void Mk11_feature_collection_streams_seven_feature_reports_at_most_15_hz_and_only_on_change()
     {
         var hid = new ScriptedEnumerator();
         hid.AddUnit(IbpPeripheralProtocol.Mk11Keyboard, "M11");
@@ -543,14 +543,12 @@ public class IbpPeripheralHubTests
         Assert.Equal(Enumerable.Range(0, 7).Select(i => (byte)i), dev.Features.Select(f => f[4]));
         Assert.Empty(dev.Writes);
 
-        // Ticks 1/30 s apart: a changed frame waits out the 10 Hz gap, then goes out.
+        // Ticks 1/30 s apart: a changed frame waits out the 15 Hz gap, then goes out.
         var n = IbpPeripheralProtocol.Mk11Keyboard.LedCount;
-        for (var i = 1; i <= 2; i++)
-        {
-            now += Stopwatch.Frequency / 30;
-            Assert.True(hub.WriteFrame(id, Changing(n, 1)));
-            Assert.Equal(7, dev.Features.Count);
-        }
+        Assert.Equal(15, IbpPeripheralProtocol.Mk11Keyboard.MaxFrameRateHz);
+        now += Stopwatch.Frequency / 30;
+        Assert.True(hub.WriteFrame(id, Changing(n, 1)));
+        Assert.Equal(7, dev.Features.Count);
         now += Stopwatch.Frequency / 30;
         Assert.True(hub.WriteFrame(id, Changing(n, 1)));
         Assert.Equal(14, dev.Features.Count);

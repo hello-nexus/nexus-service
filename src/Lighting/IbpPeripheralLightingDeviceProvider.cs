@@ -59,10 +59,25 @@ public sealed class IbpPeripheralLightingDeviceProvider : ILightingDeviceProvide
         var settings = _store.Load();
         foreach (var unit in attached)
         {
+            if (!unit.Model.RateCapPicker && settings.Devices.LightingMaxRates.ContainsKey(unit.DeviceId))
+            {
+                DropStaleRateCap(unit.DeviceId);
+                settings = _store.Load();
+            }
             resp.Devices.AddRange(BuildCards(unit, settings));
         }
         return resp;
     }
+
+    // A model without the picker has nothing to apply a saved cap.
+    private void DropStaleRateCap(string deviceId) => _store.TryUpdate(s =>
+    {
+        if (!s.Devices.LightingMaxRates.ContainsKey(deviceId)) return false;
+        var rates = new Dictionary<string, int>(s.Devices.LightingMaxRates);
+        rates.Remove(deviceId);
+        s.Devices.LightingMaxRates = rates;
+        return true;
+    });
 
     /// <summary>Card emission for one unit's current partition; static so tests cover it without a live hub.</summary>
     internal static List<LightingDevice> BuildCards(IbpAttachedPeripheral unit, NexusSettings settings)
@@ -92,7 +107,7 @@ public sealed class IbpPeripheralLightingDeviceProvider : ILightingDeviceProvide
         prefs.TryGetValue(zone.Id, out var pref);
         var (defX, defY, defW, defH) = DefaultLayout(unit.Model.Kind, slot);
         layouts.TryGetValue(zone.Id, out var layout);
-        var ceiling = unit.Model.MaxFrameRateHz;
+        var picker = unit.Model.RateCapPicker;
 
         return new LightingDevice
         {
@@ -120,19 +135,20 @@ public sealed class IbpPeripheralLightingDeviceProvider : ILightingDeviceProvide
             ZoneResizable = false,
             DeviceId = unit.DeviceId,
             ZoneCustomizable = true,
-            RateCapSupported = ceiling > 0,
-            MaxRateHz = ceiling > 0 ? RateCapHz(unit, settings) : null,
-            DefaultMaxRateHz = ceiling > 0 ? ceiling : null,
-            MaxRateCeilingHz = ceiling > 0 ? ceiling : null,
+            RateCapSupported = picker,
+            MaxRateHz = picker ? RateCapHz(unit, settings) : null,
+            DefaultMaxRateHz = picker ? unit.Model.MaxFrameRateHz : null,
+            MaxRateCeilingHz = picker ? unit.Model.MaxFrameRateHz : null,
+            StaticOnly = unit.Model.StaticOnly,
         };
     }
 
-    /// <summary>The unit's frame rate cap in Hz: the user's pick from <c>LightingMaxRates</c> (keyed by the unit's device id) held to the model's ceiling, else the model default; 0 is uncapped.</summary>
+    /// <summary>The unit's frame rate cap in Hz: with the picker, the user's pick from <c>LightingMaxRates</c> (keyed by the unit's device id) held to the model's ceiling, else the model ceiling; 0 is uncapped.</summary>
     internal static int RateCapHz(IbpAttachedPeripheral unit, NexusSettings settings)
     {
         var ceiling = unit.Model.MaxFrameRateHz;
         if (ceiling <= 0) return 0;
-        return settings.Devices.LightingMaxRates.TryGetValue(unit.DeviceId, out var hz) && hz > 0
+        return unit.Model.RateCapPicker && settings.Devices.LightingMaxRates.TryGetValue(unit.DeviceId, out var hz) && hz > 0
             ? Math.Min(hz, ceiling)
             : ceiling;
     }

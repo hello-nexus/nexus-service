@@ -18,6 +18,10 @@ public sealed class LedColorLockTracker
     private readonly object _lock = new();
     private readonly IConfigStore? _store;
     private Dictionary<string, LockedLed[]> _locks = new(StringComparer.Ordinal);
+    private int _version;
+
+    /// <summary>Moves on every <see cref="Set"/> and <see cref="ClearDevice"/>.</summary>
+    public int Version => Volatile.Read(ref _version);
 
     public LedColorLockTracker(IConfigStore? store = null)
     {
@@ -112,6 +116,7 @@ public sealed class LedColorLockTracker
             if (built.Length > 0) next[id] = built;
             else next.Remove(id);
             Volatile.Write(ref _locks, next);
+            Interlocked.Increment(ref _version);
             // Under the lock, so concurrent Sets persist in the order they swapped.
             _store?.Update(s =>
             {
@@ -152,6 +157,7 @@ public sealed class LedColorLockTracker
             var next = new Dictionary<string, LockedLed[]>(_locks, StringComparer.Ordinal);
             next.Remove(id);
             Volatile.Write(ref _locks, next);
+            Interlocked.Increment(ref _version);
             _store?.Update(s => s.Lighting.LedColorLocks.Remove(id));
         }
     }

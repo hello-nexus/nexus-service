@@ -1526,6 +1526,7 @@ public static partial class DevicesRoutes
                     break;
                 }
             }
+            engine.InvalidateLook();
             return ApiResponse.Ok();
         });
 
@@ -1573,6 +1574,7 @@ public static partial class DevicesRoutes
                     break;
                 }
             }
+            engine.InvalidateLook();
             return ApiResponse.Ok();
         });
 
@@ -1610,6 +1612,7 @@ public static partial class DevicesRoutes
                     break;
                 }
             }
+            engine.InvalidateLook();
             var cells = engine.AreaCellsForCard(found, found?.LedCount ?? 0);
             return Results.Json(new LedPreviewLayoutResponse { AreaCells = cells }, Nexus.Service.Serialization.AppJsonContext.Default.LedPreviewLayoutResponse);
         });
@@ -1630,6 +1633,7 @@ public static partial class DevicesRoutes
                     break;
                 }
             }
+            engine.InvalidateLook();
             return ApiResponse.Ok();
         });
     }

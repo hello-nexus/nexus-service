@@ -226,7 +226,7 @@ public sealed class IbpPeripheralHub : IDisposable
                 var m = slot.Info.Model;
                 ServiceLog.Info($"[ibp] connected {m.Id} (serial={slot.Info.Serial}, path={slot.Info.Path}, "
                     + $"collection={slot.Device.UsagePage:X4}:{slot.Device.Usage:X4}, report={slot.Transport.ToString().ToLowerInvariant()} "
-                    + $"{m.ReportLength} B x {m.ReportCount}, rate={(m.MaxFrameRateHz > 0 ? $"{m.MaxFrameRateHz} Hz cap" : "uncapped")})");
+                    + $"{m.ReportLength} B x {m.ReportCount}, rate={(m.MaxFrameRateHz > 0 ? $"{m.MaxFrameRateHz} Hz cap" : "uncapped")}{(m.StaticOnly ? ", static only" : string.Empty)})");
             }
             if (changed) RebuildSnapshotLocked();
         }

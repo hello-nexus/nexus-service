@@ -1364,6 +1364,7 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
             ? new System.Collections.Generic.Dictionary<string, float>(slot.Params)
             : null;
         cur.SensorOverrides = Nexus.Service.Persistence.SensorBinding.CopyMap(slot.Sensors);
+        _engine.InvalidateLook();
     }
 
     /// <summary>Stable content tag over a slot's render-affecting fields (FNV-1a, base16).</summary>
@@ -1833,6 +1834,7 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
     public void UpdateScreenEffect(float hue, float colorize, float saturation, float contrast, bool flipX, bool flipY, bool persist, bool reactive = false, float reactivity = 0.5f, float intensity = 0.5f)
     {
         _screenPP.Set(hue, colorize, saturation, contrast, flipX, flipY, reactive, reactivity, intensity);
+        _engine.InvalidateLook();
         if (!persist)
         {
             return;
@@ -1855,6 +1857,7 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
     public void UpdateMediaEffect(float hue, float colorize, float saturation, float contrast, bool flipX, bool flipY, bool persist)
     {
         _mediaPP.Set(hue, colorize, saturation, contrast, flipX, flipY);
+        _engine.InvalidateLook();
         if (!persist)
             return;
         _store.Update(s =>

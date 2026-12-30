@@ -20,7 +20,9 @@ namespace Nexus.Service.Lighting;
 /// buffer (brightness / disabled / identify per card against the shared
 /// settings store) and streams it through <see cref="IbpPeripheralHub"/>.
 /// Streams only while a software effect is active; otherwise the units are
-/// handed back to their onboard animation once.
+/// handed back to their onboard animation once. A static-only model composes
+/// from engine frames held at the last settled look, so an animated look
+/// reaches it as one paused frame.
 /// </summary>
 public sealed class IbpPeripheralLightingFrameWriter : IHostedService, IDisposable
 {
@@ -37,6 +39,15 @@ public sealed class IbpPeripheralLightingFrameWriter : IHostedService, IDisposab
 
     // Per-unit segment buffers, keyed by device id; pruned when a unit leaves.
     private readonly Dictionary<string, RgbColor[][]> _buffers = new();
+
+    // Static-only units: copies of the engine frames their zones read, taken at a settled LookVersion.
+    private readonly Dictionary<string, HeldLook> _held = new();
+
+    private sealed class HeldLook
+    {
+        public int Version;
+        public List<DeviceFrame> Frames = new();
+    }
 
     public IbpPeripheralLightingFrameWriter(LightingEngine engine, IbpPeripheralHub hub, IConfigStore store, Np50IdentifyTracker identify, FeatureGates? gates = null)
     {
@@ -93,6 +104,7 @@ public sealed class IbpPeripheralLightingFrameWriter : IHostedService, IDisposab
         {
             _wasStreaming = false;
             if (_buffers.Count > 0) _buffers.Clear();
+            _held.Clear();
             return;
         }
 
@@ -106,6 +118,7 @@ public sealed class IbpPeripheralLightingFrameWriter : IHostedService, IDisposab
                 _wasStreaming = false;
                 _hub.ReleaseAllToFirmware();
             }
+            _held.Clear();
             return;
         }
         _wasStreaming = true;
@@ -138,8 +151,9 @@ public sealed class IbpPeripheralLightingFrameWriter : IHostedService, IDisposab
             SegmentFrameComposer.EnsureBuffers(structure, ref buffers);
             _buffers[unit.DeviceId] = buffers;
 
+            IReadOnlyList<DeviceFrame> frames = unit.Model.StaticOnly ? HeldFrames(unit.DeviceId, zones, devices) : devices;
             var touched = SegmentFrameComposer.Compose(
-                structure, zones, devices, disabled, uncontrolled, prefs, globalBrightness, 1.0, nowTicks, _identify, buffers, _engine.Live);
+                structure, zones, frames, disabled, uncontrolled, prefs, globalBrightness, 1.0, nowTicks, _identify, buffers, _engine.Live);
             if (touched[IbpPeripheralLightingDeviceProvider.LedsSegment])
             {
                 _hub.WriteFrame(unit.DeviceId, buffers[IbpPeripheralLightingDeviceProvider.LedsSegment],
@@ -161,5 +175,83 @@ public sealed class IbpPeripheralLightingFrameWriter : IHostedService, IDisposab
             }
             foreach (var key in stale) _buffers.Remove(key);
         }
+        if (_held.Count > 0)
+        {
+            List<string>? gone = null;
+            foreach (var key in _held.Keys)
+            {
+                var live = false;
+                foreach (var unit in attached)
+                {
+                    if (unit.DeviceId == key) { live = true; break; }
+                }
+                if (!live) (gone ??= new List<string>()).Add(key);
+            }
+            if (gone is not null) foreach (var key in gone) _held.Remove(key);
+        }
+    }
+
+    /// <summary>
+    /// The frames a static-only unit composes from: retaken once the engine has
+    /// published the current look settled, or when a zone has a frame the hold
+    /// lacks; until the first settled look there are none, so nothing is sent.
+    /// </summary>
+    private IReadOnlyList<DeviceFrame> HeldFrames(string deviceId, IReadOnlyList<ResolvedZone> zones, DeviceFrame[] devices)
+    {
+        _held.TryGetValue(deviceId, out var held);
+        var version = _engine.LookVersion;
+        if (_engine.SettledLookVersion != version)
+        {
+            return held?.Frames ?? (IReadOnlyList<DeviceFrame>)Array.Empty<DeviceFrame>();
+        }
+        if (held is not null && held.Version == version && !MissesZone(held.Frames, zones, devices))
+        {
+            return held.Frames;
+        }
+        var copies = new List<DeviceFrame>(zones.Count);
+        foreach (var zone in zones)
+        {
+            var frame = Find(devices, zone.Id);
+            if (frame is null) continue;
+            var copy = new DeviceFrame(frame.Index, frame.Id, frame.LedCount);
+            var src = frame.LedBytes;
+            var n = Math.Min(src.Length, copy.PaintBuffer.Length);
+            src[..n].CopyTo(copy.PaintBuffer);
+            // Publish reseeds the buffer it retired, so a copy that raced it differs from the frame now current; retry next tick.
+            if (!frame.LedBytes[..n].SequenceEqual(copy.PaintBuffer[..n]))
+            {
+                return held?.Frames ?? (IReadOnlyList<DeviceFrame>)Array.Empty<DeviceFrame>();
+            }
+            copy.Publish();
+            copies.Add(copy);
+        }
+        held ??= new HeldLook();
+        held.Version = version;
+        held.Frames = copies;
+        _held[deviceId] = held;
+        return held.Frames;
+    }
+
+    private static bool MissesZone(List<DeviceFrame> held, IReadOnlyList<ResolvedZone> zones, DeviceFrame[] devices)
+    {
+        foreach (var zone in zones)
+        {
+            var have = false;
+            foreach (var f in held)
+            {
+                if (f.Id == zone.Id) { have = true; break; }
+            }
+            if (!have && Find(devices, zone.Id) is not null) return true;
+        }
+        return false;
+    }
+
+    private static DeviceFrame? Find(DeviceFrame[] devices, string id)
+    {
+        foreach (var d in devices)
+        {
+            if (d.Id == id) return d;
+        }
+        return null;
     }
 }
