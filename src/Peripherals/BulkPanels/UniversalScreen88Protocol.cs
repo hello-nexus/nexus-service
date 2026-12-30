@@ -147,8 +147,11 @@ public static class UniversalScreen88Protocol
     }
 }
 
-/// <summary>A glass on the Universal Screen 8.8 protocol; Width x Height is its native portrait framebuffer.</summary>
-public sealed record UniversalScreenModel(string Id, string Name, int ProductId, int Width, int Height, double Dpi)
+/// <summary>
+/// A glass on the Universal Screen 8.8 protocol; Width x Height is its native portrait framebuffer.
+/// <paramref name="HalfTurned"/> glass shows the 8.8's frames upside down, so each frame takes an extra half turn.
+/// </summary>
+public sealed record UniversalScreenModel(string Id, string Name, int ProductId, int Width, int Height, double Dpi, bool HalfTurned = false)
 {
     public static readonly UniversalScreenModel Screen88 = new(
         UniversalScreen88Driver.Id, "Lian Li Universal Screen 8.8", UniversalScreen88Protocol.ProductId,
@@ -156,5 +159,5 @@ public sealed record UniversalScreenModel(string Id, string Name, int ProductId,
 
     /// <summary>The sold landscape resolution (lian-li.com spec table) turned to its native portrait; dpi is that resolution over the diagonal.</summary>
     public static readonly UniversalScreenModel Screen92 = new(
-        "lianli-screen92", "Lian Li 9.2 LCD Kit", 0xA092, 462, 1920, 215);
+        "lianli-screen92", "Lian Li 9.2 LCD Kit", 0xA092, 462, 1920, 215, HalfTurned: true);
 }

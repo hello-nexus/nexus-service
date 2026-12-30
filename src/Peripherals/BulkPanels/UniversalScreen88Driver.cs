@@ -127,7 +127,7 @@ public sealed class UniversalScreen88Driver : IBulkPanelDriver
 
         _jpeg?.Dispose();
         _jpeg = new BgraJpegEncoder(_model.Width, _model.Height, JpegQuality);
-        _native = portrait ? Array.Empty<byte>() : new byte[_model.Width * _model.Height * 4];
+        _native = portrait && !_model.HalfTurned ? Array.Empty<byte>() : new byte[_model.Width * _model.Height * 4];
         _portrait = portrait;
         ServiceLog.Info($"[{HandlerId}] firmware {Firmware ?? "unknown"}, {(portrait ? "portrait" : "landscape")}");
         _sessionUp = true;
@@ -143,7 +143,20 @@ public sealed class UniversalScreen88Driver : IBulkPanelDriver
         var native = bgra;
         if (!_portrait)
         {
-            BgraQuarterTurn.RotateCw(bgra, _model.Height, _model.Width, _native);
+            // A half-turned glass takes the quarter the other way: clockwise plus a half turn.
+            if (_model.HalfTurned)
+            {
+                BgraQuarterTurn.RotateCcw(bgra, _model.Height, _model.Width, _native);
+            }
+            else
+            {
+                BgraQuarterTurn.RotateCw(bgra, _model.Height, _model.Width, _native);
+            }
+            native = _native;
+        }
+        else if (_model.HalfTurned)
+        {
+            BgraOrientation.Apply(bgra, _model.Width, _model.Height, 180, false, _native);
             native = _native;
         }
         var packet = UniversalScreen88Protocol.EncodeImage(

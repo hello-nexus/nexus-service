@@ -264,7 +264,7 @@ public class UniversalScreen88Tests
     }
 
     [Fact]
-    public void Screen92_comes_up_landscape_and_turns_frames_into_its_portrait_framebuffer()
+    public void Screen92_comes_up_landscape_and_turns_frames_a_quarter_counter_clockwise()
     {
         var driver = new UniversalScreen88Driver(UniversalScreenModel.Screen92);
         var pipe = new GlassPipe();
@@ -275,14 +275,16 @@ public class UniversalScreen88Tests
 
         Assert.True(driver.SendFrame(pipe, null, Quadrants(1920, 462)));
 
+        // The 8.8's clockwise quarter plus a half turn: the content's top-left lands at the framebuffer's bottom-left.
         var shown = DecodeJpeg(pipe.Payloads.Single());
         Assert.Equal((462, 1920), (shown.Width, shown.Height));
-        Assert.True(IsRed(shown.GetPixel(451, 10)));
+        Assert.True(IsRed(shown.GetPixel(10, 1909)));
+        Assert.False(IsRed(shown.GetPixel(451, 10)));
         Assert.False(IsRed(shown.GetPixel(10, 10)));
     }
 
     [Fact]
-    public void Screen92_portrait_mount_drives_the_native_glass_untouched()
+    public void Screen92_portrait_mount_half_turns_the_native_glass()
     {
         var driver = new UniversalScreen88Driver(UniversalScreenModel.Screen92);
         driver.BindPortrait(() => true);
@@ -295,7 +297,15 @@ public class UniversalScreen88Tests
         Assert.True(driver.SendFrame(pipe, null, Quadrants(462, 1920)));
         var shown = DecodeJpeg(pipe.Payloads.Single());
         Assert.Equal((462, 1920), (shown.Width, shown.Height));
-        Assert.True(IsRed(shown.GetPixel(10, 10)));
+        Assert.True(IsRed(shown.GetPixel(451, 1909)));
+        Assert.False(IsRed(shown.GetPixel(10, 10)));
+    }
+
+    [Fact]
+    public void Only_the_screen92_takes_the_half_turn()
+    {
+        Assert.False(UniversalScreenModel.Screen88.HalfTurned);
+        Assert.True(UniversalScreenModel.Screen92.HalfTurned);
     }
 
     [Fact]
