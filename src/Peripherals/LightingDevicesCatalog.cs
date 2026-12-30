@@ -263,6 +263,7 @@ public static class LightingDevicesCatalog
         Native("iBUYPOWER", "MK9 Keyboard",         "keyboard", "0x3402", "0x0303"),
         Native("iBUYPOWER", "MK9 Pro Keyboard",     "keyboard", "0x3402", "0x0304"),
         Native("iBUYPOWER", "MEK 4 Keyboard",       "keyboard", "0x3402", "0x0302"),
+        Native("iBUYPOWER", "MK11 Keyboard",        "keyboard", "0x3402", "0x0306"),
 
         // Lian Li - PIDs from src/Peripherals/LianLi*, Strimer, Galahad2, LianLiTl,
         // LianLiWireless. SL/TL-LCD are the fan-mounted LCD screens.
