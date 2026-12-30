@@ -158,6 +158,37 @@ public class RgbBridgeRamBusRecoveryTests : IDisposable
         Assert.Empty(_controller.Detectors);
     }
 
+    [Fact]
+    public async Task A_bus_that_was_never_stuck_never_rescans_or_rechecks()
+    {
+        _stuck = false;
+        await StartAsync();
+        for (var i = 0; i < 5; i++)
+        {
+            await PollAsync();
+        }
+        _controller.Detecting(true);
+        _controller.Detecting(false);
+        await PollAsync();
+        // A RAM group rebuild on a healthy bus is no recovery either.
+        _bus.ReportIfDropped(_bus.Capture());
+        await PollAsync();
+
+        Assert.Equal(0, _controller.Rescans);
+        Assert.Empty(_controller.Detectors);
+        Assert.Equal(0, _bus.Recoveries);
+        Assert.Equal(1, Volatile.Read(ref _spawns));
+        Assert.Equal(0, _bridge.BounceCount);
+        Assert.False(_proc.RamScanOwed);
+        Assert.False(Directory.Exists(OpenRgbStuckRunConfig.DirFor(Path.Combine(_root, "openrgb-config"))));
+
+        // The user's own rescan is the only one, and asks the bus nothing.
+        _bridge.ForceRescan();
+        _bridge.RecoverAfterConflictExit();
+        _bridge.OnSystemResume();
+        Assert.Equal(0, _rechecks);
+    }
+
     private Process SpawnChild() => _child = Process.Start(OperatingSystem.IsWindows()
         ? new ProcessStartInfo("cmd.exe", "/c ping -n 60 127.0.0.1 >nul") { UseShellExecute = false, CreateNoWindow = true }
         : new ProcessStartInfo("/bin/sleep", "60") { UseShellExecute = false, CreateNoWindow = true })!;
