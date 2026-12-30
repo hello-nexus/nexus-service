@@ -23,7 +23,7 @@ public sealed class MiniHubLightingDeviceProvider :
     private readonly MiniHubHub _hub;
     private readonly IConfigStore _store;
     private readonly Np50IdentifyTracker _identify;
-    private string _lastSignature = "";
+    private string _lastSignature = "disconnected";
 
     public MiniHubLightingDeviceProvider(MiniHubHub hub, IConfigStore store, Np50IdentifyTracker identify)
     {

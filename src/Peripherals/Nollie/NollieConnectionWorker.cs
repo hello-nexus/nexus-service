@@ -585,13 +585,15 @@ public sealed class NollieConnectionWorker : BackgroundService
     {
         var missing = new List<NolliePort>();
         var counts = _store.Load().Devices.ZoneLedCounts;
+        var seed = Math.Min(DefaultChannelLedCount, controller.Spec.MaxLedsPerChannel);
         foreach (var port in controller.Spec.Ports)
         {
-            if (!counts.ContainsKey(NollieLightingDeviceProvider.PortId(controller.DeviceId, port))) missing.Add(port);
+            var portId = NollieLightingDeviceProvider.PortId(controller.DeviceId, port);
+            Nexus.Service.Lighting.Zones.ZoneSeedCounts.Note(portId, Math.Min(seed, port.MaxLedCount));
+            if (!counts.ContainsKey(portId)) missing.Add(port);
         }
         if (missing.Count == 0) return;
 
-        var seed = Math.Min(DefaultChannelLedCount, controller.Spec.MaxLedsPerChannel);
         var seededCounts = 0;
         var wiredProducts = 0;
         _store.Update(s =>

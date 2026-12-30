@@ -5,6 +5,7 @@ using Microsoft.Extensions.Hosting;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Lifecycle;
+using Nexus.Service.Lighting;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Platform;
 
@@ -24,6 +25,7 @@ public sealed class MiniHubHeartbeatWorker : BackgroundService
     private readonly HardwarePresence _presence;
     private readonly DeviceControlGate _gate;
     private readonly FeatureGates _gates;
+    private readonly MiniHubLightingDeviceProvider? _lighting;
     private bool _rgbModeAsserted;
     private bool _fanModeAsserted;
     private readonly HubSkipLog _skipLog = new("minihub");
@@ -31,12 +33,13 @@ public sealed class MiniHubHeartbeatWorker : BackgroundService
     private int _tickCount;
     private const int TraceEveryNTicks = 15; // every ~30 s with the 2 s timer
 
-    public MiniHubHeartbeatWorker(MiniHubHub hub, HardwarePresence presence, DeviceControlGate gate, FeatureGates? gates = null)
+    public MiniHubHeartbeatWorker(MiniHubHub hub, HardwarePresence presence, DeviceControlGate gate, FeatureGates? gates = null, MiniHubLightingDeviceProvider? lighting = null)
     {
         _gates = gates ?? FeatureGates.AllEnabled;
         _hub = hub;
         _presence = presence;
         _gate = gate;
+        _lighting = lighting;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -53,6 +56,13 @@ public sealed class MiniHubHeartbeatWorker : BackgroundService
     }
 
     public void Tick()
+    {
+        // The gate and failed discovery both leave the tick before the polls.
+        try { TickCore(); }
+        finally { _lighting?.OnHubStateUpdated(); }
+    }
+
+    private void TickCore()
     {
         if (!_gate.IsEnabled("fan-hub"))
         {
