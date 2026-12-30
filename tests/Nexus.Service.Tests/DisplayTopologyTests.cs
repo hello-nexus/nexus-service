@@ -476,6 +476,32 @@ public sealed class DisplayTopologyTests : IDisposable
     }
 
     [Fact]
+    public void Plain_monitor_without_a_digitizer_is_no_touch_and_a_curated_touch_entry_wins()
+    {
+        // The macOS provider always reports no digitizer: a plain monitor there keeps the keyboard path.
+        var plain = DisplayTopologyService.BuildPromotedCapabilities(
+            "DEL", "41B7", "DEL 41B7", 3840, 2160, null, isTouch: false, orientation: "", measuredDpi: null);
+        Assert.False(plain.Touch);
+
+        var curated = DisplayTopologyService.BuildPromotedCapabilities(
+            "CRX", "ED00", "CRX ED00", 2560, 720, 1.0, isTouch: false, orientation: "Landscape", measuredDpi: null);
+        Assert.True(curated.Touch);
+    }
+
+    [Fact]
+    public void Touch_is_unknown_on_the_lmk100_monitor_unless_the_os_associates_a_digitizer()
+    {
+        // The Meridian's EDID id without a Meridian's native size is the LMK100's monitor.
+        var lmk100 = DisplayTopologyService.BuildPromotedCapabilities(
+            "DEL", "D0E6", "LMK100", 1280, 440, 1.0, isTouch: false, orientation: "Landscape", measuredDpi: null);
+        Assert.Null(lmk100.Touch);
+
+        var associated = DisplayTopologyService.BuildPromotedCapabilities(
+            "DEL", "D0E6", "LMK100", 1280, 440, 1.0, isTouch: true, orientation: "Landscape", measuredDpi: null);
+        Assert.True(associated.Touch);
+    }
+
+    [Fact]
     public void Topology_read_refreshes_stale_promoted_record_capabilities()
     {
         var display = XeneonEdge();
