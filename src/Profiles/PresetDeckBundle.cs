@@ -51,6 +51,7 @@ public static class PresetDeckBundle
                 Author = preset.Author,
                 Version = preset.Version,
                 Description = preset.Description,
+                ExtensionData = UnknownFields.Clone(preset.ExtensionData),
             };
         }
         if (bindings.Count > 0)
@@ -148,6 +149,7 @@ public static class PresetDeckBundle
                     Author = source.Author,
                     Version = source.Version,
                     Description = source.Description,
+                    ExtensionData = UnknownFields.Clone(source.ExtensionData),
                 };
                 settings.Presets.Add(local);
                 added = true;
