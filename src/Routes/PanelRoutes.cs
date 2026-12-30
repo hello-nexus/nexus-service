@@ -669,17 +669,19 @@ public static class PanelRoutes
             return Results.Json(presets, AppJsonContext.Default.PanelPresetsResponse);
         });
 
-        app.MapGet("/panel/devices/{id}/presets/{presetId}/export", (string id, string presetId, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary) =>
+        app.MapGet("/panel/devices/{id}/presets/{presetId}/export", (string id, string presetId, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary,
+            Nexus.Service.Persistence.IConfigStore store, Nexus.Service.Deck.DeckImageStore images) =>
         {
             var preset = registry.GetPresetForExport(id, presetId, out var surface);
             if (preset is null)
                 return Results.NotFound(ApiResponse.Fail("preset not found"));
-            var bytes = Nexus.Service.Profiles.PresetPackage.WritePanel(preset, id, surface, bgLibrary);
+            var bytes = Nexus.Service.Profiles.PresetPackage.WritePanel(preset, id, surface, bgLibrary, store.Load().StreamDeck, images);
             var fileName = Nexus.Service.Profiles.PresetPackage.SafeExportFileName(preset.Name) + ".nexus-preset";
             return Results.File(bytes, "application/zip", fileName);
         }).LocalhostOnly();
 
-        app.MapPost("/panel/devices/{id}/presets/import", async (HttpContext ctx, string id, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary, MultiplexHub hub) =>
+        app.MapPost("/panel/devices/{id}/presets/import", async (HttpContext ctx, string id, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary, MultiplexHub hub,
+            Nexus.Service.Persistence.IConfigStore store, Nexus.Service.Deck.DeckImageStore images, Nexus.Service.Deck.ListedAppIds listed) =>
         {
             var record = registry.Get(id);
             if (record is null)
@@ -699,12 +701,23 @@ public static class PanelRoutes
 
             if (RemoteAssistRequest.IsRepMarked(ctx)
                 && (Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(read.Manifest!.Panel!.Layout, stored: null)
-                    || Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(read.Manifest.Panel.PortraitLayout, stored: null)))
+                    || Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(read.Manifest.Panel.PortraitLayout, stored: null)
+                    || Nexus.Service.Profiles.PresetDeckBundle.IntroducesOsTouching(read.Manifest)))
             {
                 return RemoteAssistRequest.RefuseOsAction();
             }
 
-            Nexus.Service.Profiles.PresetPackage.RestorePanelBgAssets(bgLibrary, id, read.PanelBgAssets);
+            var panel = read.Manifest!.Panel!;
+            Nexus.Service.Profiles.PresetPackage.RestorePanelBgAssets(bgLibrary, id, read.PanelBgAssets, panel);
+            Nexus.Service.Profiles.PresetPackage.RestoreDeckImages(images, read.DeckImages);
+            var allowPrivileged = ctx.Request.Query["allowPrivileged"] == "1";
+            var deckAdded = false;
+            store.Update(s => deckAdded = Nexus.Service.Profiles.PresetDeckBundle.Restore(
+                s, read.Manifest, [panel.Layout, panel.PortraitLayout], allowPrivileged, listed.Snapshot()));
+            if (deckAdded)
+            {
+                DeckRoutes.BroadcastPresetsChanged(hub, store);
+            }
 
             var result = registry.ImportPreset(id, read.Manifest!.Panel!, read.Manifest.Name, out var capped);
             if (capped)

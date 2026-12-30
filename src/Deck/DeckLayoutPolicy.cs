@@ -126,7 +126,7 @@ public static class DeckLayoutPolicy
         }
     }
 
-    private static IEnumerable<DeckAction> PrivilegedDialActions(List<DeckDial>? dials, Func<string, bool>? isListed)
+    internal static IEnumerable<DeckAction> PrivilegedDialActions(List<DeckDial>? dials, Func<string, bool>? isListed)
     {
         foreach (var dialAction in DeckDials.AllActions(dials))
         {
@@ -177,7 +177,7 @@ public static class DeckLayoutPolicy
         }
     }
 
-    private static IEnumerable<DeckAction> PrivilegedActions(DeckAction? action, Func<string, bool>? isListed)
+    internal static IEnumerable<DeckAction> PrivilegedActions(DeckAction? action, Func<string, bool>? isListed)
     {
         if (action is null)
         {
