@@ -51,11 +51,13 @@ warning naming the package if any is missing:
 - **A browser** for the Y70 panel and promoted-monitor kiosks. A
   Chromium-family browser is used when one is installed (`chromium`, `chrome`,
   `brave`, `edge`, `vivaldi` and the ungoogled-chromium forks), otherwise
-  Firefox in `--kiosk` mode; any of them installed by package, flatpak or
+  Firefox or a Firefox fork (Zen, LibreWolf, Floorp, CachyOS Browser,
+  Waterfox) in `--kiosk` mode; any of them installed by package, flatpak or
   snap. Nexus searches the system, flatpak, snap and `~/.local/bin` prefixes.
-  Streamed LCD panels (such as the Universal Screen 8.8) render in a headless
-  Chromium-family browser instead, so they need a native package of one; a
-  Flatpak browser cannot render them and Firefox is not used.
+  Streamed panels (fan, AIO and LCD screens, such as the Universal Screen 8.8)
+  render in a headless Chromium-family browser instead, so they need one
+  installed as a package or snap; a Flatpak browser cannot render them and
+  Firefox is not used. `install.sh` warns separately when either is missing.
 
 Open the dashboard at <http://localhost:9400>.
 

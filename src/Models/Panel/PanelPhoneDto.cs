@@ -137,6 +137,8 @@ public sealed class PanelStatusResponse
     public bool KioskRunning { get; set; }
     public bool PhoneConnected { get; set; }
     public int PhoneSubscribers { get; set; }
+    /// <summary>Linux only: why streamed panels cannot render (<c>noBrowser</c>, <c>flatpak</c>); null when they can.</summary>
+    public string? RendererUnavailable { get; set; }
 }
 
 public sealed class RemoteControlStateResponse

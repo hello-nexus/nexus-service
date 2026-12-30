@@ -246,7 +246,7 @@ public class LightingDevice
     public int Brightness { get; set; }
     public float Hue { get; set; }
     public float Saturation { get; set; }
-    /// <summary>True when the device honors a user update-rate cap (OpenRGB devices only for now).</summary>
+    /// <summary>True when the device honors a user update-rate cap (OpenRGB devices and the MK11).</summary>
     public bool RateCapSupported { get; set; }
     /// <summary>The user's cap in updates per second. Null means no cap.</summary>
     public int? MaxRateHz { get; set; }
@@ -254,6 +254,8 @@ public class LightingDevice
     public int? DefaultMaxRateHz { get; set; }
     /// <summary>The fastest cap this device accepts in Hz; null when any is allowed.</summary>
     public int? MaxRateCeilingHz { get; set; }
+    /// <summary>True when the device shows an animated look as one paused frame (the MEK 4).</summary>
+    public bool StaticOnly { get; set; }
     /// <summary>How the card's LEDs read the canvas: "led" (a small spot, the default), "nearest", "rows" or "columns" (the mean of the LED's nearest-LED cell, the last two with the cells stretched into bands).</summary>
     public string Sampling { get; set; } = Nexus.Service.Lighting.Engine.SamplingModes.Led;
     /// <summary>How the card's LED combines the canvas pixels it reads: "standard" (plain mean, the default), "vivid" (linear-light mean) or "ignore-black" (mean of the non-near-black pixels).</summary>

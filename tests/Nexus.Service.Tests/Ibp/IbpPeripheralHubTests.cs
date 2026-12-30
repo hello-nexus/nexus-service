@@ -16,7 +16,7 @@ namespace Nexus.Service.Tests.Ibp;
 /// </summary>
 public class IbpPeripheralHubTests
 {
-    private sealed class ScriptedHidDevice : IHidDevice, IHidFeatureCaps
+    internal sealed class ScriptedHidDevice : IHidDevice, IHidFeatureCaps
     {
         public ScriptedHidDevice(HidDeviceInfo info, IReadOnlyList<HidValueCap>? outputCaps, IReadOnlyList<HidValueCap>? featureCaps = null)
         {
@@ -59,7 +59,7 @@ public class IbpPeripheralHubTests
         public void Dispose() => Disposed = true;
     }
 
-    private sealed class ScriptedEnumerator : IHidEnumerator
+    internal sealed class ScriptedEnumerator : IHidEnumerator
     {
         public List<HidDeviceInfo> Infos { get; } = new();
         public Dictionary<string, ScriptedHidDevice> Opened { get; } = new();
@@ -118,7 +118,15 @@ public class IbpPeripheralHubTests
         }
     }
 
-    private static readonly IReadOnlySet<IbpPeripheralModel> AllowAll = new HashSet<IbpPeripheralModel>(IbpPeripheralProtocol.Models);
+    /// <summary>A frame whose first LED carries <paramref name="seq"/>, so consecutive frames differ.</summary>
+    private static RgbColor[] Changing(int ledCount, int seq)
+    {
+        var leds = new RgbColor[ledCount];
+        leds[0] = new RgbColor((byte)seq, (byte)(seq >> 8), 1);
+        return leds;
+    }
+
+    internal static readonly IReadOnlySet<IbpPeripheralModel> AllowAll = new HashSet<IbpPeripheralModel>(IbpPeripheralProtocol.Models);
     private static readonly IReadOnlySet<IbpPeripheralModel> MiceOnly =
         new HashSet<IbpPeripheralModel>(IbpPeripheralProtocol.Models.Where(m => m.Kind == IbpPeripheralKind.Mouse));
 
@@ -196,7 +204,7 @@ public class IbpPeripheralHubTests
     }
 
     [Fact]
-    public void Mek4_frames_are_capped_to_15_hz_and_other_models_are_not()
+    public void Mek4_frames_are_capped_to_its_rate_and_other_models_are_not()
     {
         var hid = new ScriptedEnumerator();
         hid.AddUnit(IbpPeripheralProtocol.Mek4Keyboard, "MK1");
@@ -214,12 +222,12 @@ public class IbpPeripheralHubTests
 
         for (var i = 0; i < 30; i++)
         {
-            Assert.True(hub.WriteFrame(mekId, mekLeds));
+            Assert.True(hub.WriteFrame(mekId, Changing(mekLeds.Length, i)));
             Assert.True(hub.WriteFrame(km7Id, km7Leds));
             now += step;
         }
-        // Mek4 takes no software-mode report: one report per sent frame, every second tick.
-        Assert.Equal(15, mek.Features.Count);
+        // Mek4 takes no software-mode report: one report per sent frame, every third tick.
+        Assert.Equal(IbpPeripheralProtocol.Mek4Keyboard.MaxFrameRateHz, mek.Features.Count);
         Assert.Equal(1 + 30 * 3, km7.Features.Count);
     }
 
@@ -235,19 +243,20 @@ public class IbpPeripheralHubTests
         var id = hub.Attached.Single().DeviceId;
         var leds = new RgbColor[IbpPeripheralProtocol.Mek4Keyboard.LedCount];
         var tick = Stopwatch.Frequency / 30;
-        var minGap = (long)(Stopwatch.Frequency / (double)IbpPeripheralProtocol.Mek4MaxFrameRateHz * 0.9);
+        var minGap = Stopwatch.Frequency / IbpPeripheralProtocol.Mek4Keyboard.MaxFrameRateHz - Stopwatch.Frequency / 1000;
         var sentAt = new List<long>();
+        var seq = 0;
 
         void Tick(long advance)
         {
             var before = mek.Features.Count;
-            Assert.True(hub.WriteFrame(id, leds));
+            Assert.True(hub.WriteFrame(id, Changing(leds.Length, seq++)));
             if (mek.Features.Count != before) sentAt.Add(now);
             now += advance;
         }
 
         for (var i = 0; i < 30; i++) Tick(tick);
-        Assert.Equal(15, sentAt.Count);
+        Assert.Equal(IbpPeripheralProtocol.Mek4Keyboard.MaxFrameRateHz, sentAt.Count);
 
         now += Stopwatch.Frequency * 2; // a stall
         for (var i = 0; i < 300; i++) Tick(i % 2 == 0 ? Stopwatch.Frequency * 31 / 1000 : Stopwatch.Frequency * 47 / 1000);
@@ -256,6 +265,100 @@ public class IbpPeripheralHubTests
         {
             Assert.True(sentAt[i] - sentAt[i - 1] >= minGap, $"gap {i} too short");
         }
+    }
+
+    [Fact]
+    public void A_passed_cap_replaces_the_model_cap_and_applies_on_the_next_frame()
+    {
+        var hid = new ScriptedEnumerator();
+        hid.AddUnit(IbpPeripheralProtocol.Mek4Keyboard, "MK1");
+        long now = 1000;
+        using var hub = new IbpPeripheralHub(hid, () => now, matchOnLinux: true);
+        hub.Reconcile(AllowAll);
+        var mek = hid.Opened["mek4-keyboard-MK1-vendor"];
+        var id = hub.Attached.Single().DeviceId;
+        var leds = new RgbColor[IbpPeripheralProtocol.Mek4Keyboard.LedCount];
+        var tick = Stopwatch.Frequency / 30;
+        var seq = 0;
+
+        int Run(int? cap, int ticks)
+        {
+            var before = mek.Features.Count;
+            for (var i = 0; i < ticks; i++)
+            {
+                Assert.True(hub.WriteFrame(id, Changing(leds.Length, seq++), cap));
+                now += tick;
+            }
+            return mek.Features.Count - before;
+        }
+
+        Assert.Equal(2, Run(1, 60));
+        Assert.Equal(10, Run(5, 60));
+        Assert.Equal(20, Run(null, 60));
+        Assert.Equal(60, Run(0, 60));
+    }
+
+    [Fact]
+    public void Mek4_skips_unchanged_frames_and_resends_after_release_resume_and_reconnect()
+    {
+        var hid = new ScriptedEnumerator();
+        hid.AddUnit(IbpPeripheralProtocol.Mek4Keyboard, "MK1");
+        long now = 1000;
+        using var hub = new IbpPeripheralHub(hid, () => now, matchOnLinux: true);
+        hub.Reconcile(AllowAll);
+        var mek = hid.Opened["mek4-keyboard-MK1-vendor"];
+        var id = hub.Attached.Single().DeviceId;
+        var n = IbpPeripheralProtocol.Mek4Keyboard.LedCount;
+        var second = Stopwatch.Frequency;
+
+        int Write(RgbColor[] leds)
+        {
+            var before = mek.Features.Count;
+            Assert.True(hub.WriteFrame(id, leds));
+            now += second;
+            return mek.Features.Count - before;
+        }
+
+        Assert.Equal(1, Write(Changing(n, 1)));
+        for (var i = 0; i < 20; i++) Assert.Equal(0, Write(Changing(n, 1)));
+        Assert.Equal(1, Write(Changing(n, 2)));
+        Assert.Equal(0, Write(Changing(n, 2)));
+
+        hub.ReleaseToFirmware(id);
+        Assert.Equal(1, Write(Changing(n, 2)));
+        Assert.Equal(0, Write(Changing(n, 2)));
+
+        hub.OnSystemResumed();
+        Assert.Equal(1, Write(Changing(n, 2)));
+        Assert.Equal(0, Write(Changing(n, 2)));
+
+        // A changed frame inside the cap gap waits, then goes out once the gap passes although nothing changed since.
+        Assert.Equal(1, Write(Changing(n, 3)));
+        now -= second;
+        Assert.Equal(0, Write(Changing(n, 4)));
+        Assert.Equal(1, Write(Changing(n, 4)));
+
+        hid.Opened.Clear();
+        hub.Reconcile(new HashSet<IbpPeripheralModel>());
+        hub.Reconcile(AllowAll);
+        var reopened = hid.Opened["mek4-keyboard-MK1-vendor"];
+        id = hub.Attached.Single().DeviceId;
+        Assert.True(hub.WriteFrame(id, Changing(n, 4)));
+        Assert.Single(reopened.Features);
+    }
+
+    [Fact]
+    public void Other_models_still_resend_unchanged_frames()
+    {
+        var hid = new ScriptedEnumerator();
+        hid.AddUnit(IbpPeripheralProtocol.Mk9Keyboard, "MK1");
+        using var hub = new IbpPeripheralHub(hid, matchOnLinux: true);
+        hub.Reconcile(AllowAll);
+        var dev = hid.Opened["mk9-keyboard-MK1-vendor"];
+        var id = hub.Attached.Single().DeviceId;
+        var leds = new RgbColor[IbpPeripheralProtocol.Mk9Keyboard.LedCount];
+        for (var i = 0; i < 5; i++) Assert.True(hub.WriteFrame(id, leds));
+        Assert.Equal(5, dev.Features.Count);
     }
 
     [Fact]
@@ -423,7 +526,7 @@ public class IbpPeripheralHubTests
     }
 
     [Fact]
-    public void Mk11_feature_collection_streams_seven_feature_reports_at_most_15_hz()
+    public void Mk11_feature_collection_streams_seven_feature_reports_at_most_30_hz_and_only_on_change()
     {
         var hid = new ScriptedEnumerator();
         hid.AddUnit(IbpPeripheralProtocol.Mk11Keyboard, "M11");
@@ -440,13 +543,28 @@ public class IbpPeripheralHubTests
         Assert.Equal(Enumerable.Range(0, 7).Select(i => (byte)i), dev.Features.Select(f => f[4]));
         Assert.Empty(dev.Writes);
 
-        // A tick 1/30 s later is inside the 15 Hz gap: skipped, nothing sent.
-        now += Stopwatch.Frequency / 30;
-        Assert.True(hub.WriteFrame(id, leds));
+        // Ticks half the cap's interval apart: a changed frame waits out the gap, then goes out.
+        var n = IbpPeripheralProtocol.Mk11Keyboard.LedCount;
+        Assert.Equal(30, IbpPeripheralProtocol.Mk11Keyboard.MaxFrameRateHz);
+        now += Stopwatch.Frequency / 60;
+        Assert.True(hub.WriteFrame(id, Changing(n, 1)));
         Assert.Equal(7, dev.Features.Count);
-        now += Stopwatch.Frequency / 30;
-        Assert.True(hub.WriteFrame(id, leds));
+        now += Stopwatch.Frequency / 60;
+        Assert.True(hub.WriteFrame(id, Changing(n, 1)));
         Assert.Equal(14, dev.Features.Count);
+
+        // The same frame is not resent, however long it holds; a handback resends it once.
+        for (var i = 0; i < 10; i++)
+        {
+            now += Stopwatch.Frequency;
+            Assert.True(hub.WriteFrame(id, Changing(n, 1)));
+        }
+        Assert.Equal(14, dev.Features.Count);
+        hub.ReleaseToFirmware(id);
+        var afterRelease = dev.Features.Count;
+        now += Stopwatch.Frequency;
+        Assert.True(hub.WriteFrame(id, Changing(n, 1)));
+        Assert.Equal(afterRelease + 7, dev.Features.Count);
     }
 
     [Fact]

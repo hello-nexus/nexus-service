@@ -48,7 +48,8 @@ public readonly record struct IbpLed(int Column, int Row, int WireSlot);
 public sealed class IbpPeripheralModel
 {
     public IbpPeripheralModel(string id, string name, IbpPeripheralKind kind, int productId, IbpWireFormat wire,
-        int reportLength, int wireSlots, int gridWidth, int gridHeight, IbpLed[] leds)
+        int reportLength, int wireSlots, int gridWidth, int gridHeight, IbpLed[] leds,
+        int maxFrameRateHz = 0, bool rateCapPicker = false, bool staticOnly = false)
     {
         Id = id;
         Name = name;
@@ -60,6 +61,9 @@ public sealed class IbpPeripheralModel
         GridWidth = gridWidth;
         GridHeight = gridHeight;
         Leds = leds;
+        MaxFrameRateHz = maxFrameRateHz;
+        RateCapPicker = rateCapPicker;
+        StaticOnly = staticOnly;
     }
 
     /// <summary>Stable slug used in device ids ("km7-keyboard").</summary>
@@ -95,20 +99,20 @@ public sealed class IbpPeripheralModel
     /// <summary>Bytes one encoded frame occupies (<see cref="ReportCount"/> × <see cref="ReportLength"/>).</summary>
     public int FrameBytes => ReportCount * ReportLength;
 
-    /// <summary>
-    /// Ceiling on lighting frames per second sent to this model; 0 leaves the
-    /// writer's own tick rate in charge. The MEK 4 drops keystrokes while
-    /// Nexus Control streams faster than this; the MK11 shares its cap.
-    /// </summary>
-    public int MaxFrameRateHz => Wire switch
-    {
-        IbpWireFormat.Mek4 => IbpPeripheralProtocol.Mek4MaxFrameRateHz,
-        IbpWireFormat.Mk11 => IbpPeripheralProtocol.Mk11MaxFrameRateHz,
-        _ => 0,
-    };
+    /// <summary>Ceiling on lighting frames per second sent to this model; 0 leaves the writer's own tick rate in charge.</summary>
+    public int MaxFrameRateHz { get; }
+
+    /// <summary>True when Customize device offers the Frame cap picker, up to <see cref="MaxFrameRateHz"/>.</summary>
+    public bool RateCapPicker { get; }
+
+    /// <summary>True when the model shows one paused frame of an animated look instead of streaming it, rewritten only when the look or its settings change.</summary>
+    public bool StaticOnly { get; }
 
     /// <summary>The MK11 spec leaves the report type open, so an output report of <see cref="ReportLength"/> on <see cref="IbpPeripheralProtocol.ReportIdMk11"/> is accepted too.</summary>
     public bool AcceptsOutputReport => Wire == IbpWireFormat.Mk11;
+
+    /// <summary>True when an unchanged frame is not resent: the MEK 4 holds the last frame with no keepalive (seen on T1), and every write costs it typing.</summary>
+    public bool SendsOnlyOnChange => MaxFrameRateHz > 0 || StaticOnly;
 
     /// <summary>Stock per-LED positions on the unit square, in frame order.</summary>
     public (float[] U, float[] V) ComputeUv()
@@ -157,7 +161,6 @@ public static class IbpPeripheralProtocol
     public const int Mk9ColorOffset = 8;
 
     public const int Mek4ReportLength = 382;
-    public const int Mek4MaxFrameRateHz = 15;
     public const int Mek4WireSlots = 126;
     public const int Mek4ColorOffset = 4;
 
@@ -167,8 +170,6 @@ public static class IbpPeripheralProtocol
     public const int Mk11LedsPerReport = 19;
     public const int Mk11ColorOffset = 5;
     public const int Mk11WireSlots = 126;
-    // The MEK 4's validated rate; the MK11's keystroke tolerance is unmeasured.
-    public const int Mk11MaxFrameRateHz = 15;
 
     // ── Model catalog ──
 
@@ -205,18 +206,38 @@ public static class IbpPeripheralProtocol
     public static readonly IbpPeripheralModel Mek4Keyboard = new(
         "mek4-keyboard", "iBUYPOWER MEK 4 Keyboard", IbpPeripheralKind.Keyboard, 0x0302,
         IbpWireFormat.Mek4, Mek4ReportLength, Mek4WireSlots,
-        gridWidth: 21, gridHeight: 6, Mek4Leds());
+        gridWidth: 21, gridHeight: 6, Mek4Leds(),
+        // Every write costs the firmware about 100 ms and keys typed meanwhile are missed, even at 1 Hz (T1).
+        maxFrameRateHz: 10, staticOnly: true);
 
     public static readonly IbpPeripheralModel Mk11Keyboard = new(
         "mk11-keyboard", "iBUYPOWER MK11 Keyboard", IbpPeripheralKind.Keyboard, 0x0306,
         IbpWireFormat.Mk11, Mk11ReportLength, Mk11WireSlots,
-        gridWidth: 21, gridHeight: 6, Mk11Leds());
+        gridWidth: 21, gridHeight: 6, Mk11Leds(),
+        // Keystroke tolerance under streaming is unmeasured.
+        maxFrameRateHz: 30, rateCapPicker: true);
 
     public static readonly IReadOnlyList<IbpPeripheralModel> Models = new[]
     {
         Km7Keyboard, Km10Keyboard, Mk9Keyboard, Mk9ProKeyboard, Mek4Keyboard, Mk11Keyboard,
         Km7Mouse, Km10Mouse,
     };
+
+    /// <summary>True when <paramref name="deviceId"/> names a unit of a static-only model, attached or not.</summary>
+    public static bool IsStaticOnlyDeviceId(string deviceId)
+    {
+        if (!deviceId.StartsWith(DeviceIdPrefix, StringComparison.Ordinal)) return false;
+        var rest = deviceId.AsSpan(DeviceIdPrefix.Length);
+        foreach (var m in Models)
+        {
+            if (m.StaticOnly && rest.StartsWith(m.Id, StringComparison.Ordinal)
+                && rest.Length > m.Id.Length && rest[m.Id.Length] == ':')
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     public static IbpPeripheralModel? ForProductId(int productId)
     {
