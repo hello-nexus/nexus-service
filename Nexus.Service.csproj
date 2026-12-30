@@ -1093,6 +1093,10 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(RuntimeIdentifier)' != '' AND !$(RuntimeIdentifier.StartsWith('linux'))">
+    <Compile Remove="src/Activity/BeatsProvider.cs" />
+    <Compile Remove="src/Activity/LinuxAudioDeviceProvider.cs" />
+    <Compile Remove="src/Activity/PulseAudioGraph.cs" />
+    <Compile Remove="src/Activity/SessionAudioCli.cs" />
     <Compile Remove="src/Activity/LinuxMediaProvider.cs" />
     <Compile Remove="src/Activity/LinuxNetworkProvider.cs" />
     <Compile Remove="src/Activity/LinuxScreenTimeProvider.cs" />

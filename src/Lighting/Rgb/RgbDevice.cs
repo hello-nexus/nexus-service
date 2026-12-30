@@ -178,16 +178,24 @@ public sealed class RgbDevice
     /// <summary>Id for a device without serial or location, assigned by <see cref="OpenRgbPinnedIds"/> before <see cref="StableId"/> is first read.</summary>
     public string? PinnedId { get; set; }
 
+    /// <summary>True when this Linux i2c device's saved keys live under its bus-less id.</summary>
+    public bool DropsBusNumber { get; set; }
+
     private string BuildStableId()
     {
         if (!string.IsNullOrEmpty(Serial))
             return $"openrgb-s-{Sanitize(Serial)}";
         if (!string.IsNullOrEmpty(Location))
+        {
+            // Linux numbers /dev/i2c-N in driver load order, which differs between distros and boots.
+            if (DropsBusNumber && OpenRgbSmbusIds.BuslessLocation(Location) is { } busless)
+                return $"openrgb-l-{Sanitize(busless)}";
             return $"openrgb-l-{Sanitize(Location)}";
+        }
         return PinnedId ?? $"openrgb-{Index}";
     }
 
-    private static string Sanitize(string s)
+    internal static string Sanitize(string s)
     {
         var buf = new char[s.Length];
         for (int i = 0; i < s.Length; i++)
