@@ -34,6 +34,7 @@ public static class DeviceControlPolicy
         ["lianli-hydroshift-lcd"] = "lian-li-l-connect",
         ["strimer"] = "lian-li-l-connect",
         ["lianli-screen88"] = "lian-li-l-connect",
+        ["lianli-screen92"] = "lian-li-l-connect",
         ["lianli-hydroshift2"] = "lian-li-l-connect",
         ["lianli-hydroshift2-curve"] = "lian-li-l-connect",
         ["lianli-galahad2-lcd"] = "lian-li-l-connect",
@@ -57,7 +58,7 @@ public static class DeviceControlPolicy
         "lianli-galahad2-lcd",
         "corsair-xc7-lcd", "corsair-capellix-lcd", "corsair-nautilus-lcd", "idcooling-fx-lcd",
         "asrock-lcd", "asus-slc4-lcd", "corsair-link-lcd",
-        "thermalright-lcd", "thermalright-trofeo-vision", "asus-ryujin-lcd", "asus-ryujin-extreme", "lianli-screen88", "asus-glacial-lcd",
+        "thermalright-lcd", "thermalright-trofeo-vision", "asus-ryujin-lcd", "asus-ryujin-extreme", "lianli-screen88", "lianli-screen92", "asus-glacial-lcd",
         "deepcool-mystique", "steelseries-apex-oled",
     };
 
