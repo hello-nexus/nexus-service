@@ -29,6 +29,9 @@ public static class ServiceLaunchIntent
             : DefaultServicePort;
     }
 
+    /// <summary>Windows only: a .NET 11 Unix named mutex lives under XDG_RUNTIME_DIR, which the Linux root daemon points at the user's /run/user/&lt;uid&gt; and the runtime then refuses.</summary>
+    public static bool TakesSingleInstanceMutex(bool isWindows, bool testHost) => isWindows && !testHost;
+
     public static string LocalDashboardUrl(int servicePort)
     {
         var port = servicePort > 0 ? servicePort : DefaultServicePort;
