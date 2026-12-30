@@ -1684,7 +1684,8 @@ public sealed partial class ProfileManager : IDisposable
         return added;
     }
 
-    public ProfileEntry ImportProfile(string name, NexusSettings data, bool replaceExisting = false)
+    /// <param name="beforeWrite">Runs on <paramref name="data"/> under the lock, once nothing can refuse the import and before anything is written.</param>
+    public ProfileEntry ImportProfile(string name, NexusSettings data, bool replaceExisting = false, Action<NexusSettings>? beforeWrite = null)
     {
         Nexus.Service.Lighting.PinMigration.Apply(data);
         Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(data);
@@ -1702,7 +1703,11 @@ public sealed partial class ProfileManager : IDisposable
             data.SharedCategories = new List<string>();
             data.AiIntegration = new AiIntegrationSettings();
 
-            var trimmed = ImportedName(name);
+            var trimmed = (name ?? "").Trim();
+            if (string.IsNullOrEmpty(trimmed))
+            {
+                trimmed = "Imported";
+            }
 
             var existing = _manifest.Profiles.FirstOrDefault(p =>
                 string.Equals(p.Name, trimmed, StringComparison.OrdinalIgnoreCase));
@@ -1714,6 +1719,8 @@ public sealed partial class ProfileManager : IDisposable
                 {
                     throw new ProfileNameConflictException(trimmed);
                 }
+
+                beforeWrite?.Invoke(data);
 
                 // Overwrite in place: keep the id, manifest position and
                 // CreatedAt so active/Primary references and the reorder
@@ -1743,6 +1750,8 @@ public sealed partial class ProfileManager : IDisposable
                 {
                     throw new InvalidOperationException("Maximum number of profiles reached.");
                 }
+
+                beforeWrite?.Invoke(data);
 
                 var id = Guid.NewGuid().ToString("N")[..8];
                 entry = new ProfileEntry { Id = id, Name = trimmed, CreatedAt = now, UpdatedAt = now };
@@ -1782,46 +1791,35 @@ public sealed partial class ProfileManager : IDisposable
         var wrapper = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.ProfileExport);
         if (wrapper?.Settings is not null)
         {
+            DropNullPanelEntries(wrapper.Settings);
             return (wrapper.Name ?? "Imported", wrapper.Settings);
         }
 
         var data = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings)
                    ?? throw new InvalidOperationException("Invalid profile data.");
+        DropNullPanelEntries(data);
         return ("Imported", data);
     }
 
     /// <summary>Imports parsed file settings: <see cref="ImportProfile"/> after the untrusted-value clamps.</summary>
-    internal ProfileEntry ImportSettings(string name, NexusSettings data, bool replaceExisting)
+    internal ProfileEntry ImportSettings(string name, NexusSettings data, bool replaceExisting, Action<NexusSettings>? beforeWrite = null)
     {
         SanitizeShaderParams(data);
-        return ImportProfile(name, data, replaceExisting);
+        return ImportProfile(name, data, replaceExisting, beforeWrite);
     }
 
-    /// <summary>Throws what <see cref="ImportProfile"/> would refuse with, so a caller can stop before it writes anything else.</summary>
-    internal void EnsureCanImport(string name, bool replaceExisting)
+    // A hand-edited file can null these, and every panel walk, a later profile switch included, reads them.
+    private static void DropNullPanelEntries(NexusSettings data)
     {
-        lock (_lock)
+        data.PanelDevices ??= new();
+        foreach (var id in data.PanelDevices.Where(kv => kv.Value is null).Select(kv => kv.Key).ToList())
         {
-            ThrowIfHeld();
-            var trimmed = ImportedName(name);
-            if (_manifest.Profiles.Any(p => string.Equals(p.Name, trimmed, StringComparison.OrdinalIgnoreCase)))
-            {
-                if (!replaceExisting)
-                {
-                    throw new ProfileNameConflictException(trimmed);
-                }
-            }
-            else if (_manifest.Profiles.Count >= MaxProfiles)
-            {
-                throw new InvalidOperationException("Maximum number of profiles reached.");
-            }
+            data.PanelDevices.Remove(id);
         }
-    }
-
-    private static string ImportedName(string? name)
-    {
-        var trimmed = (name ?? "").Trim();
-        return trimmed.Length == 0 ? "Imported" : trimmed;
+        foreach (var record in data.PanelDevices.Values)
+        {
+            record.Presets?.RemoveAll(p => p is null);
+        }
     }
 
     /// <summary>

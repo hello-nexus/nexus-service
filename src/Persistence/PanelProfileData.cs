@@ -169,7 +169,7 @@ public static class PanelProfileData
 
     /// <summary>The file's records and the live panels they pair with, the pairing a profile apply uses.</summary>
     internal static IReadOnlyDictionary<PanelDeviceRecord, PanelDeviceRecord> PairWithLive(NexusSettings file, NexusSettings live) =>
-        Pair(file.PanelDevices.Values.ToList(), live.PanelDevices.Values.Where(r => !IsPhone(r)).ToList());
+        Pair(file.PanelDevices.Values.Where(r => r is not null).ToList(), live.PanelDevices.Values.Where(r => !IsPhone(r)).ToList());
 
     private static bool MatchesLive(PanelDeviceRecord saved, Dictionary<PanelDeviceRecord, PanelDeviceRecord> matched, HashSet<string?> liveKeys) =>
         matched.ContainsKey(saved) || (saved.FingerprintKey is { } k && liveKeys.Contains(k));

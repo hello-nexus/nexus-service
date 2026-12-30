@@ -193,6 +193,24 @@ public sealed class ProfilePackageRoutesTests : IDisposable
         Assert.Equal(["profile.json"], zip.Entries.Select(e => e.FullName));
     }
 
+    [Theory]
+    [InlineData("""null""")]
+    [InlineData("""{"gone":null}""")]
+    [InlineData("""{"p":{"id":"p","presets":[null],"backgroundMediaOrder":[null]}}""")]
+    public async Task NullPanelEntries_ImportWithoutThem(string panelDevices)
+    {
+        var png = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 3 };
+        var imageId = PackageAssets.Sha256Hex(png);
+        var json = Encoding.UTF8.GetBytes("""{"name":"Nulls","settings":{"hasPanelsData":true,"panelDevices":PANELS}}""".Replace("PANELS", panelDevices));
+        var file = Zip(("profile.json", json), ($"assets/deck-images/{imageId}.png", png));
+
+        var id = await ImportAsNew(file);
+        Profiles.SwitchProfile(id);
+
+        Assert.Equal(id, Profiles.ActiveProfileId);
+        Assert.NotNull(_factory.Services.GetRequiredService<DeckImageStore>().TryLoad(imageId));
+    }
+
     public static TheoryData<bool> Shapes => new() { true, false };
 
     [Theory]

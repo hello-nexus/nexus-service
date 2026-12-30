@@ -276,16 +276,25 @@ public static class ProfileRoutes
                 return Results.NotFound(ApiResponse.Fail("Profile not found."));
             }
             var package = CreateSpoolFile();
+            var handedOff = false;
             try
             {
                 ProfilePackage.Write(package, json, rep ? null : new ProfileAssetLibraries(bgLibrary, mediaLibrary, deckImages, slv3Media, corsairMedia));
                 package.Position = 0;
-                return Results.Stream(package, "application/zip");
+                var result = Results.Stream(package, "application/zip");
+                handedOff = true;
+                return result;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                package.Dispose();
                 return Results.Json(ApiResponse.Fail("data store busy, retry"), AppJsonContext.Default.ApiResponse, statusCode: 503);
+            }
+            finally
+            {
+                if (!handedOff)
+                {
+                    package.Dispose();
+                }
             }
         });
 
@@ -338,16 +347,16 @@ public static class ProfileRoutes
                 {
                     ProfilePackage.StripPrivileged(settings, isListed);
                 }
-                if (parsed.Assets is { } assets)
+                var lightingMediaAdded = false;
+                Action<NexusSettings>? restoreAssets = parsed.Assets is { } assets
+                    ? data => lightingMediaAdded = ProfilePackage.Restore(data, assets,
+                        new ProfileAssetLibraries(bgLibrary, mediaLibrary, deckImages, slv3Media, corsairMedia), store.Load()).LightingMediaAdded
+                    : null;
+                var entry = pm.ImportSettings(name, settings, replace == true, restoreAssets);
+                if (lightingMediaAdded)
                 {
-                    pm.EnsureCanImport(name, replace == true);
-                    var libraries = new ProfileAssetLibraries(bgLibrary, mediaLibrary, deckImages, slv3Media, corsairMedia);
-                    if (ProfilePackage.Restore(settings, assets, libraries, store.Load()).LightingMediaAdded)
-                    {
-                        PanelTopics.BroadcastMediaLibrary(hub);
-                    }
+                    PanelTopics.BroadcastMediaLibrary(hub);
                 }
-                var entry = pm.ImportSettings(name, settings, replace == true);
                 string? setupOutcome = null;
                 if (!skipAppData)
                 {

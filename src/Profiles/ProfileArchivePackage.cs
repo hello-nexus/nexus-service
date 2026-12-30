@@ -13,10 +13,7 @@ using Nexus.Service.Widgets;
 
 namespace Nexus.Service.Profiles;
 
-/// <summary>
-/// Reader for both .nexusprofile zips: the <see cref="ProfilePackage"/> (<c>profile.json</c>
-/// plus assets) and the legacy one with an <c>app-data/&lt;appId&gt;/&lt;key&gt;.json</c> entry per document.
-/// </summary>
+/// <summary>Reader for both .nexusprofile zips: the <see cref="ProfilePackage"/> and the legacy one with <c>app-data/</c> entries.</summary>
 public static class ProfileArchivePackage
 {
     /// <summary>Bounds the content read from a whole archive, against bytes actually read and never a zip entry's declared Length, which a crafted entry can lie about.</summary>
@@ -44,7 +41,7 @@ public static class ProfileArchivePackage
     {
         public bool Ok => Error is null;
         public string? Error { get; init; }
-        /// <summary>Raw profile.json text, fed straight into ProfileManager.ImportProfileJson so the existing shader-param sanitisation and legacy-shape handling run unchanged.</summary>
+        /// <summary>Raw profile.json text; the import route reads it with ProfileManager.ParseProfileJson.</summary>
         public string? ProfileJson { get; init; }
         public IReadOnlyList<Entry> AppData { get; init; } = new List<Entry>();
         /// <summary>profile.json as read, its app data and wiring included.</summary>

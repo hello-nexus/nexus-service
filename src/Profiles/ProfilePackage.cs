@@ -60,10 +60,7 @@ public sealed class ProfilePackageAssets
 
 public readonly record struct ProfileAssetRestoreResult(bool LightingMediaAdded);
 
-/// <summary>
-/// The profile file: a zip of <c>profile.json</c> (the <see cref="Models.Profiles.ProfileExport"/>
-/// JSON) and every uploaded asset its settings reference. Read by <see cref="ProfileArchivePackage"/>.
-/// </summary>
+/// <summary>The profile file: a zip of <c>profile.json</c> and every uploaded asset its settings reference.</summary>
 public static class ProfilePackage
 {
     public const long MaxPackageBytes = ProfileArchivePackage.MaxArchiveBytes;
@@ -106,7 +103,7 @@ public static class ProfilePackage
         {
             assets.TryAddDeckImage(id, libraries.DeckImages);
         }
-        foreach (var record in Records(settings).Where(r => MediaLibrary.IsValidId(r.Id)))
+        foreach (var record in Records(settings).Where(r => !PanelProfileData.IsPhone(r) && MediaLibrary.IsValidId(r.Id)))
         {
             foreach (var id in Looks(record).SelectMany(PackageAssets.PanelBgIds))
             {
@@ -143,17 +140,15 @@ public static class ProfilePackage
         }
     }
 
-    /// <summary>
-    /// Restores the package's assets and points <paramref name="settings"/> at the ids they landed
-    /// under. Panel backgrounds go to the panel in <paramref name="live"/> each file record pairs
-    /// with; a record with no pair keeps its ids.
-    /// </summary>
+    /// <summary>Restores the assets and points <paramref name="settings"/> at their ids; a background goes to the live panel its record pairs with.</summary>
     public static ProfileAssetRestoreResult Restore(
         NexusSettings settings,
         ProfilePackageAssets assets,
         ProfileAssetLibraries libraries,
         NexusSettings live)
     {
+        var panels = PanelProfileData.PairWithLive(settings, live);
+
         foreach (var id in assets.Ids(PackageAssetKind.DeckImage))
         {
             foreach (var (fileName, bytes) in assets.Load(PackageAssetKind.DeckImage, id)!)
@@ -162,7 +157,7 @@ public static class ProfilePackage
             }
         }
 
-        foreach (var (saved, panel) in PanelProfileData.PairWithLive(settings, live))
+        foreach (var (saved, panel) in panels)
         {
             var ids = RestoreItems(assets, PackageAssetKind.PanelBg, Looks(saved).SelectMany(PackageAssets.PanelBgIds),
                 (id, files) => PackageAssets.RestorePanelBg(libraries.PanelBg, panel.Id, id, files));

@@ -27,10 +27,7 @@ public enum PackageAssetKind
 /// <summary>A validated asset entry path. <see cref="FileName"/> is <c>&lt;hash&gt;.&lt;ext&gt;</c> for deck images.</summary>
 public readonly record struct PackageAssetPath(PackageAssetKind Kind, string Id, string FileName);
 
-/// <summary>
-/// The asset layout, validation, writing and restore shared by preset packages
-/// and profile packages.
-/// </summary>
+/// <summary>The asset layout, validation, writing and restore shared by preset and profile packages.</summary>
 public static class PackageAssets
 {
     public const long MaxAssetBytes = 32 * 1024 * 1024;
@@ -291,7 +288,7 @@ public static class PackageAssets
         {
             look.BackgroundMediaId = mapped;
         }
-        look.BackgroundMediaOrder = look.BackgroundMediaOrder?.Select(id => ids.GetValueOrDefault(id, id)).ToList();
+        look.BackgroundMediaOrder = look.BackgroundMediaOrder?.Select(id => id is not null && ids.TryGetValue(id, out var landed) ? landed : id!).ToList();
     }
 
     /// <summary>The valid background ids a look shows, each once.</summary>
