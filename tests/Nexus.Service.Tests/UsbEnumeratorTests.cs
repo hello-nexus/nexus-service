@@ -360,4 +360,10 @@ public class UsbEnumeratorTests
         // A Mac with nothing on its USB ports may list no IOUSBHostDevice at all; every listed entry carries ids.
         Assert.All(devices, d => Assert.True(d.VendorId > 0 && d.ProductId > 0, d.HardwareId));
     }
+
+    [MacOnlyFact]
+    public void Mac_FindSerialPorts_ReturnsEmpty_ForAnAbsentDevice()
+    {
+        Assert.Empty(MacUsbEnumerator.FindSerialPorts(0xFFFF, 0xFFFF));
+    }
 }

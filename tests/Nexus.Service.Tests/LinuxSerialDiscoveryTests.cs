@@ -106,6 +106,16 @@ public class LinuxSerialDiscoveryTests
     }
 
     [NonWindowsFact]
+    public void FindIn_SkipsNodeWithNoSysfsEntry_AndStillFindsTheBoard()
+    {
+        using var t = new TempDir();
+        t.Write("dev/ttyACM1", "");
+        AddDevice(t, "ttyACM0", "1-1", "3a59", "2a08", "CDAB");
+        var m = Assert.Single(LinuxSerialDiscovery.FindIn(Dev(t), SysTty(t), 0x3A59, 0x2A08));
+        Assert.Equal("CDAB", m.Serial);
+    }
+
+    [NonWindowsFact]
     public void Strict_FindIn_throws_on_a_missing_dev_root_where_the_lenient_one_returns_empty()
     {
         using var t = new TempDir();
