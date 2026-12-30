@@ -7,6 +7,8 @@ using System.Threading.Tasks;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Lighting;
+using Nexus.Service.Panel;
+using Nexus.Service.Panel.Streams;
 using Nexus.Service.Peripherals.BulkPanels;
 using Nexus.Service.Persistence;
 using Xunit;
@@ -804,6 +806,109 @@ public class HydroShift2CurveTests
         }
 
         public void Dispose() { }
+    }
+
+    [Fact]
+    public async Task A_curve_stays_listed_through_the_desktop_mode_reboot_and_while_a_video_holds_it()
+    {
+        var configPath = Path.Combine(Path.GetTempPath(), "nexus-curve-" + Guid.NewGuid().ToString("N") + ".json");
+        var storePath = Path.Combine(Path.GetTempPath(), "nexus-curvest-" + Guid.NewGuid().ToString("N") + ".json");
+        using var config = new JsonConfigStore(configPath);
+        long now = 1_000;
+        var pipe = new GlassPipe { Answers = true };
+        var driver = new HydroShift2CurveLcdDriver(() => Interlocked.Read(ref now));
+        using var hub = new BulkPanelHub(driver);
+        var gate = new DeviceControlGate(config);
+        gate.SetEnabled(driver.HandlerId, true);
+        var video = false;
+        var coordinator = new StreamedPanelCoordinator(
+            new[] { new BulkPanelDiscovery(hub, withheld: () => video, listedWhileWithheld: true) },
+            new StreamedPanelStore(storePath), new PanelDeviceRegistry(config), gate, notifyOverlay: null);
+        var usb = new RebootingUsb(driver, pipe);
+        var worker = new BulkPanelConnectionWorker(
+            new NoHid(), new PipeFactory(pipe), hub, gate, new HardwarePresence(usb),
+            connectPollMs: 50, presencePollMs: 50, rebootMissLimit: 1000);
+        var removedSeen = false;
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            Assert.True(await Eventually(() => hub.IsConnected));
+            coordinator.TickOnce();
+            var panelId = Assert.Single(coordinator.LivePanelDeviceIds());
+            hub.ConnectionChanged += () => removedSeen |= hub.IsRemoved;
+
+            driver.RequestReboot();
+            Assert.True(await Eventually(() => usb.OffBus && !hub.IsConnected));
+            var polls = usb.Polls;
+            Assert.True(await Eventually(() => usb.Polls >= polls + 4));
+            coordinator.TickOnce();
+            Assert.Equal(panelId, Assert.Single(coordinator.LivePanelDeviceIds()));
+
+            Interlocked.Add(ref now, 20_000);
+            usb.Return();
+            Assert.True(await Eventually(() => hub.IsConnected));
+            coordinator.TickOnce();
+            Assert.Equal(panelId, Assert.Single(coordinator.LivePanelDeviceIds()));
+            Assert.False(removedSeen);
+
+            video = true;
+            coordinator.TickOnce();
+            Assert.Empty(coordinator.GetAssignments().Assignments);
+            Assert.Equal(panelId, Assert.Single(coordinator.LivePanelDeviceIds()));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            await coordinator.StopAsync(CancellationToken.None);
+            coordinator.Dispose();
+            try { File.Delete(configPath); } catch { }
+            try { File.Delete(storePath); } catch { }
+        }
+    }
+
+    private static async Task<bool> Eventually(Func<bool> condition, int timeoutMs = 8000)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            if (condition())
+            {
+                return true;
+            }
+            await Task.Delay(20);
+        }
+        return condition();
+    }
+
+    /// <summary>The display leaves the bus once it is told to reboot, until <see cref="Return"/>.</summary>
+    private sealed class RebootingUsb : IUsbEnumerator
+    {
+        private readonly HydroShift2CurveLcdDriver _driver;
+        private readonly GlassPipe _pipe;
+        private volatile bool _returned;
+        private int _polls;
+
+        public RebootingUsb(HydroShift2CurveLcdDriver driver, GlassPipe pipe) => (_driver, _pipe) = (driver, pipe);
+
+        public int Polls => Volatile.Read(ref _polls);
+        public bool OffBus => !_returned && _pipe.Commands.Contains(HydroShift2CurveProtocol.CommandReboot);
+        public void Return() => _returned = true;
+
+        public List<UsbDeviceEntry> Enumerate()
+        {
+            Interlocked.Increment(ref _polls);
+            return OffBus
+                ? new()
+                : new() { new() { VendorId = _driver.VendorId, ProductId = _driver.ProductIds[0] } };
+        }
+    }
+
+    private sealed class NoHid : Nexus.Service.Peripherals.Hid.IHidEnumerator
+    {
+        public IReadOnlyList<Nexus.Service.Peripherals.Hid.HidDeviceInfo> Find(int vendorId, int productId) => Array.Empty<Nexus.Service.Peripherals.Hid.HidDeviceInfo>();
+        public IReadOnlyList<Nexus.Service.Peripherals.Hid.HidDeviceInfo> FindAll() => Array.Empty<Nexus.Service.Peripherals.Hid.HidDeviceInfo>();
+        public Nexus.Service.Peripherals.Hid.IHidDevice? Open(string path, bool forInput = false) => null;
     }
 
     /// <summary>Stands in for the glass: decrypts each command header and, when it answers, replies [cmd, C8].</summary>
