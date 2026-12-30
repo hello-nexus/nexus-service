@@ -153,9 +153,15 @@ internal static class FleetDeviceCollector
     private static int CompareEmptyLast(string a, string b) =>
         a.Length == 0 || b.Length == 0 ? b.Length.CompareTo(a.Length) : string.CompareOrdinal(a, b);
 
+    private const int MaxStringLength = 64;
+
     private static string Trim(string? value)
     {
         var v = (value ?? "").Trim();
-        return v.Length <= 64 ? v : v.Substring(0, 64);
+        if (v.Length <= MaxStringLength)
+            return v;
+        // The value is final here: nexus-api and the hash must see exactly what is sent, so no half surrogate and no trailing space.
+        var end = char.IsHighSurrogate(v[MaxStringLength - 1]) ? MaxStringLength - 1 : MaxStringLength;
+        return v[..end].TrimEnd();
     }
 }

@@ -194,6 +194,30 @@ public class FleetDeviceCollectorTests
         Assert.Equal(new[] { "vid", "pid", "name", "manufacturer" }, devices[1].EnumerateObject().Select(p => p.Name).ToArray());
     }
 
+    public static TheoryData<string, string> CappedStrings() => new()
+    {
+        { new string('N', 63) + "\U0001F600", new string('N', 63) },
+        { new string('N', 62) + "\U0001F600", new string('N', 62) + "\U0001F600" },
+        { new string('N', 63) + " tail", new string('N', 63) },
+        { new string('N', 64), new string('N', 64) },
+    };
+
+    [Theory]
+    [MemberData(nameof(CappedStrings))]
+    public void Every_string_is_capped_in_its_final_form(string reported, string sent)
+    {
+        var device = Assert.Single(FleetDeviceCollector.Collect(new[]
+        {
+            new UsbDeviceEntry
+            {
+                VendorId = 1, ProductId = 2, Name = reported, Manufacturer = reported,
+                ManufacturerString = reported, ProductString = reported,
+            },
+        }));
+
+        Assert.Equal((sent, sent, sent, sent), (device.Name, device.Manufacturer, device.DeviceManufacturer, device.DeviceProduct));
+    }
+
     [Fact]
     public void Never_carries_a_serial()
     {
