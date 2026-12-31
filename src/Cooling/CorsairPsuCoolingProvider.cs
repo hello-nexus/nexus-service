@@ -12,8 +12,11 @@ namespace Nexus.Service.Cooling;
 public readonly record struct PsuTemperature(string Name, float Celsius);
 
 /// <summary>The fan of a digital Corsair PSU as channel "corsair-psu:1"; hardware mode until a duty is written, floor 30, fails closed to hardware mode.</summary>
-public sealed class CorsairPsuCoolingProvider : IFanControlProvider, ICoolingProvider, IDisposable
+public sealed class CorsairPsuCoolingProvider : IFanControlProvider, ICoolingProvider, IPlatformListedFans, IDisposable
 {
+    // LHM's Corsair PSU group covers every model this drives (CorsairPsuProtocol.Models) and lists its fan under PSU.
+    public bool PlatformListsFans => true;
+
     private const string IdPrefix = "corsair-psu:";
     private const string ChannelId = IdPrefix + "1";
     private const string PortLabel = "PSU Fan";

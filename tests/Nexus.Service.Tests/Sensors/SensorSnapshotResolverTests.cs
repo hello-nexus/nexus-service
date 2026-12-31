@@ -528,6 +528,55 @@ public class SensorSnapshotResolverTests
         Assert.Equal(2100f, SensorSnapshotResolver.ResolveExact(QxFans(), "cooler", "cool/pump")!.Value);
     }
 
+    /// <summary>A Kraken in LHM's cooler list, a hub pump, and device fans projected by the monitoring bridge.</summary>
+    private static StubSensors DeviceFans()
+    {
+        var fans = Nexus.Service.Monitoring.HubCoolerSensors.BuildFanSensors(
+            Array.Empty<Nexus.Service.Models.Cooling.TemperatureSource>(),
+            new[]
+            {
+                new Nexus.Service.Models.Cooling.FanChannel { Id = "lianli-wireless:AA:port0", Name = "Wireless Fan 1", Rpm = 1200, DeviceId = "lianli-wireless:AA", DeviceName = "Lian Li Wireless Fan" },
+                new Nexus.Service.Models.Cooling.FanChannel { Id = "lianli:hub:port0", Name = "SL Port 1", Rpm = 950, DeviceId = "lianli:hub", DeviceName = "Lian Li SL" },
+            },
+            new Dictionary<string, string> { ["lianli:hub:port0"] = "Rear exhaust" });
+        var sensors = new StubSensors
+        {
+            Coolers =
+            {
+                Component("/nzxt/kraken", MakeSensor("/nzxt/kraken/fan/1", "Fans", "Fan", 1500f), MakeSensor("/nzxt/kraken/fan/0", "Pump", "Fan", 2400f)),
+                Component("lianli-galahad2-lcd", MakeSensor("lianli-galahad2-lcd:pump", "Galahad II LCD Pump", "Fan", 3580f)),
+            },
+        };
+        sensors.FanSensors.AddRange(fans);
+        return sensors;
+    }
+
+    [Fact]
+    public void A_device_fan_resolves_by_its_channel_id_in_the_fan_sensors()
+    {
+        var sensors = DeviceFans();
+
+        Assert.Equal(1200f, SensorSnapshotResolver.Resolve(sensors, "fanSensors", "lianli-wireless:AA:port0")!.Value);
+        Assert.Equal(1200f, SensorSnapshotResolver.ResolveExact(sensors, "fanSensors", "lianli-wireless:AA:port0")!.Value);
+        Assert.Equal(1200f, SensorSnapshotResolver.ResolveOrDefault(sensors, "fanSensors", "lianli-wireless:AA:port0")!.Value);
+        Assert.Equal(1200f, SensorSnapshotResolver.ResolveExact(sensors, "fanSensors", "Wireless Fan 1 (Lian Li Wireless Fan)")!.Value);
+        Assert.Equal(950f, SensorSnapshotResolver.ResolveExact(sensors, "fanSensors", "Rear exhaust")!.Value);
+    }
+
+    [Theory]
+    [InlineData("/nzxt/kraken/fan/0", 2400f)]
+    [InlineData("/nzxt/kraken/fan/1", 1500f)]
+    [InlineData("Pump", 2400f)]
+    [InlineData("lianli-galahad2-lcd:pump", 3580f)]
+    [InlineData("Galahad II LCD Pump", 3580f)]
+    public void A_saved_cooler_key_still_reads_the_cooler_list_beside_device_fans(string saved, float expected)
+    {
+        var sensors = DeviceFans();
+
+        Assert.Equal(expected, SensorSnapshotResolver.ResolveExact(sensors, "cooler", saved)!.Value);
+        Assert.Equal(expected, SensorSnapshotResolver.ResolveOrDefault(sensors, "cooler", saved)!.Value);
+    }
+
     [Theory]
     [InlineData("cooler", "corsair:ch9:temp")]
     [InlineData("fanSensors", "corsair:ch9:temp")]

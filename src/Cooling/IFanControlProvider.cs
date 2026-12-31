@@ -44,6 +44,18 @@ public interface IFanControlProvider
         return result;
     }
 
+    /// <summary>
+    /// Pump heads and fans on an external device from one channel read. GPU fans and fans the
+    /// platform sensor list already shows (<see cref="IPlatformListedFans"/>) are left out.
+    /// </summary>
+    DeviceCoolingChannels GetDeviceCoolingChannels()
+    {
+        var pumps = new List<FanChannel>();
+        var fans = new List<FanChannel>();
+        DeviceCoolingChannels.Split(GetFanChannels(), this is IPlatformListedFans { PlatformListsFans: true }, pumps, fans);
+        return new DeviceCoolingChannels(pumps, fans);
+    }
+
     /// <summary>Read current temperature by sensor ID. Returns null if sensor not found.</summary>
     float? ReadTemperature(string sensorId);
 
@@ -130,4 +142,28 @@ public interface IFanControlProvider
         IReadOnlyList<string> fanIds,
         IProgress<FanCalibrationProgress> progress,
         CancellationToken ct);
+}
+
+/// <summary>Device-owned pumps and fans for the monitoring bridge.</summary>
+/// <param name="FanNames">Cooling-page renames keyed by channel or device id; null when none apply.</param>
+public readonly record struct DeviceCoolingChannels(
+    IReadOnlyList<FanChannel> Pumps,
+    IReadOnlyList<FanChannel> Fans,
+    IReadOnlyDictionary<string, string>? FanNames = null)
+{
+    internal static void Split(IReadOnlyList<FanChannel> channels, bool platformListsFans, List<FanChannel> pumps, List<FanChannel> fans)
+    {
+        foreach (var c in channels)
+        {
+            if (string.IsNullOrEmpty(c.DeviceId)) continue;
+            if (c.Kind == FanKinds.Pump) pumps.Add(c);
+            else if (c.Kind == FanKinds.Fan && !c.IsGpu && !platformListsFans) fans.Add(c);
+        }
+    }
+}
+
+/// <summary>A fan source whose fans the platform sensor list already shows, so the monitoring bridge does not list them twice.</summary>
+public interface IPlatformListedFans
+{
+    bool PlatformListsFans { get; }
 }
