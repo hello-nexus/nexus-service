@@ -99,16 +99,18 @@ public class HyteChainArtifactsTests
     [Fact]
     public void The_r80_se_runs_its_outer_ring_then_its_inner_ring_as_wired()
     {
-        // Board drawing: LED 1 is the outer ring's bottom-left LED, 1-16 run
-        // right along the bottom, up the right, left across the top and down
-        // the left; 17-32 repeat that on the inner ring.
+        // Both rings run right along the bottom, up the right, left across the
+        // top and down the left, from the start cells measured on hardware.
         var r80 = HyteChainArtifacts.Build("product:hyte-r80-se")!;
         var zone = r80.Zones[0];
         var leds = zone.Leds;
         Assert.Equal(1f, zone.AspectRatio);
 
-        AssertRing(leds.Take(16).ToList());
-        AssertRing(leds.Skip(16).ToList());
+        AssertRing(Cells(leds.Take(16).ToList(), start: 2));
+        AssertRing(Cells(leds.Skip(16).ToList(), start: 0));
+        Assert.Equal((0.6125f, 0.95f), (leds[0].U, leds[0].V));
+        Assert.Equal((0.1625f, 0.95f), (leds[14].U, leds[14].V));
+        Assert.Equal((0.3875f, 0.95f), (leds[15].U, leds[15].V));
 
         float MinU(IEnumerable<MappingLed> r) => r.Min(l => l.U);
         float MaxU(IEnumerable<MappingLed> r) => r.Max(l => l.U);
@@ -124,6 +126,10 @@ public class HyteChainArtifactsTests
         Assert.Equal((MinV(outer) + MaxV(outer)) / 2, (MinV(inner) + MaxV(inner)) / 2, 4);
         Assert.Equal(32, leds.Select(l => (l.U, l.V)).Distinct().Count());
     }
+
+    /// <summary>A ring's LEDs in cell order from the bottom-left cell, given the cell its wire starts in.</summary>
+    private static List<MappingLed> Cells(List<MappingLed> wired, int start)
+        => Enumerable.Range(0, wired.Count).Select(c => wired[(c - start + wired.Count) % wired.Count]).ToList();
 
     private static void AssertRing(List<MappingLed> ring)
     {
@@ -146,7 +152,7 @@ public class HyteChainArtifactsTests
         Assert.Equal(top.Select(l => l.U).OrderByDescending(u => u), top.Select(l => l.U));
         Assert.Equal(left.Select(l => l.V).OrderBy(v => v), left.Select(l => l.V));
 
-        // The first LED is the bottom side's leftmost; the last sits on the
+        // The first cell is the bottom side's leftmost; the last sits on the
         // left side just above it.
         Assert.Equal(ring.Min(l => l.U), left[3].U);
         Assert.True(ring[0].U < bottom[1].U && ring[0].U > left[3].U);
