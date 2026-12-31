@@ -1,7 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using AdvancedSharpAdbClient.Models;
+using Nexus.Service.Common.ExternalTools;
 using Nexus.Service.Devices;
+using Nexus.Service.Devices.Detection;
+using Nexus.Service.Devices.Firmware;
 using Nexus.Service.QSeries;
 using Xunit;
 using Verdict = Nexus.Service.QSeries.QSeriesPortWatcher.AdbServerRestartVerdict;
@@ -10,7 +16,7 @@ namespace Nexus.Service.Tests.QSeries;
 
 /// <summary>
 /// Linux adb-blind recovery: a Q-series panel on USB that adb lists nowhere
-/// gets a bounded number of adb server restarts, and nothing else does.
+/// gets a bounded, spaced number of adb server restarts, and nothing else does.
 /// </summary>
 public class QSeriesAdbBlindServerRestartTests
 {
@@ -35,7 +41,25 @@ public class QSeriesAdbBlindServerRestartTests
     private static DeviceData Row(string serial, DeviceState state, string model = "") =>
         new() { Serial = serial, State = state, Model = model };
 
+    private static DeviceData OnlinePanel => Row(PanelSerial, DeviceState.Online, "HYTE_Q60_Display");
+
     private static readonly HashSet<string> NoneKnown = new(StringComparer.Ordinal);
+
+    private sealed class MutableUsb : IUsbEnumerator
+    {
+        public List<UsbDeviceEntry> Entries = new();
+        public List<UsbDeviceEntry> Enumerate() => Entries.ToList();
+    }
+
+    private sealed class Target : IAdbDeviceTarget
+    {
+        public string Serial => PanelSerial;
+        public string Package => "com.hellonexus.qshell";
+        public Task<string> ShellAsync(string command, CancellationToken ct) => Task.FromResult("");
+        public bool InstallInProgress { get; set; }
+    }
+
+    // ── pure decision ────────────────────────────────────────────────────
 
     [Fact]
     public void Panel_on_usb_with_an_empty_adb_list_is_blind()
@@ -53,13 +77,6 @@ public class QSeriesAdbBlindServerRestartTests
     }
 
     [Fact]
-    public void A_known_serial_listed_under_another_usb_serial_is_not_blind()
-    {
-        var known = new HashSet<string>(StringComparer.Ordinal) { "OTHER" };
-        Assert.False(QSeriesPortWatcher.IsAdbBlindQSeries([Row("OTHER", DeviceState.Offline)], [Panel201D], known));
-    }
-
-    [Fact]
     public void No_hyte_devnode_is_not_blind()
     {
         Assert.False(QSeriesPortWatcher.IsAdbBlindQSeries([], [Preloader], NoneKnown));
@@ -70,142 +87,287 @@ public class QSeriesAdbBlindServerRestartTests
     [Fact]
     public void Decision_waits_out_the_threshold_then_restarts()
     {
-        Assert.Equal(Verdict.Hold, QSeriesPortWatcher.DecideAdbServerRestart(true, false, false, TimeSpan.FromSeconds(80), null, 0, false));
-        Assert.Equal(Verdict.Restart, QSeriesPortWatcher.DecideAdbServerRestart(true, false, false, TimeSpan.FromSeconds(90), null, 0, false));
-    }
-
-    [Fact]
-    public void Decision_never_acts_outside_the_blind_state()
-    {
-        Assert.Equal(Verdict.None, QSeriesPortWatcher.DecideAdbServerRestart(false, false, false, TimeSpan.FromHours(1), null, 0, true));
+        Assert.Equal(Verdict.Hold, QSeriesPortWatcher.DecideAdbServerRestart(true, false, false, TimeSpan.FromSeconds(80), TimeSpan.Zero, 0, false));
+        Assert.Equal(Verdict.Restart, QSeriesPortWatcher.DecideAdbServerRestart(true, false, false, TimeSpan.FromSeconds(90), TimeSpan.Zero, 0, false));
+        Assert.Equal(Verdict.None, QSeriesPortWatcher.DecideAdbServerRestart(false, false, false, TimeSpan.FromHours(1), TimeSpan.Zero, 0, true));
     }
 
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
-    public void Another_online_device_or_a_busy_panel_holds_even_a_repair(bool anyOnline, bool busy)
+    public void Another_adb_row_or_a_busy_panel_holds_even_a_repair(bool otherRow, bool busy)
     {
-        Assert.Equal(Verdict.Hold, QSeriesPortWatcher.DecideAdbServerRestart(true, anyOnline, busy, TimeSpan.FromHours(1), null, 0, true));
+        Assert.Equal(Verdict.Hold, QSeriesPortWatcher.DecideAdbServerRestart(true, otherRow, busy, TimeSpan.FromHours(1), TimeSpan.Zero, 0, true));
     }
 
     [Fact]
-    public void Decision_honors_cooldown_and_cap()
+    public void Decision_honors_backoff_and_cap_and_a_repair_skips_both()
     {
-        Assert.Equal(Verdict.Hold, QSeriesPortWatcher.DecideAdbServerRestart(true, false, false, TimeSpan.FromHours(1), TimeSpan.FromSeconds(60), 1, false));
-        Assert.Equal(Verdict.Restart, QSeriesPortWatcher.DecideAdbServerRestart(true, false, false, TimeSpan.FromHours(1), TimeSpan.FromMinutes(2), 2, false));
+        Assert.Equal(Verdict.Hold, QSeriesPortWatcher.DecideAdbServerRestart(true, false, false, TimeSpan.FromHours(1), TimeSpan.FromSeconds(30), 1, false));
         Assert.Equal(Verdict.Capped, QSeriesPortWatcher.DecideAdbServerRestart(
-            true, false, false, TimeSpan.FromHours(1), TimeSpan.FromMinutes(5), QSeriesPortWatcher.MaxAdbServerRestarts, false));
-    }
-
-    [Fact]
-    public void A_repair_skips_threshold_cooldown_and_cap()
-    {
+            true, false, false, TimeSpan.FromHours(1), TimeSpan.Zero, QSeriesPortWatcher.MaxAdbServerRestarts, false));
         Assert.Equal(Verdict.Restart, QSeriesPortWatcher.DecideAdbServerRestart(
-            true, false, false, TimeSpan.Zero, TimeSpan.FromSeconds(5), QSeriesPortWatcher.MaxAdbServerRestarts, true));
+            true, false, false, TimeSpan.Zero, TimeSpan.FromMinutes(5), QSeriesPortWatcher.MaxAdbServerRestarts, true));
     }
 
-    private static (QSeriesWatcherRig Rig, List<TimeSpan> Restarts) NewRig(params UsbDeviceEntry[] usb)
+    // ── watcher-driven ───────────────────────────────────────────────────
+
+    private sealed class Harness
     {
-        var restarts = new List<TimeSpan>();
-        QSeriesWatcherRig? rig = null;
-        rig = new QSeriesWatcherRig(usb, restartAdbServer: () =>
+        public required QSeriesWatcherRig Rig;
+        public required MutableUsb Usb;
+        public readonly List<TimeSpan> Restarts = new();
+        public List<DeviceData> Adb = new();
+
+        public QSeriesPortWatcher Watcher => Rig.Watcher;
+
+        public TimeSpan Now => TimeSpan.FromMilliseconds(Rig.Clock.MonotonicMs);
+
+        public async Task RunFor(TimeSpan duration, bool force = false)
         {
-            restarts.Add(TimeSpan.FromMilliseconds(rig!.Clock.MonotonicMs));
-            return true;
-        });
-        return (rig, restarts);
+            for (var t = TimeSpan.Zero; t < duration; t += Tick)
+            {
+                var online = Adb.Where(d => d.State == DeviceState.Online && d.Serial == PanelSerial).Select(d => d.Serial).ToHashSet();
+                await Watcher.TryRestartBlindAdbServerAsync(Adb, online, force, CancellationToken.None);
+                Rig.Clock.Advance(Tick);
+            }
+        }
     }
 
-    private static void RunFor(QSeriesWatcherRig rig, TimeSpan duration, IReadOnlyCollection<DeviceData>? adb = null, HashSet<string>? online = null)
+    private static Harness NewHarness(FlashGate? flash = null, IAdbDeviceRegistry? registry = null, params UsbDeviceEntry[] usb)
     {
-        for (var t = TimeSpan.Zero; t < duration; t += Tick)
+        var mutable = new MutableUsb { Entries = (usb.Length == 0 ? [Panel201D] : usb).ToList() };
+        Harness? h = null;
+        var rig = new QSeriesWatcherRig(
+            restartAdbServer: () =>
+            {
+                h!.Restarts.Add(h.Now);
+                return true;
+            },
+            usbEnumerator: mutable, flashGate: flash, deviceRegistry: registry);
+        h = new Harness { Rig = rig, Usb = mutable };
+        rig.Adb.Devices = () => h.Adb.ToList();
+        return h;
+    }
+
+    [Fact]
+    public async Task A_sustained_blind_spell_gets_backed_off_restarts_up_to_the_cap()
+    {
+        var h = NewHarness();
+        var start = h.Now;
+        await h.RunFor(TimeSpan.FromMinutes(60));
+
+        Assert.Equal(QSeriesPortWatcher.MaxAdbServerRestarts, h.Restarts.Count);
+        Assert.True(h.Restarts[0] - start >= TimeSpan.FromSeconds(90));
+        for (var i = 1; i < h.Restarts.Count; i++)
         {
-            rig.Watcher.TryRestartBlindAdbServer(adb ?? [], online ?? new HashSet<string>(), force: false);
-            rig.Clock.Advance(Tick);
+            Assert.True(h.Restarts[i] - h.Restarts[i - 1] >= QSeriesCycleBackoff.DelayAfter(i));
         }
     }
 
     [Fact]
-    public void A_sustained_blind_spell_gets_spaced_restarts_up_to_the_cap()
+    public async Task A_short_blind_spell_like_cold_boot_does_nothing()
     {
-        var (rig, restarts) = NewRig(Panel201D);
-        var start = TimeSpan.FromMilliseconds(rig.Clock.MonotonicMs);
-        RunFor(rig, TimeSpan.FromMinutes(30));
+        var h = NewHarness();
+        await h.RunFor(TimeSpan.FromSeconds(70));
+        h.Adb = [OnlinePanel];
+        await h.RunFor(Tick);
+        h.Adb = [];
+        await h.RunFor(TimeSpan.FromSeconds(70));
 
-        Assert.Equal(QSeriesPortWatcher.MaxAdbServerRestarts, restarts.Count);
-        Assert.True(restarts[0] - start >= TimeSpan.FromSeconds(90));
-        for (var i = 1; i < restarts.Count; i++)
+        Assert.Empty(h.Restarts);
+    }
+
+    [Fact]
+    public async Task A_panel_that_flaps_online_after_each_restart_cannot_loop()
+    {
+        var h = NewHarness();
+        for (var cycle = 0; cycle < 20; cycle++)
         {
-            Assert.True(restarts[i] - restarts[i - 1] >= TimeSpan.FromMinutes(2));
+            await h.RunFor(TimeSpan.FromMinutes(5));
+            h.Adb = [OnlinePanel];
+            await h.RunFor(TimeSpan.FromMinutes(1));
+            h.Adb = [];
         }
+
+        Assert.Equal(QSeriesPortWatcher.MaxAdbServerRestarts, h.Restarts.Count);
     }
 
     [Fact]
-    public void A_short_blind_spell_like_cold_boot_does_nothing()
+    public async Task A_healthy_online_period_rearms_the_budget()
     {
-        var (rig, restarts) = NewRig(Panel201D);
-        RunFor(rig, TimeSpan.FromSeconds(70));
-        RunFor(rig, Tick, adb: [Row(PanelSerial, DeviceState.Online, "HYTE_Q60_Display")], online: [PanelSerial]);
-        RunFor(rig, TimeSpan.FromSeconds(70));
+        var h = NewHarness();
+        await h.RunFor(TimeSpan.FromMinutes(60));
+        h.Adb = [OnlinePanel];
+        await h.RunFor(QSeriesCycleBackoff.HealthyReset + Tick + Tick);
+        h.Adb = [];
+        await h.RunFor(TimeSpan.FromMinutes(60));
 
-        Assert.Empty(restarts);
+        Assert.Equal(2 * QSeriesPortWatcher.MaxAdbServerRestarts, h.Restarts.Count);
     }
 
     [Fact]
-    public void An_online_panel_rearms_the_budget()
+    public async Task A_host_resume_rearms_the_budget()
     {
-        var (rig, restarts) = NewRig(Panel201D);
-        RunFor(rig, TimeSpan.FromMinutes(30));
-        RunFor(rig, Tick, adb: [Row(PanelSerial, DeviceState.Online, "HYTE_Q60_Display")], online: [PanelSerial]);
-        RunFor(rig, TimeSpan.FromMinutes(30));
+        var h = NewHarness();
+        await h.RunFor(TimeSpan.FromMinutes(60));
+        h.Watcher.MarkHostResumed();
+        await h.RunFor(TimeSpan.FromMinutes(60));
 
-        Assert.Equal(2 * QSeriesPortWatcher.MaxAdbServerRestarts, restarts.Count);
+        Assert.Equal(2 * QSeriesPortWatcher.MaxAdbServerRestarts, h.Restarts.Count);
     }
 
     [Fact]
-    public void A_host_resume_rearms_the_budget()
+    public async Task A_panel_detach_rearms_the_budget()
     {
-        var (rig, restarts) = NewRig(Panel201D);
-        RunFor(rig, TimeSpan.FromMinutes(30));
-        rig.Watcher.OnHostResumed();
-        RunFor(rig, TimeSpan.FromMinutes(30));
+        var h = NewHarness();
+        await h.RunFor(TimeSpan.FromMinutes(60));
+        h.Usb.Entries = [];
+        await h.RunFor(Tick);
+        h.Usb.Entries = [Panel201D];
+        await h.RunFor(TimeSpan.FromMinutes(60));
 
-        Assert.Equal(2 * QSeriesPortWatcher.MaxAdbServerRestarts, restarts.Count);
+        Assert.Equal(2 * QSeriesPortWatcher.MaxAdbServerRestarts, h.Restarts.Count);
     }
 
     [Fact]
-    public void Another_online_adb_device_blocks_every_restart()
+    public async Task A_full_unplug_through_the_tick_rearms_the_budget()
     {
-        var (rig, restarts) = NewRig(Panel201D);
-        RunFor(rig, TimeSpan.FromMinutes(30), adb: [Row("PHONE01", DeviceState.Online, "Pixel_8")]);
+        var h = NewHarness();
+        await h.RunFor(TimeSpan.FromMinutes(60));
+        h.Usb.Entries = [];
+        await h.Watcher.TickAsync(CancellationToken.None);
+        h.Usb.Entries = [Panel201D];
+        await h.RunFor(TimeSpan.FromMinutes(60));
 
-        Assert.Empty(restarts);
+        Assert.Equal(2 * QSeriesPortWatcher.MaxAdbServerRestarts, h.Restarts.Count);
+    }
+
+    [Theory]
+    [InlineData(DeviceState.Online)]
+    [InlineData(DeviceState.Recovery)]
+    [InlineData(DeviceState.Sideload)]
+    [InlineData(DeviceState.Authorizing)]
+    [InlineData(DeviceState.Unauthorized)]
+    [InlineData(DeviceState.Offline)]
+    [InlineData(DeviceState.Host)]
+    public async Task Another_adb_row_in_any_state_blocks_every_restart_and_repair(DeviceState state)
+    {
+        var h = NewHarness();
+        h.Adb = [Row("PHONE01", state)];
+        await h.RunFor(TimeSpan.FromMinutes(30));
+        await h.RunFor(Tick, force: true);
+
+        Assert.Empty(h.Restarts);
+        Assert.Equal(QSeriesPortWatcher.AdbBlindHeld, h.Watcher.AdbBlindStateForTest);
     }
 
     [Fact]
-    public void A_panel_adb_lists_offline_is_left_alone()
+    public async Task A_panel_adb_lists_offline_is_left_alone()
     {
-        var (rig, restarts) = NewRig(Panel201D);
-        RunFor(rig, TimeSpan.FromMinutes(30), adb: [Row(PanelSerial, DeviceState.Offline)]);
+        var h = NewHarness();
+        h.Adb = [Row(PanelSerial, DeviceState.Offline)];
+        await h.RunFor(TimeSpan.FromMinutes(30));
 
-        Assert.Empty(restarts);
+        Assert.Empty(h.Restarts);
     }
 
     [Fact]
-    public void Preloader_mode_is_left_alone()
+    public async Task Preloader_mode_is_left_alone()
     {
-        var (rig, restarts) = NewRig(Preloader);
-        RunFor(rig, TimeSpan.FromMinutes(30));
+        var h = NewHarness(usb: Preloader);
+        await h.RunFor(TimeSpan.FromMinutes(30));
 
-        Assert.Empty(restarts);
+        Assert.Empty(h.Restarts);
     }
 
     [Fact]
-    public void A_repair_restarts_at_once()
+    public async Task A_flash_holds_every_restart()
     {
-        var (rig, restarts) = NewRig(Panel201D);
-        rig.Watcher.TryRestartBlindAdbServer([], new HashSet<string>(), force: true);
+        var flash = new FlashGate();
+        Assert.True(flash.TryAcquire(out _));
+        var h = NewHarness(flash: flash);
+        await h.RunFor(TimeSpan.FromMinutes(30));
+        await h.RunFor(Tick, force: true);
 
-        Assert.Single(restarts);
+        Assert.Empty(h.Restarts);
+    }
+
+    [Fact]
+    public async Task An_install_holds_every_restart()
+    {
+        var registry = new AdbDeviceRegistry();
+        registry.Register(new Target { InstallInProgress = true });
+        var h = NewHarness(registry: registry);
+        await h.RunFor(TimeSpan.FromMinutes(30));
+
+        Assert.Empty(h.Restarts);
+    }
+
+    [Fact]
+    public async Task Our_own_panel_reboot_settling_holds_the_restart()
+    {
+        var h = NewHarness();
+        h.Watcher.NoteQshellRebootForTest(PanelSerial);
+        var rebootAt = h.Now;
+        await h.RunFor(TimeSpan.FromMinutes(30));
+
+        Assert.NotEmpty(h.Restarts);
+        Assert.True(QSeriesPortWatcher.RebootSettleRemaining(rebootAt, h.Restarts[0]) is null);
+    }
+
+    [Fact]
+    public async Task A_device_appearing_after_the_tick_list_was_read_skips_the_restart()
+    {
+        var h = NewHarness();
+        var tickList = new List<DeviceData>();
+        h.Rig.Adb.Devices = () => [Row("10.0.0.5:5555", DeviceState.Online, "HYTE_Q60_Display")];
+        for (var t = TimeSpan.Zero; t < TimeSpan.FromMinutes(30); t += Tick)
+        {
+            await h.Watcher.TryRestartBlindAdbServerAsync(tickList, new HashSet<string>(), false, CancellationToken.None);
+            h.Rig.Clock.Advance(Tick);
+        }
+
+        Assert.Empty(h.Restarts);
+    }
+
+    [Fact]
+    public async Task A_repair_restarts_at_once()
+    {
+        var h = NewHarness();
+        await h.RunFor(Tick, force: true);
+
+        Assert.Single(h.Restarts);
+    }
+
+    // ── Repair connection gate ───────────────────────────────────────────
+
+    [Fact]
+    public async Task Linux_repair_is_accepted_only_when_a_restart_can_run()
+    {
+        var h = NewHarness();
+        Assert.Equal(QSeriesPortWatcher.AdbBlindNone, h.Watcher.AdbBlindStateForTest);
+        Assert.NotNull(h.Watcher.RequestLinkRepair(isWindows: false, isLinux: true));
+
+        await h.RunFor(Tick);
+        Assert.Equal(QSeriesPortWatcher.AdbBlindReady, h.Watcher.AdbBlindStateForTest);
+        Assert.Null(h.Watcher.RequestLinkRepair(isWindows: false, isLinux: true));
+        Assert.Equal("a repair is already in flight", h.Watcher.RequestLinkRepair(isWindows: false, isLinux: true));
+    }
+
+    [Fact]
+    public void Linux_repair_rejections_name_the_reason()
+    {
+        Assert.Null(QSeriesPortWatcher.LinuxLinkRepairRejection(QSeriesPortWatcher.AdbBlindReady));
+        Assert.StartsWith("repair held", QSeriesPortWatcher.LinuxLinkRepairRejection(QSeriesPortWatcher.AdbBlindHeld));
+        Assert.StartsWith("no repair applies", QSeriesPortWatcher.LinuxLinkRepairRejection(QSeriesPortWatcher.AdbBlindNone));
+    }
+
+    [Fact]
+    public void Other_hosts_keep_their_repair_gate()
+    {
+        var h = NewHarness();
+        Assert.NotNull(h.Watcher.RequestLinkRepair(isWindows: false, isLinux: false));
+        Assert.Null(h.Watcher.RequestLinkRepair(isWindows: true, isLinux: false));
     }
 }

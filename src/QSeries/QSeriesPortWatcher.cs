@@ -519,7 +519,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// resume's re-enumeration from a real reseat. Written from the power-event
     /// thread and from the handed-off resume handler, read by the tick loop.
     /// </summary>
-    private void MarkHostResumed()
+    internal void MarkHostResumed()
     {
         var nowTicks = MonotonicNow().Ticks;
         var previous = Interlocked.Exchange(ref _lastResumeAtTicks, nowTicks);
@@ -883,7 +883,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         return true;
     }
 
-    private async Task TickAsync(CancellationToken ct)
+    internal async Task TickAsync(CancellationToken ct)
     {
         ObserveClockStep();
 
@@ -912,6 +912,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         if (!_gate.IsEnabled("qseries"))
         {
             ClearAdbInvisibleState();
+            ForgetAdbServerRestarts();
             ClearUnauthorizedState();
             PublishLinkStatus([], []);
             return;
@@ -927,6 +928,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             && !_presence.UsbPresent(MediaTekAdbVendorId))
         {
             ClearAdbInvisibleState();
+            ForgetAdbServerRestarts();
             // Not ClearUnauthorizedState: a panel whose cooler is not on USB lands here during
             // its own reset's re-enumeration, which would re-arm the cap every reset.
             _unauthorizedSerial = null;
@@ -1079,7 +1081,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         PublishLinkStatus(deviceList, seenSerials);
         // Re-read: a reset in the offline pass consumed any repair, which must not force a second one.
         TryRecoverInvisibleQSeries(seenSerials, LinkRepairPending());
-        TryRestartBlindAdbServer(deviceList, seenSerials, LinkRepairPending());
+        await TryRestartBlindAdbServerAsync(deviceList, seenSerials, LinkRepairPending(), ct);
 
         // Per-serial state for serials that left the adb list. A re-attach re-logs
         // the applied reverse and force-refreshes it again.
@@ -1336,24 +1338,24 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     internal enum AdbServerRestartVerdict { None, Hold, Restart, Capped }
 
-    /// <summary>adb server restarts allowed per adb-blind spell; re-armed by an online panel, a USB detach, a host resume or Repair connection.</summary>
+    /// <summary>adb server restarts allowed until the panel has been online for <see cref="QSeriesCycleBackoff.HealthyReset"/>, a USB detach, a host resume or Repair connection.</summary>
     internal const int MaxAdbServerRestarts = 3;
 
     /// <summary>
     /// Linux adb-blind decision. A force (Repair connection) skips the wait,
-    /// cooldown and cap, never the online-device or busy-panel holds.
+    /// backoff and cap, never the other-device or busy-panel holds.
     /// </summary>
     internal static AdbServerRestartVerdict DecideAdbServerRestart(
-        bool blind, bool anyAdbDeviceOnline, bool panelBusy, TimeSpan blindFor,
-        TimeSpan? sinceLastRestart, int restarts, bool force)
+        bool blind, bool otherAdbRowListed, bool panelBusy, TimeSpan blindFor,
+        TimeSpan backoffRemaining, int restartsSinceHealthy, bool force)
     {
         if (!blind) return AdbServerRestartVerdict.None;
-        // Killing the shared server would drop every other adb client's session.
-        if (anyAdbDeviceOnline || panelBusy) return AdbServerRestartVerdict.Hold;
+        // Killing the shared server would abort another device's session, sideload or key prompt.
+        if (otherAdbRowListed || panelBusy) return AdbServerRestartVerdict.Hold;
         if (force) return AdbServerRestartVerdict.Restart;
         if (blindFor < AdbInvisibleRecoveryThreshold) return AdbServerRestartVerdict.Hold;
-        if (sinceLastRestart is { } since && since < RecoveryCooldown) return AdbServerRestartVerdict.Hold;
-        return restarts >= MaxAdbServerRestarts ? AdbServerRestartVerdict.Capped : AdbServerRestartVerdict.Restart;
+        if (restartsSinceHealthy >= MaxAdbServerRestarts) return AdbServerRestartVerdict.Capped;
+        return backoffRemaining > TimeSpan.Zero ? AdbServerRestartVerdict.Hold : AdbServerRestartVerdict.Restart;
     }
 
     /// <summary>A HYTE Q-series devnode is on USB and adb lists no Q-series row in any state (an offline or unauthorized row is a different fault).</summary>
@@ -1364,13 +1366,22 @@ public sealed class QSeriesPortWatcher : BackgroundService
             && (knownQSeriesSerials.Contains(d.Serial) || IsQSeries(d)
                 || mediatekEntries.Any(e => IsQSeriesUsbEntry(e) && string.Equals(e.Serial, d.Serial, StringComparison.OrdinalIgnoreCase))));
 
+    /// <summary>Why a Linux Repair connection is refused for the last tick's adb-blind state, else null.</summary>
+    internal static string? LinuxLinkRepairRejection(int adbBlindState) => adbBlindState switch
+    {
+        AdbBlindReady => null,
+        AdbBlindHeld => "repair held: another adb device is connected, or the panel is flashing or rebooting",
+        _ => "no repair applies: the panel is not on USB, or adb already lists it",
+    };
+
     /// <summary>
     /// Linux: restart the adb server while a Q-series panel sits on USB but adb
     /// lists nothing for it. After a resume the panel can enumerate with its ADB
     /// interface and stay unlisted for good; a USB reset does not clear it, a
     /// fresh adb server does. Success is the panel coming online.
     /// </summary>
-    internal void TryRestartBlindAdbServer(IReadOnlyCollection<DeviceData> deviceList, HashSet<string> onlineQSeries, bool force)
+    internal async Task TryRestartBlindAdbServerAsync(
+        IReadOnlyCollection<DeviceData> deviceList, HashSet<string> onlineQSeries, bool force, CancellationToken ct)
     {
         if (!OperatingSystem.IsLinux() && RestartAdbServerOverride is null) return;
 
@@ -1378,52 +1389,81 @@ public sealed class QSeriesPortWatcher : BackgroundService
         if (epoch != _adbServerRestartEpoch)
         {
             _adbServerRestartEpoch = epoch;
-            ResetAdbServerRestartBudget();
+            ForgetAdbServerRestarts();
         }
-
-        var mediatek = _presence.UsbEntriesFor(MediaTekAdbVendorId);
-        var blind = onlineQSeries.Count == 0 && IsAdbBlindQSeries(deviceList, mediatek, _knownQSeriesSerials);
-        if (!blind)
-        {
-            if (onlineQSeries.Count > 0 && _adbServerRestarts > 0)
-            {
-                ServiceLog.Info($"[qseries-port-watcher] panel online via adb after {_adbServerRestarts} adb server restart(s)");
-            }
-            if (onlineQSeries.Count > 0 || !mediatek.Any(IsQSeriesUsbEntry)) ResetAdbServerRestartBudget();
-            _adbBlindSince = null;
-            Volatile.Write(ref _adbBlindObserved, 0);
-            return;
-        }
-        Volatile.Write(ref _adbBlindObserved, 1);
 
         var now = MonotonicNow();
+        var mediatek = _presence.UsbEntriesFor(MediaTekAdbVendorId);
+        if (!mediatek.Any(IsQSeriesUsbEntry))
+        {
+            ForgetAdbServerRestarts();
+            Volatile.Write(ref _adbBlindObserved, AdbBlindNone);
+            return;
+        }
+        if (onlineQSeries.Count > 0)
+        {
+            if (_adbRestartBackoff.CyclesSinceHealthy(AdbServerKey) > 0 && !_adbRestartOnlineLogged)
+            {
+                _adbRestartOnlineLogged = true;
+                ServiceLog.Info($"[qseries-port-watcher] panel online via adb after {_adbRestartBackoff.CyclesSinceHealthy(AdbServerKey)} adb server restart(s)");
+            }
+            _adbRestartBackoff.NoteOnline(AdbServerKey, now);
+        }
+        else
+        {
+            _adbRestartBackoff.NoteNotOnline(AdbServerKey);
+        }
+
+        if (onlineQSeries.Count > 0 || !IsAdbBlindQSeries(deviceList, mediatek, _knownQSeriesSerials))
+        {
+            _adbBlindSince = null;
+            Volatile.Write(ref _adbBlindObserved, AdbBlindNone);
+            return;
+        }
+
         _adbBlindSince ??= now;
         var blindFor = now - _adbBlindSince.Value;
-        var panelBusy = FlashActive
-            || _deviceRegistry?.TryGet(QshellPackage)?.InstallInProgress == true
-            || _knownQSeriesSerials.Any(s => RebootSettleRemaining(LastQshellReboot(s), now) is not null);
         var verdict = DecideAdbServerRestart(
-            blind,
-            deviceList.Any(d => d.State == DeviceState.Online),
-            panelBusy,
+            blind: true,
+            otherAdbRowListed: deviceList.Any(d => !string.IsNullOrEmpty(d.Serial)),
+            AdbBlindPanelBusy(mediatek, now),
             blindFor,
-            _lastAdbServerRestartAt is { } last ? now - last : null,
-            _adbServerRestarts,
+            _adbRestartBackoff.Remaining(AdbServerKey, now),
+            _adbRestartBackoff.CyclesSinceHealthy(AdbServerKey),
             force);
+        Volatile.Write(ref _adbBlindObserved, HeldByOtherOrBusy(deviceList, mediatek, now) ? AdbBlindHeld : AdbBlindReady);
 
         if (verdict == AdbServerRestartVerdict.Capped && !_adbServerRestartCapLogged)
         {
             _adbServerRestartCapLogged = true;
             ServiceLog.Info(
-                $"[qseries-port-watcher] adb still lists no panel after {_adbServerRestarts} adb server restart(s); automatic restarts stop until the panel comes online, the host resumes or Repair connection is pressed");
+                $"[qseries-port-watcher] adb still lists no panel after {_adbRestartBackoff.CyclesSinceHealthy(AdbServerKey)} adb server restart(s); automatic restarts stop until the panel stays online, is replugged, the host resumes or Repair connection is pressed");
         }
         if (verdict != AdbServerRestartVerdict.Restart) return;
 
+        // The reconnect and promotion passes earlier in this tick can bring a
+        // device onto adb after deviceList was read; never kill a server that now has one.
+        List<DeviceData> fresh;
+        try
+        {
+            fresh = await _client.GetDevicesAsync(ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            ServiceLog.Info($"[qseries-port-watcher] adb server restart skipped: device list re-read failed: {ex.GetType().Name}: {ex.Message}");
+            return;
+        }
+        if (fresh.Any(d => !string.IsNullOrEmpty(d.Serial)))
+        {
+            ServiceLog.Info("[qseries-port-watcher] adb server restart skipped: adb lists a device again");
+            return;
+        }
+
         ConsumeLinkRepair("adb server restart");
-        _adbServerRestarts++;
-        _lastAdbServerRestartAt = now;
+        var restartNo = _adbRestartBackoff.RecordCycle(AdbServerKey, now, force);
+        _adbRestartOnlineLogged = false;
         ServiceLog.Info(
-            $"[qseries-port-watcher] panel on USB but absent from adb for {blindFor.TotalSeconds:F0}s{(force ? " (repair requested)" : "")}; restarting the adb server (restart {_adbServerRestarts})");
+            $"[qseries-port-watcher] panel on USB but absent from adb for {blindFor.TotalSeconds:F0}s{(force ? " (repair requested)" : "")}; restarting the adb server (restart {restartNo} since last healthy period)");
         // The old server's reverses die with it.
         _reverseAppliedAtBySerial.Clear();
         _reverseRefreshedThisRun.Clear();
@@ -1439,6 +1479,16 @@ public sealed class QSeriesPortWatcher : BackgroundService
         }
     }
 
+    /// <summary>A flash or install owns the panel, or our own reboot of it is still settling.</summary>
+    private bool AdbBlindPanelBusy(IReadOnlyCollection<UsbDeviceEntry> mediatek, TimeSpan now) =>
+        FlashActive
+        || _deviceRegistry?.TryGet(QshellPackage)?.InstallInProgress == true
+        || _knownQSeriesSerials.Concat(mediatek.Where(IsQSeriesUsbEntry).Select(e => e.Serial))
+            .Any(s => RebootSettleRemaining(LastQshellReboot(s), now) is not null);
+
+    private bool HeldByOtherOrBusy(IReadOnlyCollection<DeviceData> deviceList, IReadOnlyCollection<UsbDeviceEntry> mediatek, TimeSpan now) =>
+        deviceList.Any(d => !string.IsNullOrEmpty(d.Serial)) || AdbBlindPanelBusy(mediatek, now);
+
     private bool RestartAdbServer(out string error)
     {
         error = "";
@@ -1453,25 +1503,40 @@ public sealed class QSeriesPortWatcher : BackgroundService
         return false;
     }
 
-    private void ResetAdbServerRestartBudget()
+    /// <summary>Full re-arm: the panel left USB, Nexus Control went off, or the host resumed.</summary>
+    internal void ForgetAdbServerRestarts()
     {
-        _adbServerRestarts = 0;
-        _lastAdbServerRestartAt = null;
+        _adbRestartBackoff.Clear(AdbServerKey);
         _adbServerRestartCapLogged = false;
+        _adbRestartOnlineLogged = false;
+        _adbBlindSince = null;
     }
 
     /// <summary>Test seam: the adb server restart the Linux adb-blind recovery issues; null on a real host.</summary>
     internal Func<bool>? RestartAdbServerOverride { get; init; }
 
-    /// <summary>Tick-thread state for <see cref="TryRestartBlindAdbServer"/>.</summary>
+    /// <summary>Test seam: stamps a panel reboot as the reboot paths do.</summary>
+    internal void NoteQshellRebootForTest(string serial) => _lastQshellRebootBySerial[serial] = MonotonicNow();
+
+    /// <summary>Count and spacing of adb server restarts, one key for the shared server.</summary>
+    private readonly QSeriesCycleBackoff _adbRestartBackoff = new();
+    private const string AdbServerKey = "adb-server";
+
+    /// <summary>Tick-thread state for <see cref="TryRestartBlindAdbServerAsync"/>.</summary>
     private TimeSpan? _adbBlindSince;
-    private TimeSpan? _lastAdbServerRestartAt;
-    private int _adbServerRestarts;
     private bool _adbServerRestartCapLogged;
+    private bool _adbRestartOnlineLogged;
     private long _adbServerRestartEpoch;
 
-    /// <summary>1 while the last tick saw the adb-blind state; read by <see cref="RequestLinkRepair"/> on a request thread.</summary>
+    internal const int AdbBlindNone = 0;
+    internal const int AdbBlindHeld = 1;
+    internal const int AdbBlindReady = 2;
+
+    /// <summary>Last tick's adb-blind state; read by <see cref="RequestLinkRepair"/> on a request thread.</summary>
     private int _adbBlindObserved;
+
+    /// <summary>Test seam: the adb-blind state the last tick published.</summary>
+    internal int AdbBlindStateForTest => Volatile.Read(ref _adbBlindObserved);
 
     /// <summary>
     /// For any Q-series serial stuck <c>offline</c> past
@@ -2260,26 +2325,33 @@ public sealed class QSeriesPortWatcher : BackgroundService
     private const int PnputilRebootRequired = 3010;
 
     /// <summary>
-    /// Called from POST /qseries/link/repair. False when one is already queued or
-    /// too recent: each accepted call costs a host-level devnode reset plus a 2s
-    /// in-tick delay, and the route is reachable from any panel session.
+    /// Called from POST /qseries/link/repair; null when queued, else why not. Windows
+    /// runs a USB reset, Linux an adb server restart (only in the adb-blind state).
+    /// Throttled because the route is reachable from any panel session.
     /// </summary>
-    internal bool RequestLinkRepair()
+    internal string? RequestLinkRepair() => RequestLinkRepair(OperatingSystem.IsWindows(), OperatingSystem.IsLinux());
+
+    internal string? RequestLinkRepair(bool isWindows, bool isLinux)
     {
-        // Both reset paths are Windows APIs; Linux has only the adb-blind server restart.
-        if (!OperatingSystem.IsWindows() && !(OperatingSystem.IsLinux() && Volatile.Read(ref _adbBlindObserved) == 1)) return false;
+        if (!isWindows)
+        {
+            if (!isLinux) return "link repair is not available on this OS";
+            if (LinuxLinkRepairRejection(Volatile.Read(ref _adbBlindObserved)) is { } rejection) return rejection;
+        }
         var now = MonotonicNow();
         lock (_linkRepairLock)
         {
-            if (_linkRepairRequestedAt is not null) return false;
-            if (_lastLinkRepairAt is { } last && now - last < LinkRepairMinInterval) return false;
+            if (_linkRepairRequestedAt is not null) return RepairInFlight;
+            if (_lastLinkRepairAt is { } last && now - last < LinkRepairMinInterval) return RepairInFlight;
             _lastLinkRepairAt = now;
             _linkRepairRequestedAt = now;
         }
         try { _wake.Release(); }
         catch (SemaphoreFullException) { }
-        return true;
+        return null;
     }
+
+    private const string RepairInFlight = "a repair is already in flight";
 
     /// <summary>Guards the link-repair stamps, written from request threads.</summary>
     private readonly object _linkRepairLock = new();
@@ -2310,7 +2382,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             if (age <= LinkRepairWindow) return true;
         }
         DropLinkRepair();
-        ServiceLog.Info($"[qseries-port-watcher] link repair dropped {age.TotalSeconds:F0}s after the request; no USB reset could run");
+        ServiceLog.Info($"[qseries-port-watcher] link repair dropped {age.TotalSeconds:F0}s after the request; no {(OperatingSystem.IsLinux() ? "adb server restart" : "USB reset")} could run");
         return false;
     }
 
@@ -2876,7 +2948,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         _adbInvisibleSince = null;
         _lastInvisibleLookupBySerial.Clear();
         _adbBlindSince = null;
-        Volatile.Write(ref _adbBlindObserved, 0);
+        Volatile.Write(ref _adbBlindObserved, AdbBlindNone);
     }
 
     /// <summary>

@@ -73,6 +73,12 @@ internal sealed class RecordingAdbClient : TimedAdbClient
         return Task.CompletedTask;
     }
 
+    /// <summary>What `adb devices` answers; empty when unset.</summary>
+    public Func<List<DeviceData>>? Devices { get; set; }
+
+    public override Task<List<DeviceData>> GetDevicesAsync(CancellationToken ct) =>
+        Task.FromResult(Devices?.Invoke() ?? []);
+
     public override Task RebootAsync(DeviceData device, CancellationToken ct)
     {
         Reboots++;
@@ -97,21 +103,22 @@ internal sealed class QSeriesWatcherRig
 
     public QSeriesWatcherRig(
         UsbDeviceEntry[]? usb = null, Func<string, string?>? findUsbInstanceId = null, Func<string, bool>? resetPanelUsb = null,
-        Func<bool>? restartAdbServer = null)
+        Func<bool>? restartAdbServer = null, IUsbEnumerator? usbEnumerator = null,
+        Nexus.Service.Devices.Firmware.FlashGate? flashGate = null, Nexus.Service.Common.ExternalTools.IAdbDeviceRegistry? deviceRegistry = null)
     {
         var store = new InMemoryConfigStore();
         Adb.Readback = () => Clock.GetUtcNow().ToUnixTimeSeconds().ToString();
         Monitor = new PanelTunnelMonitor(9401, () => Clock.MonotonicMs);
         Watcher = new QSeriesPortWatcher(
             9400,
-            new HardwarePresence(new FixedUsbEnumerator(usb ?? [])),
+            new HardwarePresence(usbEnumerator ?? new FixedUsbEnumerator(usb ?? [])),
             new PanelDeviceRegistry(store),
             new DeviceControlGate(store),
             store,
             new QSeriesTransportStore(Path.Combine(Path.GetTempPath(), $"nexus-qseries-rig-{Guid.NewGuid():N}.json")),
-            deviceRegistry: null,
+            deviceRegistry: deviceRegistry,
             tunnelMonitor: Monitor,
-            flashGate: null,
+            flashGate: flashGate,
             clock: Clock,
             adbClient: Adb)
         {

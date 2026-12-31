@@ -209,18 +209,17 @@ public static class DisplayRoutes
                 ?? new QSeriesLinkStatus { Error = true, Msg = "q-series watcher unavailable" };
         }).AllowPanel();
 
-        // Runs the USB reset now instead of on the recovery cadence. Fire and
-        // forget: the reset happens on the tick thread that owns the transport,
-        // so the caller polls GET /qseries/link for the outcome. Throttled
-        // because each accepted call is a host-level devnode reset and the route
-        // is reachable from any panel session.
+        // Runs the recovery now instead of on its cadence (Windows: USB reset,
+        // Linux: adb server restart). Fire and forget: it runs on the tick
+        // thread that owns the transport, so the caller polls GET /qseries/link
+        // for the outcome.
         app.MapPost("/qseries/link/repair", (IServiceProvider sp) =>
         {
             var watcher = sp.GetService<Nexus.Service.QSeries.QSeriesPortWatcher>();
             if (watcher is null) return Results.Ok(ApiResponse.Fail("q-series watcher unavailable"));
-            return watcher.RequestLinkRepair()
-                ? Results.Ok(ApiResponse.Ok())
-                : Results.Ok(ApiResponse.Fail("a repair is already in flight"));
+            return watcher.RequestLinkRepair() is { } rejection
+                ? Results.Ok(ApiResponse.Fail(rejection))
+                : Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
 
         // System monitors (external DDC/CI + internal panels)
