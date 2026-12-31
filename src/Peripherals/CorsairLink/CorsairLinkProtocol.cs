@@ -29,6 +29,12 @@ public static class CorsairLinkProtocol
     public const int ReportLength = 512;
     public const int WriteBufferLength = ReportLength + 1;
 
+    /// <summary>
+    /// Where the report starts in an interrupt-IN read of <paramref name="n"/> bytes:
+    /// Windows ReadFile keeps the report-id byte at [0] (513), hidraw and IOHIDDevice drop it (512).
+    /// </summary>
+    public static int ReportIdOffset(int n) => n == WriteBufferLength ? 1 : 0;
+
     /// <summary>Bytes before the command: {reportId=0x00, 0x00, 0x01}. Command starts here.</summary>
     public const int HeaderSize = 3;
 

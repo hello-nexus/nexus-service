@@ -30,6 +30,9 @@ public class CorsairLinkHubHandleTests
         public Action? OnPing;
         /// <summary>Channel 1 stays listed but has no speed slot, as after a hot-plug.</summary>
         public bool Ch1Unmapped;
+        /// <summary>Reads return the bare 512-byte report, as hidraw and IOHIDDevice do; Windows ReadFile keeps the report-id byte (513).</summary>
+        public bool Unprefixed;
+        public Action<byte[]>? OnCommand;
         private readonly Queue<byte[]> _responses = new();
 
         public int VendorId => CorsairLinkProtocol.VendorId;
@@ -55,6 +58,7 @@ public class CorsairLinkHubHandleTests
                 OnPing?.Invoke();
             }
             _responses.Enqueue(resp);
+            OnCommand?.Invoke(cmd);
             return true;
         }
 
@@ -79,8 +83,9 @@ public class CorsairLinkHubHandleTests
             }
             if (_responses.Count == 0) return 0;
             var resp = _responses.Dequeue();
-            resp.CopyTo(buffer);
-            return resp.Length;
+            var report = Unprefixed ? resp.AsSpan(1) : resp;
+            report.CopyTo(buffer);
+            return report.Length;
         }
 
         private (int Status, byte[] Payload) Handle(byte[] cmd)
@@ -612,4 +617,89 @@ public class CorsairLinkHubHandleTests
         // A second request before the worker picks the first up is refused, not queued twice.
         Assert.False(hub.RequestRedetect());
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Initialize_parses_replies_with_or_without_the_report_id_byte(bool unprefixed)
+    {
+        var device = new FakeLinkHub { Unprefixed = unprefixed };
+        var hub = new CorsairLinkHub(modeCycleWaitMs: 0);
+        hub.Attach(device);
+
+        Assert.True(hub.Initialize());
+
+        Assert.False(hub.ForeignHostSeen);
+        Assert.Equal("4.1.656", hub.State.Firmware);
+        Assert.Equal(CorsairLinkProtocol.ModeSoftware, device.Mode);
+        Assert.Single(hub.State.Devices);
+        Assert.True(hub.SendColors(Frame));
+        Assert.Equal(Colour, device.Handles[0]);
+        Assert.True(hub.Poll());
+        Assert.True(hub.SetDuties(new[] { (1, 50) }));
+        Assert.False(hub.ForeignHostSeen);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_foreign_reply_is_detected_with_or_without_the_report_id_byte(bool unprefixed)
+    {
+        var device = new FakeLinkHub { Unprefixed = unprefixed };
+        device.InjectReply(0x0B);
+        var hub = new CorsairLinkHub(modeCycleWaitMs: 0);
+        hub.Attach(device);
+
+        Assert.False(hub.Initialize());
+
+        Assert.True(hub.ForeignHostSeen);
+        Assert.Contains("echo=0b", hub.ForeignReplyHex);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_foreign_reply_queued_during_the_dwell_is_detected_with_or_without_the_report_id_byte(bool unprefixed)
+    {
+        var device = new FakeLinkHub { Unprefixed = unprefixed };
+        var injected = false;
+        device.OnCommand = c =>
+        {
+            if (c[0] != 0x01 || c[3] != CorsairLinkProtocol.ModeHardware || injected) return;
+            injected = true;
+            device.InjectReply(0x0B);
+        };
+        var hub = new CorsairLinkHub(modeCycleWaitMs: 0);
+        hub.Attach(device);
+
+        Assert.False(hub.Initialize());
+
+        Assert.True(hub.ForeignHostSeen);
+        Assert.StartsWith("dwell echo=0b", hub.ForeignReplyHex);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HearsOtherHost_reads_the_echo_with_or_without_the_report_id_byte(bool unprefixed)
+    {
+        var hub = HubOwedFirmwareReply();
+
+        var late = new FakeLinkHub { Unprefixed = unprefixed };
+        late.InjectReply(0x02);
+        Assert.False(hub.HearsOtherHost(late, 10, out _, out var ownHeard));
+        Assert.NotEqual("", ownHeard);
+
+        var other = new FakeLinkHub { Unprefixed = unprefixed };
+        other.InjectReply(0x0B);
+        Assert.True(hub.HearsOtherHost(other, 10, out var heard, out _));
+        Assert.StartsWith($"n={(unprefixed ? 512 : 513)} ", heard);
+    }
+
+    [Theory]
+    [InlineData(513, 1)]
+    [InlineData(512, 0)]
+    [InlineData(64, 0)]
+    public void ReportIdOffset_follows_the_read_length(int n, int offset) =>
+        Assert.Equal(offset, CorsairLinkProtocol.ReportIdOffset(n));
 }
