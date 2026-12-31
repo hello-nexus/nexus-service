@@ -14,7 +14,7 @@ using Xunit;
 namespace Nexus.Service.Tests;
 
 // The key shared by the NP50 and the Smart Hub (DfuProductKey.AmbiguousProductId): the user chooses, and can flip afterwards.
-// Release-build rules apply (latest bundled version only), so run without -p:DevTools=true.
+// DEV_TOOLS builds lift the release gates (listed candidates, latest bundled version only), so those assertions compile without it.
 public sealed class DfuRecoveryChoiceTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), $"nexus-dfu-choice-{Guid.NewGuid():N}");
@@ -221,8 +221,10 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
     }
 
     [Theory]
+#if !DEV_TOOLS
     [InlineData("q60", "2.0.9.1")]
     [InlineData("np50", "2.0.3.1")]
+#endif
     [InlineData("", "2.0.5.1")]
     public void Recover_refuses_non_candidates_and_older_versions(string type, string version)
     {
@@ -554,14 +556,19 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
         var (monitor, flasher, gate) = Build(new() { Dfu() }, Stub());
         Assert.Equal(RecoveryRefusal.NotConnected, RecoverReason(flasher, "np50", "2.0.5.1"));
         monitor.Adopt(Choice());
+#if !DEV_TOOLS
         Assert.Equal(RecoveryRefusal.NotCandidate, RecoverReason(flasher, "q60", "2.0.9.1"));
+#endif
         Assert.Equal(RecoveryRefusal.NotCandidate, RecoverReason(flasher, "", "2.0.5.1"));
         Assert.Equal(RecoveryRefusal.NoImage, RecoverReason(flasher, "np50", "9.9.9.9"));
+#if !DEV_TOOLS
         Assert.Equal(RecoveryRefusal.VersionNotLatest, RecoverReason(flasher, "np50", "2.0.3.1"));
+#endif
         Assert.True(gate.TryAcquire(out _));
         Assert.Equal(RecoveryRefusal.Busy, RecoverReason(flasher, "np50", "2.0.5.1"));
     }
 
+#if !DEV_TOOLS
     [Fact]
     public void Recover_reports_multiple_devices_in_dfu_and_unsupported_boards()
     {
@@ -571,6 +578,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
         monitor.Adopt(new StrandedDfuDevice("S", StrandedDfuState.Unsupported, 0x002F, null, "unknown or ambiguous product key"));
         Assert.Equal(RecoveryRefusal.NotCandidate, RecoverReason(flasher, "np50", "2.0.5.1"));
     }
+#endif
 
     [Fact]
     public void Recover_again_refusals_carry_a_machine_code()
@@ -580,8 +588,10 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
         monitor.RememberPick("np50", Choice().ChoiceList, "S");
         Assert.Equal(RecoveryRefusal.NotCandidate, AgainReason(flasher, "np50", "2.0.5.1"));
         Assert.Equal(RecoveryRefusal.NoImage, AgainReason(flasher, "smarthub", "9.9.9.9"));
+#if !DEV_TOOLS
         monitor.RememberPick("smarthub", Choice().ChoiceList, "S");
         Assert.Equal(RecoveryRefusal.VersionNotLatest, AgainReason(flasher, "np50", "2.0.3.1"));
+#endif
     }
 
     [Fact]
