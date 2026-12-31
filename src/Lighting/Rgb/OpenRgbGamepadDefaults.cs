@@ -19,7 +19,19 @@ public static class OpenRgbGamepadDefaults
 {
     /// <param name="Detector">REGISTER_*_DETECTOR name in nexus-rgb/openrgb-headless, verbatim.</param>
     /// <param name="Type">OpenRGB device type of the synthesized card.</param>
-    public sealed record Entry(string Detector, string Vendor, int VendorId, int ProductId, uint Type = GamepadType);
+    /// <param name="UsagePage">Optional HID usage page filter when a VID/PID is shared across controllers.</param>
+    /// <param name="Usage">Optional HID usage filter when a VID/PID is shared across controllers.</param>
+    public sealed record Entry(
+        string Detector,
+        string Vendor,
+        int VendorId,
+        int ProductId,
+        uint Type = GamepadType,
+        ushort? UsagePage = null,
+        ushort? Usage = null);
+
+    /// <summary>OpenRGB DEVICE_TYPE_MOTHERBOARD.</summary>
+    private const uint MotherboardType = 0;
 
     /// <summary>OpenRGB DEVICE_TYPE_GAMEPAD.</summary>
     private const uint GamepadType = 10;
@@ -58,6 +70,9 @@ public static class OpenRgbGamepadDefaults
         new("HyperX Pulsefire Haste", "HyperX", 0x0951, 0x1727, MouseType),
         new("HyperX Pulsefire Haste", "HyperX", 0x03F0, 0x0F8F, MouseType),
         new("Corsair K70 Core SE RGB", "Corsair", 0x1B1C, 0x2B09, KeyboardType),
+        // MSI 761 motherboards: hold off on fresh installs so the board keeps its smooth built-in effect.
+        // Usage 0xFF00:0x01 disambiguates from 185-byte MSI boards sharing 0DB0:0076 (usage 0x0001:0x00).
+        new(Msi761Detector, "MSI", Msi761VendorId, Msi761ProductId, MotherboardType, UsagePage: Msi761UsagePage, Usage: Msi761Usage),
     };
 
     /// <summary>
@@ -75,6 +90,29 @@ public static class OpenRgbGamepadDefaults
         s.Devices.OpenRgbGamepadDetectorsAllowed = allowed;
     }
 
+    /// <summary>
+    /// Opts an existing install's MSI 761 motherboard into OpenRGB so only new installs hold it off.
+    /// A board already excluded stays excluded.
+    /// </summary>
+    public static void KeepMsi761On(NexusSettings s)
+    {
+        if (s.Devices.OpenRgbGamepadDetectorsAllowed.Contains(Msi761Detector))
+            return;
+        var key = KeyOf(Msi761Detector);
+        foreach (var kv in s.Devices.OpenRgbDetectorExclusions)
+        {
+            if (kv.Key == key || kv.Value.DetectorName == Msi761Detector)
+                return;
+        }
+        s.Devices.OpenRgbGamepadDetectorsAllowed = new List<string>(s.Devices.OpenRgbGamepadDetectorsAllowed) { Msi761Detector };
+    }
+
+    public static bool MatchesHid(Entry e, Nexus.Service.Peripherals.Hid.HidDeviceInfo hid) =>
+        hid.VendorId == e.VendorId
+        && hid.ProductId == e.ProductId
+        && (!e.UsagePage.HasValue || hid.UsagePage == e.UsagePage.Value)
+        && (!e.Usage.HasValue || hid.Usage == e.Usage.Value);
+
     /// <summary>Exclusion key of a detector's synthesized card.</summary>
     public static string KeyOf(string detector) =>
         KeyPrefix + detector.ToLowerInvariant().Replace(' ', '-');
@@ -82,13 +120,28 @@ public static class OpenRgbGamepadDefaults
     public static bool IsAllowed(NexusSettings s, string detector) =>
         s.Devices.OpenRgbGamepadDetectorsAllowed.Contains(detector);
 
+    private static bool IsDetectorHeldOff(NexusSettings s, string detector) =>
+        !IsAllowed(s, detector)
+        && !(detector == Msi761Detector && s.Devices.MsiMysticLightLighting.HardwareModeActive);
+
+    /// <summary>True when <paramref name="detector"/> is one of <see cref="Entries"/> and held off; a detector that is not an entry never is.</summary>
+    public static bool IsHeldOffDetector(NexusSettings s, string detector)
+    {
+        foreach (var e in Entries)
+        {
+            if (e.Detector == detector)
+                return IsDetectorHeldOff(s, detector);
+        }
+        return false;
+    }
+
     /// <summary>Detectors to keep disabled whether or not the controller is plugged in.</summary>
     public static SortedSet<string> HeldOffDetectors(NexusSettings s)
     {
         var names = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var e in Entries)
         {
-            if (!IsAllowed(s, e.Detector))
+            if (IsDetectorHeldOff(s, e.Detector))
                 names.Add(e.Detector);
         }
         return names;
@@ -100,29 +153,22 @@ public static class OpenRgbGamepadDefaults
         foreach (var e in Entries)
         {
             if (KeyOf(e.Detector) == key)
-                return !IsAllowed(s, e.Detector);
+                return IsDetectorHeldOff(s, e.Detector);
         }
         return false;
     }
 
-    /// <summary>True when (vid, pid) belongs to a held-off device, which no re-detect can find.</summary>
+    /// <summary>True when (vid, pid) belongs to a held-off device with no HID usage filter, which no re-detect can find.</summary>
     public static bool IsHeldOff(NexusSettings s, int vendorId, int productId)
     {
         foreach (var e in Entries)
         {
-            if (e.VendorId == vendorId && e.ProductId == productId && !IsAllowed(s, e.Detector))
+            if (e.VendorId != vendorId || e.ProductId != productId)
+                continue;
+            if (e.UsagePage.HasValue || e.Usage.HasValue)
+                continue;
+            if (IsDetectorHeldOff(s, e.Detector))
                 return true;
-        }
-        return false;
-    }
-
-    /// <summary>True when <paramref name="detector"/> is one of <see cref="Entries"/> and held off; a detector that is not an entry never is.</summary>
-    public static bool IsHeldOffDetector(NexusSettings s, string detector)
-    {
-        foreach (var e in Entries)
-        {
-            if (e.Detector == detector)
-                return !IsAllowed(s, detector);
         }
         return false;
     }

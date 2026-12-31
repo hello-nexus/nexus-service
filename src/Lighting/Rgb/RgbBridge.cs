@@ -3820,9 +3820,18 @@ public sealed class RgbBridge : IDisposable
         {
             foreach (var e in OpenRgbGamepadDefaults.Entries)
             {
-                if (heldOff.Contains(e.Detector) && !present.Contains(e.Detector) && _hid.Find(e.VendorId, e.ProductId).Count > 0)
+                if (!heldOff.Contains(e.Detector) || present.Contains(e.Detector))
                 {
-                    present.Add(e.Detector);
+                    continue;
+                }
+                var matches = _hid.Find(e.VendorId, e.ProductId);
+                for (var i = 0; i < matches.Count; i++)
+                {
+                    if (OpenRgbGamepadDefaults.MatchesHid(e, matches[i]))
+                    {
+                        present.Add(e.Detector);
+                        break;
+                    }
                 }
             }
         }

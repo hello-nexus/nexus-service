@@ -680,6 +680,7 @@ public class MsiMysticLightTests
         await service.OnLightingCardControlledChangedAsync(cardIds[0], controlled: true);
         Assert.False(settings.Devices.MsiMysticLightLighting.HardwareModeActive);
         Assert.True(service.IsNexusControlActive());
+        Assert.True(OpenRgbGamepadDefaults.IsAllowed(settings, OpenRgbGamepadDefaults.Msi761Detector));
         foreach (var id in cardIds)
         {
             Assert.DoesNotContain(id, settings.Devices.UncontrolledLightingDevices);
@@ -787,6 +788,26 @@ public class MsiMysticLightTests
             await service.OnBridgeDevicesUpdatedAsync(new[] { steadyBoard });
             Assert.Null(settings.Devices.MsiMysticLightLighting.PreNexusBaseline);
         }
+    }
+
+    [Fact]
+    public async Task New_install_holds_the_board_off_so_the_built_in_effect_reaches_it()
+    {
+        var store = new FakeConfigStore();
+        var controller = new RecordingRgbController();
+        var board = MakeMsi761Device(address: 4);
+
+        using var service = new MsiMysticLightService(store, controller, delayAsync: new FakeDelayController().DelayAsync)
+        {
+            DevicesProvider = () => new[] { board },
+            DetectorMapOverride = new Dictionary<string, string> { [board.Name] = OpenRgbGamepadDefaults.Msi761Detector },
+        };
+
+        Assert.False(service.IsNexusControlActive());
+        Assert.False(service.GetState().NexusControl);
+        await service.ApplyUpdateAsync(new MsiMysticLightLightingRequest { Effect = "wave", Speed = 2, Brightness = 5 });
+        Assert.Single(controller.Updates);
+        Assert.Equal("Wave", controller.Updates[0].Mode.Name);
     }
 
     // Nexus Control off for the board, so built-in effect writes reach it.
