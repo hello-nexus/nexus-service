@@ -30,7 +30,7 @@ public class CorsairLinkHubHandleTests
         public Action? OnPing;
         /// <summary>Channel 1 stays listed but has no speed slot, as after a hot-plug.</summary>
         public bool Ch1Unmapped;
-        /// <summary>Reads return the bare 512-byte report, as hidraw and IOHIDDevice do; Windows ReadFile keeps the report-id byte (513).</summary>
+        /// <summary>Reads return the bare <see cref="CorsairLinkProtocol.ReportLength"/> report, as hidraw and IOHIDDevice do; Windows ReadFile prefixes the report-id byte.</summary>
         public bool Unprefixed;
         public Action<byte[]>? OnCommand;
         private readonly Queue<byte[]> _responses = new();
@@ -443,9 +443,8 @@ public class CorsairLinkHubHandleTests
         device.InjectReply(0x09);
 
         Assert.True(hub.HearsOtherHost(device, 10, out var heard, out var ownHeard));
-        Assert.Contains("00 00 00 09", heard);
-        Assert.NotEqual("", ownHeard);
-        Assert.DoesNotContain("00 00 00 09", ownHeard);
+        Assert.StartsWith("n=513 00 00 09 ", heard);
+        Assert.StartsWith("n=513 00 00 02 ", ownHeard);
     }
 
     [Fact]
@@ -693,7 +692,7 @@ public class CorsairLinkHubHandleTests
         var other = new FakeLinkHub { Unprefixed = unprefixed };
         other.InjectReply(0x0B);
         Assert.True(hub.HearsOtherHost(other, 10, out var heard, out _));
-        Assert.StartsWith($"n={(unprefixed ? 512 : 513)} ", heard);
+        Assert.StartsWith($"n={(unprefixed ? 512 : 513)} 00 00 0b ", heard);
     }
 
     [Theory]

@@ -134,8 +134,8 @@ public sealed class CorsairLinkHub : IDisposable
             var remaining = (int)Math.Max(1, deadline - Environment.TickCount64);
             var n = device.Read(buffer, remaining);
             if (n <= 0) return false;
-            var hex = $"n={n} {Hex(buffer, Math.Min(n, TraceReplyBytes))}";
             var off = CorsairLinkProtocol.ReportIdOffset(n);
+            var hex = $"n={n} {Hex(buffer.AsSpan(off), Math.Min(n - off, TraceReplyBytes))}";
             var echo = n > off + CorsairLinkProtocol.ResponseCommandOffset ? buffer[off + CorsairLinkProtocol.ResponseCommandOffset] : (byte)0;
             if (!TakeOwedReply(echo))
             {

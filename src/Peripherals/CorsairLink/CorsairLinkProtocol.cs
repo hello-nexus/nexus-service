@@ -31,7 +31,8 @@ public static class CorsairLinkProtocol
 
     /// <summary>
     /// Where the report starts in an interrupt-IN read of <paramref name="n"/> bytes:
-    /// Windows ReadFile keeps the report-id byte at [0] (513), hidraw and IOHIDDevice drop it (512).
+    /// Windows ReadFile keeps the report-id byte at [0] (a <see cref="WriteBufferLength"/> read),
+    /// hidraw and IOHIDDevice drop it (a <see cref="ReportLength"/> read).
     /// </summary>
     public static int ReportIdOffset(int n) => n == WriteBufferLength ? 1 : 0;
 
