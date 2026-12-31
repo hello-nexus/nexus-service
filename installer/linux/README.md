@@ -97,7 +97,7 @@ settings, profiles and media. The sensors module config under
 Sensors (hwmon), CPU/GPU performance, network, USB enumeration, screen-time,
 shortcuts, weather, audio-reactive lighting, system tray, start at boot -
 plus, in this build: RGB (OpenRGB, native i2c/hidraw), HYTE serial devices
-(NP50 / MiniHub / CNVS / Q-series cooler / Y70), the Q-series panel (Q60 /
+(NP50 / CNVS / Q-series cooler / Y70), the iBUYPOWER MiniHub, the Q-series panel (Q60 /
 Q80, driven over the bundled adb; no USB-reset recovery on Linux yet),
 motherboard fan control (hwmon PWM), keyboard macros (uinput), media (MPRIS), volume
 (PipeWire/PulseAudio), display brightness (backlight + DDC/CI), and
