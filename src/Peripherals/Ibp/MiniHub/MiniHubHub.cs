@@ -1,13 +1,14 @@
 using System;
 using System.Threading;
 using Nexus.Service.Devices.Firmware;
+using Nexus.Service.Peripherals.Hyte;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Platform;
 
-namespace Nexus.Service.Peripherals.Hyte.MiniHub;
+namespace Nexus.Service.Peripherals.Ibp.MiniHub;
 
 /// <summary>
-/// Singleton coordinator for a HYTE IBP MiniHub. Mirrors <see cref="Np50Hub"/>
+/// Singleton coordinator for an iBUYPOWER MiniHub. Mirrors <see cref="Np50Hub"/>
 /// for the MiniHub product: opens the COM port lazily, exposes a state
 /// snapshot, and lets capability classes push LED frames + fan writes.
 /// </summary>

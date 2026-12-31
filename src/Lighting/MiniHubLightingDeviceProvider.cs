@@ -4,14 +4,14 @@ using Nexus.Service.Devices;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Lighting.Zones;
 using Nexus.Service.Models.Devices;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Lighting;
 
 /// <summary>
 /// Exposes the MiniHub's 2 LED-capable ports (port 3 and port 4) as
-/// drivable <see cref="LightingDevice"/>s grouped under a "HYTE MiniHub"
+/// drivable <see cref="LightingDevice"/>s grouped under an "iBUYPOWER MiniHub"
 /// header, mirroring <see cref="Np50LightingDeviceProvider"/>. Same
 /// engine→writer pipeline: BuildFrames contributes the zones to the
 /// engine; <see cref="MiniHubLightingFrameWriter"/> pushes the rendered
@@ -305,8 +305,8 @@ public sealed class MiniHubLightingDeviceProvider :
             // BuildLightingStream drops the tail, so the extra LEDs are simply
             // dark. Port 4 is the big output.
             MaxLedCount = channel == 4
-                ? Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubProtocol.Port4MaxLedCount
-                : Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubProtocol.OtherPortMaxLedCount,
+                ? Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubProtocol.Port4MaxLedCount
+                : Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubProtocol.OtherPortMaxLedCount,
             ZoneType = "linear",
         });
         structure.DefaultZones.Add(new DefaultZoneDef

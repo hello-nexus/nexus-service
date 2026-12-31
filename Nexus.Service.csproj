@@ -1119,7 +1119,7 @@
     <Compile Remove="src/Peripherals/Hid/LinuxHidEnumerator.cs" />
     <Compile Remove="src/Peripherals/Hyte/Cnvs/LinuxCnvsPortDiscovery.cs" />
     <Compile Remove="src/Peripherals/Hyte/LinuxSerialDiscovery.cs" />
-    <Compile Remove="src/Peripherals/Hyte/MiniHub/LinuxMiniHubPortDiscovery.cs" />
+    <Compile Remove="src/Peripherals/Ibp/MiniHub/LinuxMiniHubPortDiscovery.cs" />
     <Compile Remove="src/Peripherals/Hyte/Np50/LinuxNp50PortDiscovery.cs" />
     <Compile Remove="src/Peripherals/Hyte/QSeriesCooler/LinuxQSeriesCoolerPortDiscovery.cs" />
     <Compile Remove="src/Peripherals/Hyte/SmartHub/LinuxSmartHubPortDiscovery.cs" />

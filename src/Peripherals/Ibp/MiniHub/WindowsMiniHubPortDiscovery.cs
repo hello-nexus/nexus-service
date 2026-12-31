@@ -6,10 +6,10 @@ using System.Text;
 using Microsoft.Win32;
 using Nexus.Service.Peripherals.Hyte.Np50;
 
-namespace Nexus.Service.Peripherals.Hyte.MiniHub;
+namespace Nexus.Service.Peripherals.Ibp.MiniHub;
 
 /// <summary>
-/// SetupAPI-based discovery for HYTE MiniHubs on Windows. Mirrors
+/// SetupAPI-based discovery for iBUYPOWER MiniHubs on Windows. Mirrors
 /// <c>WindowsNp50PortDiscovery</c> verbatim except for the VID/PID
 /// fragment we filter on. Same enumerator returns the same
 /// <see cref="Np50PortInfo"/> shape (port name + serial) so the rest of

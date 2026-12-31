@@ -252,7 +252,7 @@ public static class LightingDevicesCatalog
         Native("HYTE",    "Y70 Touch GW",           "case",     "-",      "-",      screen: true, rgb: false),
         Native("HYTE",    "Y70 Ina Touch",          "case",     "-",      "-",      screen: true, rgb: false),
 
-        // iBUYPOWER - MiniHub PID from src/Peripherals/Hyte/MiniHub/MiniHubProtocol.cs;
+        // iBUYPOWER - MiniHub PID from src/Peripherals/Ibp/MiniHub/MiniHubProtocol.cs;
         // keyboard / mouse PIDs from src/Peripherals/Ibp/IbpPeripheralProtocol.cs
         // (one row per model there - IbpPeripheralCatalogTests pins the pairing).
         Native("iBUYPOWER", "MiniHub",              "light",    "0x3402", "0x0900"),

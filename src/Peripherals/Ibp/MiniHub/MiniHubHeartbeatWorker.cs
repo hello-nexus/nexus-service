@@ -9,7 +9,7 @@ using Nexus.Service.Lighting;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Platform;
 
-namespace Nexus.Service.Peripherals.Hyte.MiniHub;
+namespace Nexus.Service.Peripherals.Ibp.MiniHub;
 
 /// <summary>
 /// Background poller for the MiniHub. The MiniHub has no 5s revert-to-firmware

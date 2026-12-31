@@ -14,7 +14,7 @@ namespace Nexus.Service.Peripherals.Hyte.SmartHub;
 
 /// <summary>
 /// Background poller for the SmartHub. Mirrors
-/// <see cref="Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHeartbeatWorker"/>.
+/// <see cref="Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHeartbeatWorker"/>.
 /// Jobs: (a) keep trying to open the port until the device shows up,
 /// (b) read the firmware version once on first connect, (c) make sure the
 /// hub's onboard LED animation is ENABLED after a (re)connect: the flag is

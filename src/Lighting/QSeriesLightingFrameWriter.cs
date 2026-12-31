@@ -7,7 +7,7 @@ using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Peripherals.Hyte.QSeriesCooler;
 using Nexus.Service.Persistence;
-using QColor = Nexus.Service.Peripherals.Hyte.MiniHub.RgbColor;
+using QColor = Nexus.Service.Peripherals.Ibp.MiniHub.RgbColor;
 
 namespace Nexus.Service.Lighting;
 

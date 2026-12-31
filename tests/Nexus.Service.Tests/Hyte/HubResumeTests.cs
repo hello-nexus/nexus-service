@@ -13,7 +13,7 @@ using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Lighting.Engine.Effects;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Peripherals.Hyte.SmartHub;
 using Xunit;
@@ -246,7 +246,7 @@ public class HubResumeTests
     {
         static string TestFile([System.Runtime.CompilerServices.CallerFilePath] string file = "") => file;
         var source = File.ReadAllText(Path.Combine(Path.GetDirectoryName(TestFile())!, "..", "..", "..",
-            "src", "Peripherals", "Hyte", "MiniHub", "MiniHubHub.cs"));
+            "src", "Peripherals", "Ibp", "MiniHub", "MiniHubHub.cs"));
         var open = source.IndexOf("_transportFactory(port)", StringComparison.Ordinal);
         Assert.True(open >= 0);
         var serial = source.IndexOf("State.Serial =", open, StringComparison.Ordinal);

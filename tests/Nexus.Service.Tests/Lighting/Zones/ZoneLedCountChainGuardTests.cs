@@ -1,6 +1,6 @@
 using Nexus.Service.Lighting;
 using Nexus.Service.Lighting.Zones;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Nexus.Service.Peripherals.Hyte.SmartHub;
 using Nexus.Service.Peripherals.Nzxt;
 using Nexus.Service.Persistence;

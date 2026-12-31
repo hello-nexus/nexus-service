@@ -2089,7 +2089,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Devices.Firmware.IDfuFlashTarget>(sp =>
             sp.GetRequiredService<Nexus.Service.Peripherals.Hyte.Np50.Np50Hub>());
         services.AddSingleton<Nexus.Service.Devices.Firmware.IDfuFlashTarget>(sp =>
-            sp.GetRequiredService<Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub>());
+            sp.GetRequiredService<Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHub>());
         services.AddSingleton<Nexus.Service.Devices.Firmware.IDfuFlashTarget>(sp =>
             sp.GetRequiredService<Nexus.Service.Peripherals.Hyte.SmartHub.SmartHubHub>());
         services.AddSingleton<Nexus.Service.Devices.Firmware.IDfuFlashTarget>(sp =>
@@ -2131,23 +2131,23 @@ public static class NexusServiceCollectionExtensions
         // by the NP50 binding - instead the hub factory below constructs
         // the MiniHub-specific discovery inline). Transport factory reuses
         // the generic serial-port wrapper since it's product-agnostic.
-        services.AddSingleton<Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub>(sp =>
+        services.AddSingleton<Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHub>(sp =>
         {
             Nexus.Service.Peripherals.Hyte.Np50.INp50PortDiscovery discovery;
 #if WINDOWS
-            discovery = new Nexus.Service.Peripherals.Hyte.MiniHub.WindowsMiniHubPortDiscovery();
+            discovery = new Nexus.Service.Peripherals.Ibp.MiniHub.WindowsMiniHubPortDiscovery();
 #elif LINUX
-            discovery = new Nexus.Service.Peripherals.Hyte.MiniHub.LinuxMiniHubPortDiscovery();
+            discovery = new Nexus.Service.Peripherals.Ibp.MiniHub.LinuxMiniHubPortDiscovery();
 #else
-            discovery = new Nexus.Service.Peripherals.Hyte.MiniHub.StubMiniHubPortDiscovery();
+            discovery = new Nexus.Service.Peripherals.Ibp.MiniHub.StubMiniHubPortDiscovery();
 #endif
-            return new Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub(
+            return new Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHub(
                 discovery,
                 port => new Nexus.Service.Peripherals.Hyte.Np50.Np50SerialTransport(port.PortName, port.Serial));
         });
-        services.AddSingleton<Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHeartbeatWorker>();
+        services.AddSingleton<Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHeartbeatWorker>();
         services.AddHostedService(sp =>
-            sp.GetRequiredService<Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHeartbeatWorker>());
+            sp.GetRequiredService<Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHeartbeatWorker>());
 
         // Smart Hub: ARGB + PWM-fan hub. Own port-discovery instance (the
         // INp50PortDiscovery binding is already taken by NP50), constructed
