@@ -431,6 +431,8 @@ public class PanelRotationMigrationEquivalenceTests : IDisposable
         // The v34 Lian Li migration's own writes on a document with no stored build.
         copy.Devices.NexusControlDisabled.Remove("lianli-edge-hub-adv");
         copy.Devices.LianLiAvailableNotice = false;
+        // The v35 MSI 761 opt-in on an existing install.
+        copy.Devices.OpenRgbGamepadDetectorsAllowed.Remove(Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.Msi761Detector);
         return JsonSerializer.Serialize(copy, PersistenceJsonContext.Default.NexusSettings);
     }
 
