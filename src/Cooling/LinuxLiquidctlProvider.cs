@@ -474,11 +474,41 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
     // A kernel driver (nzxt-kraken2, nzxt-smart2, corsair-cpro, ...) bound to the device puts its fans in the Linux sensor list.
     public bool OmitsFanSensor(FanChannel channel) => OperatingSystem.IsLinux() && ListedByHwmon(channel.Id);
 
+    // Re-read at most this often: every monitoring tick asks once per fan channel.
+    internal const int HwmonCheckMs = 10_000;
+    private sealed record HwmonCheck(long AtMs, HashSet<string> ListedAddresses);
+    private HwmonCheck? _hwmon;
+
     internal bool ListedByHwmon(string channelId, string sysRoot = "/sys")
     {
         string? address;
         lock (_lock) address = _control.TryGetValue(channelId, out var c) ? c.Address : null;
-        return address is not null && Nexus.Service.Platform.Linux.LinuxSysfs.HwmonFansBoundToHidraw(address, sysRoot);
+        return address is not null && HwmonListedAddresses(sysRoot).Contains(address);
+    }
+
+    private HashSet<string> HwmonListedAddresses(string sysRoot)
+    {
+        var now = _nowMs();
+        if (_hwmon is { } c && now - c.AtMs < HwmonCheckMs)
+        {
+            return c.ListedAddresses;
+        }
+        var listed = new HashSet<string>(StringComparer.Ordinal);
+        var bound = Nexus.Service.Platform.Linux.LinuxSysfs.HidDevicesWithHwmonFans(sysRoot);
+        if (bound.Count > 0)
+        {
+            string[] addresses;
+            lock (_lock) addresses = _control.Values.Select(v => v.Address).Distinct(StringComparer.Ordinal).ToArray();
+            foreach (var address in addresses)
+            {
+                if (Nexus.Service.Platform.Linux.LinuxSysfs.HidDeviceOfHidraw(address, sysRoot) is { } hid && bound.Contains(hid))
+                {
+                    listed.Add(address);
+                }
+            }
+        }
+        _hwmon = new HwmonCheck(now, listed);
+        return listed;
     }
 
     public static bool IsLiquidctlId(string id)

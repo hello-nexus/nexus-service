@@ -48,8 +48,27 @@ public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoo
     // On Linux the nzxt-smart2 driver can bind the controller, and the sensor list shows its hwmon fans.
     public bool OmitsFanSensor(FanChannel channel) => OperatingSystem.IsLinux() && ListedByHwmon();
 
-    internal static bool ListedByHwmon(string sysRoot = "/sys") =>
-        Nexus.Service.Platform.Linux.LinuxSysfs.HwmonFansBoundToUsb(NzxtFanControllerProtocol.VendorId, NzxtFanControllerProtocol.ProductIds, sysRoot);
+    /// <summary>The monotonic clock the hwmon check is cached on; tests replace it.</summary>
+    internal Func<long> NowMs { get; init; } = () => Environment.TickCount64;
+
+    // Re-read at most this often: every monitoring tick asks once per fan channel.
+    internal const int HwmonCheckMs = 10_000;
+    private sealed record HwmonCheck(long AtMs, bool Listed);
+    private HwmonCheck? _hwmon;
+
+    internal bool ListedByHwmon(string sysRoot = "/sys")
+    {
+        var now = NowMs();
+        if (_hwmon is { } c && now - c.AtMs < HwmonCheckMs)
+        {
+            return c.Listed;
+        }
+        var listed = Nexus.Service.Platform.Linux.LinuxSysfs.AnyUsbHid(
+            Nexus.Service.Platform.Linux.LinuxSysfs.HidDevicesWithHwmonFans(sysRoot),
+            NzxtFanControllerProtocol.VendorId, NzxtFanControllerProtocol.ProductIds);
+        _hwmon = new HwmonCheck(now, listed);
+        return listed;
+    }
 
     public static bool IsNzxtFanControllerId(string id) =>
         !string.IsNullOrEmpty(id) && id.StartsWith(IdPrefix, StringComparison.Ordinal);

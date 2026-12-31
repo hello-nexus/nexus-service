@@ -377,7 +377,7 @@ public class CompositeFanControlProviderTests
 
         var channels = composite.GetDeviceCoolingChannels();
 
-        // A pump named only by its hardware name is still inferred, as GetDevicePumpChannels always did.
+        // A pump named only by its hardware name is inferred.
         Assert.Equal(new[] { "ext:a:pumpfan", "listed:pump" }, channels.Pumps.Select(c => c.Id));
         Assert.Equal(new[] { "ext:a:fan0" }, channels.Fans.Select(c => c.Id));
         Assert.Equal("Front intake", channels.FanNames!["ext:a:fan0"]);

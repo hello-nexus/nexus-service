@@ -138,7 +138,7 @@ public class HubCoolerSensorsTests
     }
     // ── Cooler and fan probe rows ──
 
-    /// <summary>A rig with every row kind the bridge emitted before device fans joined it, plus device fans and a GPU fan.</summary>
+    /// <summary>A rig with cooler temperatures, pumps, a fan probe, device fans, motherboard headers and a GPU fan.</summary>
     private sealed class Rig : IFanControlProvider
     {
         public int FanReads { get; private set; }
@@ -286,7 +286,7 @@ public class HubCoolerSensorsTests
     {
         var a = Fan("lianli-wireless:5566AAAA0001:port0", "Wireless Fan 1", 1200, "lianli-wireless:5566AAAA0001", "Lian Li Wireless Fan");
         var b = Fan("lianli-wireless:5566AAAA0002:port0", "Wireless Fan 1", 1100, "lianli-wireless:5566AAAA0002", "Lian Li Wireless Fan");
-        // Sorts before both: a lower address must not renumber the others.
+        // Its id sorts before both.
         var c = Fan("lianli-wireless:000000000003:port0", "Wireless Fan 1", 1000, "lianli-wireless:000000000003", "Lian Li Wireless Fan");
 
         var alone = Labels(new[] { a });

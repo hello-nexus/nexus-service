@@ -187,8 +187,12 @@ public static class SensorSnapshotResolver
     {
         var probes = new List<HardwareSensor>();
         foreach (var component in fanSensors)
+        {
             foreach (var s in component.Sensors)
+            {
                 if (s.Type == "Temperature") probes.Add(s);
+            }
+        }
         return probes;
     }
 

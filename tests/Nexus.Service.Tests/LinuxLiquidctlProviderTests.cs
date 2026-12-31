@@ -102,16 +102,23 @@ public class LinuxLiquidctlProviderTests
     [Fact]
     public void Fans_of_a_device_a_kernel_hwmon_chip_lists_are_found_through_its_hidraw_node()
     {
-        var p = new LinuxLiquidctlProvider(() => CommanderJson, (_, _, _) => true);
-        var fan = p.GetFanChannels().First();
+        long now = 0;
+        var p = new LinuxLiquidctlProvider(() => CommanderJson, (_, _, _) => true, nowMs: () => now);
+        var fans = p.GetFanChannels();
         using var sys = new Nexus.Service.Tests.Platform.FakeSysfs();
         sys.Hidraw("hidraw5", "0003:1B1C:0C10.0007");
 
-        Assert.False(p.ListedByHwmon(fan.Id, sys.Root));
+        Assert.False(p.ListedByHwmon(fans[0].Id, sys.Root));
         sys.Hwmon("hwmon4", "corsaircpro", "0003:1B1C:0C10.0007", fans: false);
-        Assert.False(p.ListedByHwmon(fan.Id, sys.Root));
+        now += LinuxLiquidctlProvider.HwmonCheckMs;
+        Assert.False(p.ListedByHwmon(fans[0].Id, sys.Root));
+
         sys.Hwmon("hwmon5", "corsaircpro", "0003:1B1C:0C10.0007", fans: true);
-        Assert.True(p.ListedByHwmon(fan.Id, sys.Root));
+        // Within the cache window the earlier answer stands.
+        now += LinuxLiquidctlProvider.HwmonCheckMs - 1;
+        Assert.False(p.ListedByHwmon(fans[0].Id, sys.Root));
+        now += 1;
+        Assert.All(fans, f => Assert.True(p.ListedByHwmon(f.Id, sys.Root)));
         Assert.False(p.ListedByHwmon("liquidctl:unknown:fan1", sys.Root));
     }
 
