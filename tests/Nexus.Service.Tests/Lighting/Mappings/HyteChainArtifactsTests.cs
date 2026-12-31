@@ -154,6 +154,17 @@ public class HyteChainArtifactsTests
     }
 
     [Fact]
+    public void The_r80_se_is_listed_with_aio_lighting_not_fans()
+    {
+        // It is an AIO RGB block, so it files with the pump heads.
+        var aio = BuiltInMappingsCatalog.Search("R80", "AIO", 50);
+        var fans = BuiltInMappingsCatalog.Search("R80", "Fan", 50);
+
+        Assert.Contains(aio, r => r.Key == "product:hyte-r80-se");
+        Assert.DoesNotContain(fans, r => r.Key == "product:hyte-r80-se");
+    }
+
+    [Fact]
     public void Products_resolve_through_the_catalog_the_chain_endpoint_uses()
     {
         foreach (var product in HyteChainArtifacts.All)

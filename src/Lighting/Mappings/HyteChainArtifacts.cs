@@ -50,7 +50,7 @@ public static class HyteChainArtifacts
         // 68 across 3 fans does not divide; the rings split it 23/23/22.
         new Product("product:hyte-fr12-trio", "FR12 Trio", 68, 3, "Fan"),
         new Product("product:hyte-ln80", "LN80", 45, 0, "AIO"),
-        new Product("product:hyte-r80-se", "R80 SE", 32, 0, "Fan", squareRings: 2),
+        new Product("product:hyte-r80-se", "R80 SE", 32, 0, "AIO", squareRings: 2),
         new Product("product:hyte-y50-solo", "Y50 Solo Fan", 8, 1, "Fan"),
         new Product("product:hyte-y50-trio", "Y50 Trio Fan", 24, 3, "Fan"),
     };
