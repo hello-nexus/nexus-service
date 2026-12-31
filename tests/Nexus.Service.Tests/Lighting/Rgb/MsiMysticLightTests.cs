@@ -1015,12 +1015,15 @@ public class MsiMysticLightTests
 
         // Trigger ON while OFF is still in flight; ON must not start until OFF finishes.
         gate.SetEnabled(MsiMysticLightHandler.HandlerId, true);
+        var transition = service.WaitForControlTransitionAsync();
+        Assert.False(transition.IsCompleted);
         Assert.False(onApplied.Task.IsCompleted);
         Assert.False(service.IsNexusControlActive());
 
         // Release OFF and verify strict serialization order and final ON state.
         releaseFirstOff.TrySetResult(true);
         Assert.True(await onApplied.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+        await transition.WaitAsync(TimeSpan.FromSeconds(2));
 
         Assert.Equal(new[] { "off-update-start", "off-update-end", "on-store-applied" }, events);
         Assert.True(service.IsNexusControlActive());
@@ -1169,6 +1172,62 @@ public class MsiMysticLightTests
             controller.Updates.Clear();
             bridge.Dispose();
             Assert.Empty(controller.Updates);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Theory]
+    [InlineData(null, 0)]
+    [InlineData("steady", 1)]
+    public async Task Real_RgbBridge_restores_a_Direct_board_only_when_an_effect_was_chosen(string? effect, int writes)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"nexus-msi761-direct-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var store = new JsonConfigStore(Path.Combine(dir, "settings.json"));
+            store.Update(s =>
+            {
+                s.Devices.OpenRgbGamepadDetectorsAllowed.Add(OpenRgbGamepadDefaults.Msi761Detector);
+                s.Devices.MsiMysticLightLighting.Effect = effect;
+            });
+            var board = MakeMsi761Device(address: 4, activeMode: 0);
+            var controller = new RecordingRgbController { ReturnedDevices = new List<RgbDevice> { board } };
+            var manager = new OpenRgbProcessManager(Path.Combine(dir, "missing-openrgb"));
+            using var engine = new LightingEngine();
+            using var bridge = new RgbBridge(manager, controller, engine, store, new StubUsbEnumerator())
+            {
+                OsShuttingDown = () => false,
+            };
+            using var service = new MsiMysticLightService(store, controller, bridge: bridge)
+            {
+                DetectorMapOverride = new Dictionary<string, string> { [board.Name] = OpenRgbGamepadDefaults.Msi761Detector },
+            };
+
+            async Task ClaimAsync()
+            {
+                bridge.Activate();
+                await bridge.WaitForPendingStartAsync();
+                controller.SignalDetectionComplete();
+                await bridge.RefreshDevicesAsync();
+                controller.Updates.Clear();
+            }
+
+            // Lighting off.
+            await ClaimAsync();
+            Assert.Single(controller.DirectModeCalls);
+            bridge.Deactivate(release: true, restoreMsi761: true);
+            bridge.AwaitShutdown(TimeSpan.FromSeconds(2));
+            Assert.Equal(writes, controller.Updates.Count);
+
+            // Service stop.
+            await ClaimAsync();
+            await bridge.StopDaemonForShutdownAsync(osShutdown: false, TimeSpan.Zero);
+            Assert.Equal(writes, controller.Updates.Count);
+            Assert.Empty(controller.Saves);
         }
         finally
         {

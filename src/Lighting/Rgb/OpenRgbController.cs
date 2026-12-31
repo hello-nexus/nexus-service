@@ -435,7 +435,7 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         await WaitRequestLockAsync(ct).ConfigureAwait(false);
         try
         {
-            // The daemon ACKs after the controller thread ran the request, so an OK status means it is applied.
+            // The daemon ACKs a save after the device ran it, and an update mode once queued.
             var (_, status) = await RequestLockedAsync(session, packetId, (uint)address,
                 OpenRgbProtocol.BuildUpdateModeBody(mode.Index, mode.Bytes), reply: null, replyOnly: false, ct).ConfigureAwait(false);
             if (status != OpenRgbProtocol.StatusOk)

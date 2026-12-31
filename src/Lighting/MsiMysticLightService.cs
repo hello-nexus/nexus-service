@@ -46,6 +46,7 @@ public sealed class MsiMysticLightService : IDisposable
     private (int ConnectionGen, int Address, string Signature)? _failedReconcileKey;
     private bool? _desiredControlState;
     private bool _controlWorkerRunning;
+    private TaskCompletionSource? _controlDrain;
     private bool _disposed;
 
     /// <summary>Optional test seam for injecting a device list without a running RgbBridge.</summary>
@@ -342,9 +343,19 @@ public sealed class MsiMysticLightService : IDisposable
             if (_controlWorkerRunning)
                 return;
             _controlWorkerRunning = true;
+            _controlDrain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
         _ = DrainControlQueueAsync();
+    }
+
+    /// <summary>Completes once every control toggle raised so far has been applied.</summary>
+    internal Task WaitForControlTransitionAsync()
+    {
+        lock (_lock)
+        {
+            return _controlDrain?.Task ?? Task.CompletedTask;
+        }
     }
 
     private async Task DrainControlQueueAsync()
@@ -357,6 +368,7 @@ public sealed class MsiMysticLightService : IDisposable
                 if (_disposed || !_desiredControlState.HasValue)
                 {
                     _controlWorkerRunning = false;
+                    _controlDrain?.TrySetResult();
                     return;
                 }
                 next = _desiredControlState.Value;
@@ -547,15 +559,12 @@ public sealed class MsiMysticLightService : IDisposable
         }
     }
 
-    /// <summary>
-    /// Graceful service shutdown / Lighting feature suspend hook.
-    /// When a hardware mode has an unflushed debounced save, commits it to flash within
-    /// <paramref name="ct"/>. When the board is under Nexus Control (Direct 0x09), explicitly
-    /// switches it back to the persisted built-in effect (or pre-Nexus baseline / Wave) via
-    /// UpdateMode (RAM, no flash write) before OpenRGB stops.
-    /// </summary>
+    /// <summary>On shutdown or Lighting off, once a built-in effect is chosen: flushes a pending flash save, or moves a Direct board to the effect (RAM only).</summary>
     public async Task RestoreForShutdownAsync(IReadOnlyList<RgbDevice>? devices = null, CancellationToken ct = default)
     {
+        if (MsiMysticLightLightingModes.Find(_store.Load().Devices.MsiMysticLightLighting.Effect) is null)
+            return;
+
         await _opLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -587,14 +596,7 @@ public sealed class MsiMysticLightService : IDisposable
         }
     }
 
-    /// <summary>
-    /// Invoked by RgbBridge after a device-list refresh. Captures the board's first non-Direct
-    /// pre-Nexus baseline (only before Nexus has written any mode to the board), keeps the board's
-    /// cards uncontrolled while in hardware mode, and flushes any pending or unsaved built-in effect.
-    /// The written-since-start flag lives for one process only, so a board left on a fallback restore
-    /// by a previous process can be captured as the baseline (matching the fallback and harmless).
-    /// On a settled reconnect it writes only when the board's readback differs from the saved effect.
-    /// </summary>
+    /// <summary>After a bridge refresh: captures the pre-Nexus baseline, keeps a hardware-mode board uncontrolled, and applies a pending, unsaved or differing effect.</summary>
     public async Task OnBridgeDevicesUpdatedAsync(IReadOnlyList<RgbDevice> devices, int connectionGen = 0, CancellationToken ct = default)
     {
         await _opLock.WaitAsync(ct).ConfigureAwait(false);
@@ -690,11 +692,7 @@ public sealed class MsiMysticLightService : IDisposable
         }
     }
 
-    /// <summary>
-    /// Sets a board whose readback lost the saved effect back to it. The first time in a process the board
-    /// came up that way on its own (boot, power loss), so the effect is stored in flash again, retried on later
-    /// connections until it succeeds; after that it was another writer while Nexus ran, and a live write is enough.
-    /// </summary>
+    /// <summary>Re-applies the saved effect; a board that differs before this process wrote to it is also flash-saved, later differences get a live write.</summary>
     private async Task ReapplyDifferingBoardAsync(
         RgbDevice live,
         MsiMysticLightLightingSettings ls,
