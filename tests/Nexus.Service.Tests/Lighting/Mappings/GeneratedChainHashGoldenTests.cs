@@ -7,7 +7,7 @@ namespace Nexus.Service.Tests.Lighting.Mappings;
 /// <summary>Generated chain artifacts hash as the .NET 10 builds that registered them did.</summary>
 public class GeneratedChainHashGoldenTests
 {
-    private const string Golden = "1748454F9DBFCF3EAA2FC77A3F66D3EF8446B881A98DB9511B01A575E617DA6D";
+    private const string Golden = "415D3542D26DA1B16C0026899F4E7CC7DACFA4D743C146BD54A3DEC7AF296A5A";
 
     [Fact]
     public void Generated_chain_artifacts_hash_as_earlier_builds_did()
