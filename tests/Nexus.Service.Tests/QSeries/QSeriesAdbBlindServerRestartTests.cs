@@ -87,27 +87,25 @@ public class QSeriesAdbBlindServerRestartTests
     [Fact]
     public void Decision_waits_out_the_threshold_then_restarts()
     {
-        Assert.Equal(Verdict.Hold, QSeriesPortWatcher.DecideAdbServerRestart(true, false, false, TimeSpan.FromSeconds(80), TimeSpan.Zero, 0, false));
-        Assert.Equal(Verdict.Restart, QSeriesPortWatcher.DecideAdbServerRestart(true, false, false, TimeSpan.FromSeconds(90), TimeSpan.Zero, 0, false));
-        Assert.Equal(Verdict.None, QSeriesPortWatcher.DecideAdbServerRestart(false, false, false, TimeSpan.FromHours(1), TimeSpan.Zero, 0, true));
+        Assert.Equal(Verdict.Hold, QSeriesPortWatcher.DecideAdbServerRestart(true, false, TimeSpan.FromSeconds(80), TimeSpan.Zero, 0, false));
+        Assert.Equal(Verdict.Restart, QSeriesPortWatcher.DecideAdbServerRestart(true, false, TimeSpan.FromSeconds(90), TimeSpan.Zero, 0, false));
+        Assert.Equal(Verdict.None, QSeriesPortWatcher.DecideAdbServerRestart(false, false, TimeSpan.FromHours(1), TimeSpan.Zero, 0, true));
     }
 
-    [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public void Another_adb_row_or_a_busy_panel_holds_even_a_repair(bool otherRow, bool busy)
+    [Fact]
+    public void A_hold_stops_even_a_repair()
     {
-        Assert.Equal(Verdict.Hold, QSeriesPortWatcher.DecideAdbServerRestart(true, otherRow, busy, TimeSpan.FromHours(1), TimeSpan.Zero, 0, true));
+        Assert.Equal(Verdict.Hold, QSeriesPortWatcher.DecideAdbServerRestart(true, true, TimeSpan.FromHours(1), TimeSpan.Zero, 0, true));
     }
 
     [Fact]
     public void Decision_honors_backoff_and_cap_and_a_repair_skips_both()
     {
-        Assert.Equal(Verdict.Hold, QSeriesPortWatcher.DecideAdbServerRestart(true, false, false, TimeSpan.FromHours(1), TimeSpan.FromSeconds(30), 1, false));
+        Assert.Equal(Verdict.Hold, QSeriesPortWatcher.DecideAdbServerRestart(true, false, TimeSpan.FromHours(1), TimeSpan.FromSeconds(30), 1, false));
         Assert.Equal(Verdict.Capped, QSeriesPortWatcher.DecideAdbServerRestart(
-            true, false, false, TimeSpan.FromHours(1), TimeSpan.Zero, QSeriesPortWatcher.MaxAdbServerRestarts, false));
+            true, false, TimeSpan.FromHours(1), TimeSpan.Zero, QSeriesPortWatcher.MaxAdbServerRestarts, false));
         Assert.Equal(Verdict.Restart, QSeriesPortWatcher.DecideAdbServerRestart(
-            true, false, false, TimeSpan.Zero, TimeSpan.FromMinutes(5), QSeriesPortWatcher.MaxAdbServerRestarts, true));
+            true, false, TimeSpan.Zero, TimeSpan.FromMinutes(5), QSeriesPortWatcher.MaxAdbServerRestarts, true));
     }
 
     // ── watcher-driven ───────────────────────────────────────────────────
@@ -223,7 +221,7 @@ public class QSeriesAdbBlindServerRestartTests
         var h = NewHarness();
         await h.RunFor(TimeSpan.FromMinutes(60));
         h.Usb.Entries = [];
-        await h.RunFor(Tick);
+        await h.RunFor(QSeriesCycleBackoff.GoneConfirm + Tick);
         h.Usb.Entries = [Panel201D];
         await h.RunFor(TimeSpan.FromMinutes(60));
 
@@ -236,11 +234,33 @@ public class QSeriesAdbBlindServerRestartTests
         var h = NewHarness();
         await h.RunFor(TimeSpan.FromMinutes(60));
         h.Usb.Entries = [];
-        await h.Watcher.TickAsync(CancellationToken.None);
+        for (var t = TimeSpan.Zero; t <= QSeriesCycleBackoff.GoneConfirm; t += Tick)
+        {
+            await h.Watcher.TickAsync(CancellationToken.None);
+            h.Rig.Clock.Advance(Tick);
+        }
         h.Usb.Entries = [Panel201D];
         await h.RunFor(TimeSpan.FromMinutes(60));
 
         Assert.Equal(2 * QSeriesPortWatcher.MaxAdbServerRestarts, h.Restarts.Count);
+    }
+
+    [Fact]
+    public async Task A_usb_flap_shorter_than_the_debounce_keeps_the_cap()
+    {
+        var h = NewHarness();
+        await h.RunFor(TimeSpan.FromMinutes(60));
+        for (var flap = 0; flap < 10; flap++)
+        {
+            h.Usb.Entries = [];
+            await h.RunFor(Tick);
+            await h.Watcher.TickAsync(CancellationToken.None);
+            h.Rig.Clock.Advance(Tick);
+            h.Usb.Entries = [Panel201D];
+            await h.RunFor(TimeSpan.FromMinutes(5));
+        }
+
+        Assert.Equal(QSeriesPortWatcher.MaxAdbServerRestarts, h.Restarts.Count);
     }
 
     [Theory]

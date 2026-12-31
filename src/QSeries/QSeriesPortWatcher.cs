@@ -928,7 +928,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             && !_presence.UsbPresent(MediaTekAdbVendorId))
         {
             ClearAdbInvisibleState();
-            ForgetAdbServerRestarts();
+            NoteAdbServerPanelGone();
             // Not ClearUnauthorizedState: a panel whose cooler is not on USB lands here during
             // its own reset's re-enumeration, which would re-arm the cap every reset.
             _unauthorizedSerial = null;
@@ -1346,12 +1346,11 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// backoff and cap, never the other-device or busy-panel holds.
     /// </summary>
     internal static AdbServerRestartVerdict DecideAdbServerRestart(
-        bool blind, bool otherAdbRowListed, bool panelBusy, TimeSpan blindFor,
+        bool blind, bool held, TimeSpan blindFor,
         TimeSpan backoffRemaining, int restartsSinceHealthy, bool force)
     {
         if (!blind) return AdbServerRestartVerdict.None;
-        // Killing the shared server would abort another device's session, sideload or key prompt.
-        if (otherAdbRowListed || panelBusy) return AdbServerRestartVerdict.Hold;
+        if (held) return AdbServerRestartVerdict.Hold;
         if (force) return AdbServerRestartVerdict.Restart;
         if (blindFor < AdbInvisibleRecoveryThreshold) return AdbServerRestartVerdict.Hold;
         if (restartsSinceHealthy >= MaxAdbServerRestarts) return AdbServerRestartVerdict.Capped;
@@ -1396,10 +1395,11 @@ public sealed class QSeriesPortWatcher : BackgroundService
         var mediatek = _presence.UsbEntriesFor(MediaTekAdbVendorId);
         if (!mediatek.Any(IsQSeriesUsbEntry))
         {
-            ForgetAdbServerRestarts();
+            NoteAdbServerPanelGone();
             Volatile.Write(ref _adbBlindObserved, AdbBlindNone);
             return;
         }
+        _adbRestartBackoff.NoteNotGone(AdbServerKey);
         if (onlineQSeries.Count > 0)
         {
             if (_adbRestartBackoff.CyclesSinceHealthy(AdbServerKey) > 0 && !_adbRestartOnlineLogged)
@@ -1423,15 +1423,15 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
         _adbBlindSince ??= now;
         var blindFor = now - _adbBlindSince.Value;
+        var held = AdbServerRestartHeld(deviceList, mediatek, now);
+        Volatile.Write(ref _adbBlindObserved, held ? AdbBlindHeld : AdbBlindReady);
         var verdict = DecideAdbServerRestart(
             blind: true,
-            otherAdbRowListed: deviceList.Any(d => !string.IsNullOrEmpty(d.Serial)),
-            AdbBlindPanelBusy(mediatek, now),
+            held,
             blindFor,
             _adbRestartBackoff.Remaining(AdbServerKey, now),
             _adbRestartBackoff.CyclesSinceHealthy(AdbServerKey),
             force);
-        Volatile.Write(ref _adbBlindObserved, HeldByOtherOrBusy(deviceList, mediatek, now) ? AdbBlindHeld : AdbBlindReady);
 
         if (verdict == AdbServerRestartVerdict.Capped && !_adbServerRestartCapLogged)
         {
@@ -1479,15 +1479,24 @@ public sealed class QSeriesPortWatcher : BackgroundService
         }
     }
 
-    /// <summary>A flash or install owns the panel, or our own reboot of it is still settling.</summary>
-    private bool AdbBlindPanelBusy(IReadOnlyCollection<UsbDeviceEntry> mediatek, TimeSpan now) =>
-        FlashActive
+    /// <summary>
+    /// The one hold for both the tick and Repair connection: another device is on
+    /// adb (killing the shared server would abort its session, sideload or key
+    /// prompt), a flash or install owns the panel, or our own reboot of it is settling.
+    /// </summary>
+    private bool AdbServerRestartHeld(IReadOnlyCollection<DeviceData> deviceList, IReadOnlyCollection<UsbDeviceEntry> mediatek, TimeSpan now) =>
+        deviceList.Any(d => !string.IsNullOrEmpty(d.Serial))
+        || FlashActive
         || _deviceRegistry?.TryGet(QshellPackage)?.InstallInProgress == true
         || _knownQSeriesSerials.Concat(mediatek.Where(IsQSeriesUsbEntry).Select(e => e.Serial))
-            .Any(s => RebootSettleRemaining(LastQshellReboot(s), now) is not null);
+            .Any(serial => RebootSettleRemaining(LastQshellReboot(serial), now) is not null);
 
-    private bool HeldByOtherOrBusy(IReadOnlyCollection<DeviceData> deviceList, IReadOnlyCollection<UsbDeviceEntry> mediatek, TimeSpan now) =>
-        deviceList.Any(d => !string.IsNullOrEmpty(d.Serial)) || AdbBlindPanelBusy(mediatek, now);
+    /// <summary>The panel is off USB this tick; the budget is forgotten only once that holds for <see cref="QSeriesCycleBackoff.GoneConfirm"/>, so a reboot or USB flap does not re-arm it.</summary>
+    private void NoteAdbServerPanelGone()
+    {
+        _adbBlindSince = null;
+        if (_adbRestartBackoff.NoteGone(AdbServerKey, MonotonicNow(), inOwnCycleWindow: false)) ForgetAdbServerRestarts();
+    }
 
     private bool RestartAdbServer(out string error)
     {
@@ -1503,7 +1512,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         return false;
     }
 
-    /// <summary>Full re-arm: the panel left USB, Nexus Control went off, or the host resumed.</summary>
+    /// <summary>Full re-arm: the panel stayed off USB, Nexus Control went off, or the host resumed.</summary>
     internal void ForgetAdbServerRestarts()
     {
         _adbRestartBackoff.Clear(AdbServerKey);
