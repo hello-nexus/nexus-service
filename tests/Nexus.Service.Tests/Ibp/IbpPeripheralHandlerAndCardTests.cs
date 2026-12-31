@@ -128,18 +128,23 @@ public class IbpPeripheralHandlerAndCardTests
     }
 
     [Fact]
-    public void Only_the_mk11_card_offers_a_rate_cap_and_only_the_mek4_is_static_only()
+    public void The_mek4_and_mk11_cards_offer_a_rate_cap_and_none_is_static_only()
     {
         var settings = new NexusSettings();
         var mek4 = new IbpAttachedPeripheral(IbpPeripheralProtocol.Mek4Keyboard, "MEK1", "path");
-        settings.Devices.LightingMaxRates["ibp:mek4-keyboard:MEK1"] = 2;
         var mekCard = Assert.Single(IbpPeripheralLightingDeviceProvider.BuildCards(mek4, settings));
-        Assert.True(mekCard.StaticOnly);
-        Assert.False(mekCard.RateCapSupported);
-        Assert.Null(mekCard.MaxRateHz);
-        Assert.Null(mekCard.DefaultMaxRateHz);
-        Assert.Null(mekCard.MaxRateCeilingHz);
-        Assert.Equal(10, IbpPeripheralLightingDeviceProvider.RateCapHz(mek4, settings));
+        Assert.False(mekCard.StaticOnly);
+        Assert.True(mekCard.RateCapSupported);
+        Assert.Equal(30, mekCard.MaxRateHz);
+        Assert.Equal(30, mekCard.DefaultMaxRateHz);
+        Assert.Equal(30, mekCard.MaxRateCeilingHz);
+        Assert.Equal(30, IbpPeripheralLightingDeviceProvider.RateCapHz(mek4, settings));
+        foreach (var hz in new[] { 20, 15, 10, 5, 3, 2, 1 })
+        {
+            settings.Devices.LightingMaxRates["ibp:mek4-keyboard:MEK1"] = hz;
+            Assert.Equal(hz, Assert.Single(IbpPeripheralLightingDeviceProvider.BuildCards(mek4, settings)).MaxRateHz);
+            Assert.Equal(hz, IbpPeripheralLightingDeviceProvider.RateCapHz(mek4, settings));
+        }
 
         var mk11 = new IbpAttachedPeripheral(IbpPeripheralProtocol.Mk11Keyboard, "M11", "path");
         var mk11Card = Assert.Single(IbpPeripheralLightingDeviceProvider.BuildCards(mk11, settings));
@@ -165,32 +170,35 @@ public class IbpPeripheralHandlerAndCardTests
         Assert.Null(km7Card.DefaultMaxRateHz);
         Assert.Equal(0, IbpPeripheralLightingDeviceProvider.RateCapHz(km7, settings));
 
-        Assert.Equal(new[] { IbpPeripheralProtocol.Mek4Keyboard }, IbpPeripheralProtocol.Models.Where(m => m.StaticOnly));
-        Assert.Equal(new[] { IbpPeripheralProtocol.Mk11Keyboard }, IbpPeripheralProtocol.Models.Where(m => m.RateCapPicker));
+        Assert.DoesNotContain(IbpPeripheralProtocol.Models, m => m.StaticOnly);
+        Assert.Equal(new[] { IbpPeripheralProtocol.Mek4Keyboard, IbpPeripheralProtocol.Mk11Keyboard }, IbpPeripheralProtocol.Models.Where(m => m.RateCapPicker));
     }
 
     [Fact]
-    public void Listing_cards_drops_a_saved_cap_of_a_model_without_the_picker_and_keeps_the_mk11_one()
+    public void Listing_cards_drops_a_saved_cap_of_a_model_without_the_picker_and_keeps_the_mek4_and_mk11_ones()
     {
         var hid = new IbpPeripheralHubTests.ScriptedEnumerator();
+        hid.AddUnit(IbpPeripheralProtocol.Km7Keyboard, "KB1");
         hid.AddUnit(IbpPeripheralProtocol.Mek4Keyboard, "MEK1");
         hid.AddUnit(IbpPeripheralProtocol.Mk11Keyboard, "M11");
         using var hub = new IbpPeripheralHub(hid, matchOnLinux: true);
         Assert.True(hub.Reconcile(IbpPeripheralHubTests.AllowAll));
+        var km7Id = hub.Attached.Single(a => a.Model == IbpPeripheralProtocol.Km7Keyboard).DeviceId;
         var mekId = hub.Attached.Single(a => a.Model == IbpPeripheralProtocol.Mek4Keyboard).DeviceId;
         var mk11Id = hub.Attached.Single(a => a.Model == IbpPeripheralProtocol.Mk11Keyboard).DeviceId;
         var store = new InMemoryConfigStore();
-        store.Update(s => s.Devices.LightingMaxRates = new Dictionary<string, int> { [mekId] = 2, [mk11Id] = 5, ["openrgb:x"] = 20 });
+        store.Update(s => s.Devices.LightingMaxRates = new Dictionary<string, int> { [km7Id] = 10, [mekId] = 2, [mk11Id] = 5, ["openrgb:x"] = 20 });
         var provider = new IbpPeripheralLightingDeviceProvider(hub, store, new Np50IdentifyTracker());
 
         var cards = provider.GetAll().Devices;
 
-        Assert.Equal(new Dictionary<string, int> { [mk11Id] = 5, ["openrgb:x"] = 20 }, store.Load().Devices.LightingMaxRates);
+        Assert.Equal(new Dictionary<string, int> { [mekId] = 2, [mk11Id] = 5, ["openrgb:x"] = 20 }, store.Load().Devices.LightingMaxRates);
+        Assert.Equal(2, cards.Single(c => c.DeviceId == mekId).MaxRateHz);
         Assert.Equal(5, cards.Single(c => c.DeviceId == mk11Id).MaxRateHz);
     }
 
     [Fact]
-    public void Mek4_takes_no_key_reactions_and_a_stored_one_is_dropped()
+    public void Mek4_takes_key_reactions_and_a_stored_one_is_kept()
     {
         var hid = new IbpPeripheralHubTests.ScriptedEnumerator();
         hid.AddUnit(IbpPeripheralProtocol.Mek4Keyboard, "MEK1");
@@ -208,7 +216,7 @@ public class IbpPeripheralHandlerAndCardTests
         var provider = new IbpPeripheralLightingDeviceProvider(hub, store, new Np50IdentifyTracker());
 
         provider.GetAll();
-        Assert.Equal(new[] { mk11Id }, store.Load().Lighting.KeyReactions.Keys);
+        Assert.Equal(new[] { mekId, mk11Id }, store.Load().Lighting.KeyReactions.Keys.OrderBy(k => k == mk11Id));
 
         var frames = provider.BuildFrames(0).ToArray();
         foreach (var f in frames)
@@ -219,15 +227,15 @@ public class IbpPeripheralHandlerAndCardTests
         var mek = frames.Single(f => f.DeviceId == mekId);
         var mk11 = frames.Single(f => f.DeviceId == mk11Id);
         Assert.Equal("keyboard", mek.Archetype);
-        Assert.True(mek.KeyReactionsBlocked);
+        Assert.False(mek.KeyReactionsBlocked);
         Assert.False(mk11.KeyReactionsBlocked);
-        Assert.False(Nexus.Service.Lighting.KeyReactive.KeyReactiveOverlay.IsKeyboard(mek));
+        Assert.True(Nexus.Service.Lighting.KeyReactive.KeyReactiveOverlay.IsKeyboard(mek));
         Assert.True(Nexus.Service.Lighting.KeyReactive.KeyReactiveOverlay.IsKeyboard(mk11));
-        Assert.DoesNotContain(Nexus.Service.Lighting.KeyReactive.KeyReactiveOverlay.Keyboards(frames), k => k.Id == mek.Id);
+        Assert.Contains(Nexus.Service.Lighting.KeyReactive.KeyReactiveOverlay.Keyboards(frames), k => k.Id == mek.Id);
     }
 
     [Fact]
-    public void A_restored_Mek4_reaction_does_not_arm_the_key_watcher_while_detached()
+    public void A_restored_Mek4_reaction_arms_the_key_watcher_while_detached()
     {
         var mekId = $"{IbpPeripheralProtocol.DeviceIdPrefix}{IbpPeripheralProtocol.Mek4Keyboard.Id}:MEK1";
         var mk11Id = $"{IbpPeripheralProtocol.DeviceIdPrefix}{IbpPeripheralProtocol.Mk11Keyboard.Id}:M11";
@@ -245,7 +253,7 @@ public class IbpPeripheralHandlerAndCardTests
         {
             Assert.True(overlay.Armed);
             Assert.True(overlay.IsEnabled(mk11Id));
-            Assert.False(overlay.IsEnabled(mekId));
+            Assert.True(overlay.IsEnabled(mekId));
         }
     }
 

@@ -226,7 +226,7 @@ public class IbpPeripheralHubTests
             Assert.True(hub.WriteFrame(km7Id, km7Leds));
             now += step;
         }
-        // Mek4 takes no software-mode report: one report per sent frame, every third tick.
+        // Mek4 takes no software-mode report: one report per sent frame, every tick at its ceiling.
         Assert.Equal(IbpPeripheralProtocol.Mek4Keyboard.MaxFrameRateHz, mek.Features.Count);
         Assert.Equal(1 + 30 * 3, km7.Features.Count);
     }
@@ -294,7 +294,7 @@ public class IbpPeripheralHubTests
 
         Assert.Equal(2, Run(1, 60));
         Assert.Equal(10, Run(5, 60));
-        Assert.Equal(20, Run(null, 60));
+        Assert.Equal(60, Run(null, 60));
         Assert.Equal(60, Run(0, 60));
     }
 

@@ -211,8 +211,8 @@ public static class IbpPeripheralProtocol
         "mek4-keyboard", "iBUYPOWER MEK 4 Keyboard", IbpPeripheralKind.Keyboard, 0x0302,
         IbpWireFormat.Mek4, Mek4ReportLength, Mek4WireSlots,
         gridWidth: 21, gridHeight: 6, Mek4Leds(),
-        // Every write costs the firmware about 100 ms and keys typed meanwhile are missed, even at 1 Hz (T1).
-        maxFrameRateHz: 10, staticOnly: true);
+        // Every write costs the firmware about 100 ms and keys typed meanwhile are missed (T1); the user picks the rate.
+        maxFrameRateHz: 30, rateCapPicker: true);
 
     public static readonly IbpPeripheralModel Mk11Keyboard = new(
         "mk11-keyboard", "iBUYPOWER MK11 Keyboard", IbpPeripheralKind.Keyboard, 0x0306,
