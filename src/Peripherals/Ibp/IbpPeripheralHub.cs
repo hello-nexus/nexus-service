@@ -67,6 +67,8 @@ public sealed class IbpPeripheralHub : IDisposable
         public int Failures { get; set; }
         /// <summary>Stopwatch timestamp of the last frame sent on a capped model; 0 until the first.</summary>
         public long LastSentStamp { get; set; }
+        /// <summary>Stopwatch timestamp of the last frame or keepalive written; drives <see cref="IbpPeripheralModel.KeepaliveMs"/>.</summary>
+        public long LastWriteStamp { get; set; }
         public bool SlowWarned { get; set; }
         public long WindowStartStamp { get; set; }
         public int WindowFrames { get; set; }
@@ -226,7 +228,7 @@ public sealed class IbpPeripheralHub : IDisposable
                 var m = slot.Info.Model;
                 ServiceLog.Info($"[ibp] connected {m.Id} (serial={slot.Info.Serial}, path={slot.Info.Path}, "
                     + $"collection={slot.Device.UsagePage:X4}:{slot.Device.Usage:X4}, report={slot.Transport.ToString().ToLowerInvariant()} "
-                    + $"{m.ReportLength} B x {m.ReportCount}, rate={(m.MaxFrameRateHz > 0 ? $"{m.MaxFrameRateHz} Hz cap" : "uncapped")}{(m.StaticOnly ? ", static only" : string.Empty)})");
+                    + $"{m.ReportLength} B x {m.ReportCount}, rate={(m.MaxFrameRateHz > 0 ? $"{m.MaxFrameRateHz} Hz cap" : "uncapped")}{(m.StaticOnly ? ", static only" : string.Empty)}{(m.KeepaliveMs > 0 ? $", keepalive {m.KeepaliveMs} ms" : string.Empty)})");
             }
             if (changed) RebuildSnapshotLocked();
         }
@@ -254,17 +256,18 @@ public sealed class IbpPeripheralHub : IDisposable
             var model = slot.Info.Model;
             var cap = capHz ?? model.MaxFrameRateHz;
             IbpPeripheralProtocol.EncodeFrame(model, leds, slot.Frame);
-            if (model.SendsOnlyOnChange && slot.SoftwareMode && slot.LastSent is not null
-                && slot.Frame.AsSpan().SequenceEqual(slot.LastSent))
-            {
-                return true;
-            }
             var now = _clock();
-            if (cap > 0 && slot.LastSentStamp != 0
-                && now - slot.LastSentStamp < MinGapStamps(cap))
+            var toSend = slot.Frame;
+            var keepalive = false;
+            var unchanged = model.SendsOnlyOnChange && slot.SoftwareMode && slot.LastSent is not null
+                && slot.Frame.AsSpan().SequenceEqual(slot.LastSent);
+            if (unchanged || (cap > 0 && slot.LastSentStamp != 0 && now - slot.LastSentStamp < MinGapStamps(cap)))
             {
-                slot.WindowSkipped++;
-                return true;
+                if (!unchanged) slot.WindowSkipped++;
+                if (!KeepaliveDueLocked(slot, now)) return true;
+                // Resends what the unit shows, so the cap still paces content and its gap is not restarted.
+                toSend = slot.LastSent!;
+                keepalive = true;
             }
             try
             {
@@ -278,28 +281,37 @@ public sealed class IbpPeripheralHub : IDisposable
                 var writeStart = _clock();
                 for (var r = 0; r < model.ReportCount; r++)
                 {
-                    if (!Send(slot, slot.Frame.AsSpan(r * model.ReportLength, model.ReportLength)))
-                        return RecordFailureLocked(slot, "frame");
+                    if (!Send(slot, toSend.AsSpan(r * model.ReportLength, model.ReportLength)))
+                        return RecordFailureLocked(slot, keepalive ? "keepalive" : "frame");
                 }
                 var writeEnd = _clock();
-                if (model.SendsOnlyOnChange)
+                if (model.SendsOnlyOnChange && !keepalive)
                 {
                     slot.LastSent ??= new byte[slot.Frame.Length];
                     slot.Frame.CopyTo(slot.LastSent, 0);
                 }
                 slot.Failures = 0;
                 Nexus.Service.Lighting.LightingWriteHealth.Shared.NoteSuccess(slot.Info.DeviceId, slot.Info.Model.HandlerId);
-                if (cap > 0) slot.LastSentStamp = now;
+                if (cap > 0 && !keepalive) slot.LastSentStamp = now;
+                slot.LastWriteStamp = now;
                 RecordWriteTimingLocked(slot, cap, writeEnd - writeStart, writeEnd);
                 return true;
             }
             catch (ObjectDisposedException) { return false; }
             catch (Exception ex)
             {
-                ServiceLog.Error($"[ibp] frame write failed on {model.Id}: {ex.GetType().Name}: {ex.Message}");
+                ServiceLog.Error($"[ibp] {(keepalive ? "keepalive" : "frame")} write failed on {model.Id}: {ex.GetType().Name}: {ex.Message}");
                 return RecordFailureLocked(slot, ex.GetType().Name);
             }
         }
+    }
+
+    // Caller must hold _io.
+    private static bool KeepaliveDueLocked(Slot slot, long now)
+    {
+        var ms = slot.Info.Model.KeepaliveMs;
+        return ms > 0 && slot.SoftwareMode && slot.LastSent is not null
+            && now - slot.LastWriteStamp >= ms * Stopwatch.Frequency / 1000;
     }
 
     private static bool Send(Slot slot, ReadOnlySpan<byte> report) =>

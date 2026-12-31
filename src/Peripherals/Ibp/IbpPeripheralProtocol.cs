@@ -49,7 +49,7 @@ public sealed class IbpPeripheralModel
 {
     public IbpPeripheralModel(string id, string name, IbpPeripheralKind kind, int productId, IbpWireFormat wire,
         int reportLength, int wireSlots, int gridWidth, int gridHeight, IbpLed[] leds,
-        int maxFrameRateHz = 0, bool rateCapPicker = false, bool staticOnly = false)
+        int maxFrameRateHz = 0, bool rateCapPicker = false, bool staticOnly = false, int keepaliveMs = 0)
     {
         Id = id;
         Name = name;
@@ -64,6 +64,7 @@ public sealed class IbpPeripheralModel
         MaxFrameRateHz = maxFrameRateHz;
         RateCapPicker = rateCapPicker;
         StaticOnly = staticOnly;
+        KeepaliveMs = keepaliveMs;
     }
 
     /// <summary>Stable slug used in device ids ("km7-keyboard").</summary>
@@ -108,10 +109,13 @@ public sealed class IbpPeripheralModel
     /// <summary>True when the model shows one paused frame of an animated look instead of streaming it, rewritten only when the look or its settings change.</summary>
     public bool StaticOnly { get; }
 
+    /// <summary>Milliseconds with no write after which the last frame is resent, for firmware that falls back to its onboard animation; 0 when it holds the last frame.</summary>
+    public int KeepaliveMs { get; }
+
     /// <summary>The MK11 spec leaves the report type open, so an output report of <see cref="ReportLength"/> on <see cref="IbpPeripheralProtocol.ReportIdMk11"/> is accepted too.</summary>
     public bool AcceptsOutputReport => Wire == IbpWireFormat.Mk11;
 
-    /// <summary>True when an unchanged frame is not resent: the MEK 4 holds the last frame with no keepalive (seen on T1), and every write costs it typing.</summary>
+    /// <summary>True when an unchanged frame is not resent except as a <see cref="KeepaliveMs"/> keepalive: the MEK 4 holds the last frame (seen on T1), and every write costs it typing.</summary>
     public bool SendsOnlyOnChange => MaxFrameRateHz > 0 || StaticOnly;
 
     /// <summary>Stock per-LED positions on the unit square, in frame order.</summary>
@@ -214,8 +218,9 @@ public static class IbpPeripheralProtocol
         "mk11-keyboard", "iBUYPOWER MK11 Keyboard", IbpPeripheralKind.Keyboard, 0x0306,
         IbpWireFormat.Mk11, Mk11ReportLength, Mk11WireSlots,
         gridWidth: 21, gridHeight: 6, Mk11Leds(),
-        // Keystroke tolerance under streaming is unmeasured.
-        maxFrameRateHz: 30, rateCapPicker: true);
+        // Keystroke tolerance under streaming is unmeasured. The firmware returns
+        // to its onboard animation about 1 s after the last frame (owner video, 2026-12-30).
+        maxFrameRateHz: 30, rateCapPicker: true, keepaliveMs: 250);
 
     public static readonly IReadOnlyList<IbpPeripheralModel> Models = new[]
     {

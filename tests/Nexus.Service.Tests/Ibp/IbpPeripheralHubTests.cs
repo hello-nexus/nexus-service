@@ -526,7 +526,7 @@ public class IbpPeripheralHubTests
     }
 
     [Fact]
-    public void Mk11_feature_collection_streams_seven_feature_reports_at_most_30_hz_and_only_on_change()
+    public void Mk11_feature_collection_streams_seven_feature_reports_at_most_30_hz_and_only_on_change_between_keepalives()
     {
         var hid = new ScriptedEnumerator();
         hid.AddUnit(IbpPeripheralProtocol.Mk11Keyboard, "M11");
@@ -553,10 +553,10 @@ public class IbpPeripheralHubTests
         Assert.True(hub.WriteFrame(id, Changing(n, 1)));
         Assert.Equal(14, dev.Features.Count);
 
-        // The same frame is not resent, however long it holds; a handback resends it once.
-        for (var i = 0; i < 10; i++)
+        // The same frame is not resent inside the keepalive interval; a handback resends it once.
+        for (var i = 0; i < 5; i++)
         {
-            now += Stopwatch.Frequency;
+            now += Stopwatch.Frequency / 30;
             Assert.True(hub.WriteFrame(id, Changing(n, 1)));
         }
         Assert.Equal(14, dev.Features.Count);
@@ -565,6 +565,105 @@ public class IbpPeripheralHubTests
         now += Stopwatch.Frequency;
         Assert.True(hub.WriteFrame(id, Changing(n, 1)));
         Assert.Equal(afterRelease + 7, dev.Features.Count);
+    }
+
+    [Fact]
+    public void Mk11_resends_a_held_static_frame_every_keepalive_interval_well_inside_its_firmware_timeout()
+    {
+        var hid = new ScriptedEnumerator();
+        hid.AddUnit(IbpPeripheralProtocol.Mk11Keyboard, "M11");
+        long now = 1;
+        using var hub = new IbpPeripheralHub(hid, () => now, matchOnLinux: true);
+        hub.Reconcile(AllowAll);
+        var id = hub.Attached.Single().DeviceId;
+        var dev = hid.Opened["mk11-keyboard-M11-vendor"];
+        var n = IbpPeripheralProtocol.Mk11Keyboard.LedCount;
+        var tick = Stopwatch.Frequency / 30;
+        var keepalive = IbpPeripheralProtocol.Mk11Keyboard.KeepaliveMs * Stopwatch.Frequency / 1000;
+        Assert.Equal(250, IbpPeripheralProtocol.Mk11Keyboard.KeepaliveMs);
+
+        Assert.True(hub.WriteFrame(id, Changing(n, 7)));
+        var frame = dev.Features.Select(f => f.ToArray()).ToList();
+        var writes = new List<long> { now };
+        for (var i = 0; i < 300; i++)
+        {
+            now += tick;
+            var before = dev.Features.Count;
+            Assert.True(hub.WriteFrame(id, Changing(n, 7)));
+            if (dev.Features.Count == before) continue;
+            Assert.Equal(before + 7, dev.Features.Count);
+            Assert.Equal(frame, dev.Features.Skip(before).ToList());
+            writes.Add(now);
+        }
+
+        // A held static look at tick rate: a keepalive on the first tick past each interval.
+        Assert.Equal(1 + 300 / 8, writes.Count);
+        Assert.All(writes.Zip(writes.Skip(1), (a, b) => b - a), gap => Assert.InRange(gap, keepalive, keepalive + tick));
+    }
+
+    [Fact]
+    public void Mk11_keepalive_resends_the_shown_frame_between_frames_of_a_low_cap_without_breaking_the_cap()
+    {
+        var hid = new ScriptedEnumerator();
+        hid.AddUnit(IbpPeripheralProtocol.Mk11Keyboard, "M11");
+        long now = 1;
+        using var hub = new IbpPeripheralHub(hid, () => now, matchOnLinux: true);
+        hub.Reconcile(AllowAll);
+        var id = hub.Attached.Single().DeviceId;
+        var dev = hid.Opened["mk11-keyboard-M11-vendor"];
+        var n = IbpPeripheralProtocol.Mk11Keyboard.LedCount;
+        var tick = Stopwatch.Frequency / 30;
+
+        byte[] Encoded(int seq)
+        {
+            var buf = new byte[IbpPeripheralProtocol.Mk11Keyboard.FrameBytes];
+            IbpPeripheralProtocol.EncodeFrame(IbpPeripheralProtocol.Mk11Keyboard, Changing(n, seq), buf);
+            return buf;
+        }
+
+        // An animation changing every tick under a cap far below the keepalive rate.
+        var sent = new List<(long At, int Seq)>();
+        for (var i = 0; i <= 90; i++)
+        {
+            var before = dev.Features.Count;
+            Assert.True(hub.WriteFrame(id, Changing(n, i), capHz: 1));
+            if (dev.Features.Count != before)
+            {
+                var bytes = dev.Features.Skip(before).SelectMany(f => f).ToArray();
+                var seq = Enumerable.Range(0, i + 1).Last(s => Encoded(s).AsSpan().SequenceEqual(bytes));
+                sent.Add((now, seq));
+            }
+            now += tick;
+        }
+
+        var fresh = sent.Where((w, k) => k == 0 || w.Seq != sent[k - 1].Seq).ToList();
+        Assert.Equal(new[] { 0, 30, 60, 90 }, fresh.Select(w => w.Seq));
+        Assert.All(fresh.Zip(fresh.Skip(1), (a, b) => b.At - a.At), gap => Assert.True(gap >= Stopwatch.Frequency - Stopwatch.Frequency / 1000));
+        // Between cap frames the unit never goes longer than the keepalive (plus a tick) without a write.
+        var keepalive = IbpPeripheralProtocol.Mk11Keyboard.KeepaliveMs * Stopwatch.Frequency / 1000;
+        Assert.All(sent.Zip(sent.Skip(1), (a, b) => b.At - a.At), gap => Assert.True(gap <= keepalive + tick));
+        Assert.True(sent.Count > fresh.Count);
+    }
+
+    [Fact]
+    public void Only_the_Mk11_has_a_keepalive_and_the_Mek4_writes_a_held_frame_once()
+    {
+        Assert.All(IbpPeripheralProtocol.Models.Where(m => m != IbpPeripheralProtocol.Mk11Keyboard), m => Assert.Equal(0, m.KeepaliveMs));
+
+        var hid = new ScriptedEnumerator();
+        hid.AddUnit(IbpPeripheralProtocol.Mek4Keyboard, "MK1");
+        long now = 1;
+        using var hub = new IbpPeripheralHub(hid, () => now, matchOnLinux: true);
+        hub.Reconcile(AllowAll);
+        var id = hub.Attached.Single().DeviceId;
+        var mek = hid.Opened["mek4-keyboard-MK1-vendor"];
+        var n = IbpPeripheralProtocol.Mek4Keyboard.LedCount;
+        for (var i = 0; i < 300; i++)
+        {
+            Assert.True(hub.WriteFrame(id, Changing(n, 3)));
+            now += Stopwatch.Frequency / 30;
+        }
+        Assert.Single(mek.Features);
     }
 
     [Fact]
