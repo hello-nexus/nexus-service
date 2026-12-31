@@ -90,6 +90,9 @@ public static class OpenRgbGamepadDefaults
         s.Devices.OpenRgbGamepadDetectorsAllowed = allowed;
     }
 
+    /// <summary>The schema version whose migration runs <see cref="KeepMsi761On"/>.</summary>
+    public const int Msi761SchemaVersion = 35;
+
     /// <summary>
     /// Opts an existing install's MSI 761 motherboard into OpenRGB so only new installs hold it off.
     /// A board already excluded stays excluded.

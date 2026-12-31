@@ -668,7 +668,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         {
             Nexus.Service.Devices.LianLiStableMigration.Apply(doc);
         }
-        if (doc.SchemaVersion < 35)
+        if (doc.SchemaVersion < Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.Msi761SchemaVersion)
         {
             Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.KeepMsi761On(doc);
         }
