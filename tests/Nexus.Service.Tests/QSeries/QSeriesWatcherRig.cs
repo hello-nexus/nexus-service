@@ -96,7 +96,8 @@ internal sealed class QSeriesWatcherRig
     public DeviceData Device { get; } = new() { Serial = Serial, State = DeviceState.Online };
 
     public QSeriesWatcherRig(
-        UsbDeviceEntry[]? usb = null, Func<string, string?>? findUsbInstanceId = null, Func<string, bool>? resetPanelUsb = null)
+        UsbDeviceEntry[]? usb = null, Func<string, string?>? findUsbInstanceId = null, Func<string, bool>? resetPanelUsb = null,
+        Func<bool>? restartAdbServer = null)
     {
         var store = new InMemoryConfigStore();
         Adb.Readback = () => Clock.GetUtcNow().ToUnixTimeSeconds().ToString();
@@ -116,6 +117,7 @@ internal sealed class QSeriesWatcherRig
         {
             FindUsbInstanceIdOverride = findUsbInstanceId,
             ResetPanelUsbOverride = resetPanelUsb,
+            RestartAdbServerOverride = restartAdbServer,
         };
     }
 
