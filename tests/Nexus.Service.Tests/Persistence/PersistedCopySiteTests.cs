@@ -34,6 +34,7 @@ public partial class PersistedCopySiteTests
         "src/Lifecycle/FeatureReconciler.cs:FeaturesSettings",
         "src/Lighting/LightingPresetLooks.cs:LightingPresetLook",
         "src/Lighting/Mappings/HyteChainArtifacts.cs:MappingArtifact",
+        "src/Lighting/MsiMysticLightLightingModes.cs:MsiMysticLightLightingSettings",
         "src/Lighting/PinMigration.cs:DevicePin",
         "src/Lighting/Rgb/OpenRgbDetectorExclusions.cs:OpenRgbDetectorExclusion",
         "src/Lighting/Rgb/SplitMotherboardDeviceMigration.cs:SegmentLedOverride",
