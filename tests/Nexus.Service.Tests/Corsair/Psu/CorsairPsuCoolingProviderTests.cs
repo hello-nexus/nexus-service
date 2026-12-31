@@ -56,6 +56,16 @@ public class CorsairPsuCoolingProviderTests
         return new CorsairPsuCoolingProvider(psu, ready ?? (() => true), () => now += 20_000, Read, gateWaitMs);
     }
 
+    [Fact]
+    public void Its_fan_stays_out_of_the_sensor_list_because_LHM_lists_it_under_PSU()
+    {
+        var provider = Make(new FakePsu());
+        var fan = Assert.Single(provider.GetFanChannels());
+
+        Assert.True(((IFanSensorOmissions)provider).OmitsFanSensor(fan));
+        Assert.Empty(((IFanControlProvider)provider).GetDeviceCoolingChannels().Fans);
+    }
+
     private sealed class NoPorts : INp50PortDiscovery
     {
         public IReadOnlyList<Np50PortInfo> Discover() => Array.Empty<Np50PortInfo>();

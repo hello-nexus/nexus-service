@@ -150,20 +150,26 @@ internal static class HubCoolerSensors
 
         if (fans is not null)
         {
-            var deviceLabels = DeviceLabels(fans, fanNames);
             foreach (var f in fans)
             {
                 if (string.IsNullOrEmpty(f.DeviceId) || f.RpmUnavailable) continue;
-                var component = ComponentFor(f.DeviceId, f.DeviceName);
+                var renamed = Rename(fanNames, f.DeviceId);
+                var product = string.IsNullOrEmpty(f.DeviceName) ? f.DeviceId : f.DeviceName;
+                var token = InstanceToken(f.DeviceId);
+                var device = renamed ?? (token is null ? product : $"{product} #{token}");
+                var component = ComponentFor(f.DeviceId, device);
                 component.Sensors.Add(new HardwareSensor
                 {
                     Id = f.Id,
-                    Name = FanLabel(f, deviceLabels[f.DeviceId], fanNames),
+                    Name = Rename(fanNames, f.Id)
+                        ?? (renamed is null && f.Name.StartsWith(product, StringComparison.OrdinalIgnoreCase)
+                            ? (token is null ? f.Name : $"{f.Name} #{token}")
+                            : $"{f.Name} ({device})"),
                     Type = "Fan",
                     Value = f.Rpm,
                     Units = "RPM",
                     Formatted = $"{f.Rpm} RPM",
-                    Parent = new SensorParent { Id = component.Id, Name = component.Name },
+                    Parent = new SensorParent { Id = component.Id, Name = device },
                 });
             }
         }
@@ -171,42 +177,19 @@ internal static class HubCoolerSensors
         return ordered;
     }
 
-    // The picker lists fan sensors flat, so the name carries the device; a rename is the user's own label.
-    private static string FanLabel(FanChannel f, string device, IReadOnlyDictionary<string, string>? fanNames)
-    {
-        if (fanNames is not null && fanNames.TryGetValue(f.Id, out var custom) && !string.IsNullOrWhiteSpace(custom))
-            return custom.Trim();
-        return f.Name.StartsWith(device, StringComparison.OrdinalIgnoreCase) ? f.Name : $"{f.Name} ({device})";
-    }
+    private static string? Rename(IReadOnlyDictionary<string, string>? fanNames, string id) =>
+        fanNames is not null && fanNames.TryGetValue(id, out var custom) && !string.IsNullOrWhiteSpace(custom) ? custom.Trim() : null;
 
     /// <summary>
-    /// Each device's name in fan labels: its Cooling-page rename, else its product name, numbered
-    /// when several devices share one (two wireless chains). Numbers follow device id order, so
-    /// they hold across restarts.
+    /// The tail of a per-unit device id ("lianli-wireless:&lt;mac&gt;", "np50:&lt;serial&gt;"), so two units of
+    /// one product read apart in the flat picker whichever other devices are attached; null for an
+    /// id with no unit part.
     /// </summary>
-    private static Dictionary<string, string> DeviceLabels(IReadOnlyList<FanChannel> fans, IReadOnlyDictionary<string, string>? fanNames)
+    internal static string? InstanceToken(string deviceId)
     {
-        var labels = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var f in fans)
-        {
-            if (string.IsNullOrEmpty(f.DeviceId) || labels.ContainsKey(f.DeviceId)) continue;
-            labels[f.DeviceId] = fanNames is not null && fanNames.TryGetValue(f.DeviceId, out var custom) && !string.IsNullOrWhiteSpace(custom)
-                ? custom.Trim()
-                : string.IsNullOrEmpty(f.DeviceName) ? f.DeviceId : f.DeviceName;
-        }
-        var byLabel = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-        foreach (var pair in labels)
-        {
-            if (!byLabel.TryGetValue(pair.Value, out var ids)) byLabel[pair.Value] = ids = new List<string>();
-            ids.Add(pair.Key);
-        }
-        foreach (var pair in byLabel)
-        {
-            if (pair.Value.Count < 2) continue;
-            pair.Value.Sort(StringComparer.Ordinal);
-            for (var i = 0; i < pair.Value.Count; i++)
-                labels[pair.Value[i]] = $"{pair.Key} #{i + 1}";
-        }
-        return labels;
+        var colon = deviceId.LastIndexOf(':');
+        if (colon < 0 || colon == deviceId.Length - 1) return null;
+        var tail = deviceId[(colon + 1)..];
+        return tail.Length <= 4 ? tail : tail[^4..];
     }
 }

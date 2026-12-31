@@ -12,7 +12,7 @@ namespace Nexus.Service.Cooling;
 /// Bridges the NZXT Kraken into the fan-control subsystem: a pump channel, a fan channel,
 /// and the coolant probe as a curve source.
 /// </summary>
-public sealed class KrakenCoolingProvider : IFanControlProvider, ICoolingProvider, IPlatformListedFans
+public sealed class KrakenCoolingProvider : IFanControlProvider, ICoolingProvider, IFanSensorOmissions
 {
     public const string DeviceId = "nzxt-kraken";
     public const string DeviceName = "NZXT Kraken";
@@ -40,7 +40,8 @@ public sealed class KrakenCoolingProvider : IFanControlProvider, ICoolingProvide
         _hub = hub;
     }
 
-    public bool PlatformListsFans => ListedByLhm(OperatingSystem.IsWindows(), _hub.Model.ProductId);
+    public bool OmitsFanSensor(FanChannel channel) =>
+        ListedByLhm(OperatingSystem.IsWindows(), _hub.Model.ProductId) || !_hub.Model.HasFanHeader;
 
     // LHM's NzxtGroup builds a cooler (KrakenV2/KrakenV3) for these product ids; it runs on Windows only.
     private static readonly int[] LhmKrakenProductIds = { 0x170E, 0x2007, 0x2014, 0x3008, 0x300C, 0x300E, 0x3012 };

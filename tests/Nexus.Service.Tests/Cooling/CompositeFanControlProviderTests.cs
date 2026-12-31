@@ -400,10 +400,36 @@ public class CompositeFanControlProviderTests
             => Task.FromResult<IReadOnlyList<FanCalibration>>(Array.Empty<FanCalibration>());
     }
 
-    private sealed class ListedFans : DeviceFans, IPlatformListedFans
+    private sealed class ListedFans : DeviceFans, IFanSensorOmissions
     {
         public ListedFans(params FanChannel[] channels) : base(channels) { }
-        public bool PlatformListsFans => true;
+        public bool OmitsFanSensor(FanChannel channel) => true;
+    }
+
+    [Fact]
+    public void Device_cooling_channels_hand_out_a_copy_of_the_renames()
+    {
+        var noPorts = new NoPorts();
+        var store = new MemoryStore();
+        var live = store.Load().Cooling.FanNames;
+        live["ext:a:fan0"] = "Front intake";
+        var composite = new CompositeFanControlProvider(
+            new DeviceFans(),
+            new Np50CoolingProvider(new Np50Hub(noPorts, _ => null!)),
+            new MiniHubCoolingProvider(new MiniHubHub(noPorts, _ => null!)),
+            new PluginProviderRegistry(),
+            store,
+            new CompositeFanControlProvider.FanSource(id => id.StartsWith("ext:", StringComparison.Ordinal), new DeviceFans(
+                new FanChannel { Id = "ext:a:fan0", Name = "Fan 1", DeviceId = "ext:a" })));
+
+        var names = composite.GetDeviceCoolingChannels().FanNames!;
+        // A rename route edits the live map while a monitoring tick reads the one it was handed.
+        live["ext:a:fan0"] = "Rear exhaust";
+        live["ext:a"] = "Top chain";
+
+        Assert.NotSame(live, names);
+        Assert.Equal("Front intake", names["ext:a:fan0"]);
+        Assert.False(names.ContainsKey("ext:a"));
     }
 
     private sealed class MemoryStore : IConfigStore

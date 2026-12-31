@@ -13,7 +13,7 @@ namespace Nexus.Service.Cooling;
 /// Bridges the NZXT RGB & Fan Controller's three fan headers into the fan-control
 /// subsystem, one channel id per header (<c>nzxt-fan-controller:fan</c> plus the zero-based index).
 /// </summary>
-public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoolingProvider
+public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoolingProvider, IFanSensorOmissions
 {
     private const string IdPrefix = NzxtFanControllerHub.DeviceId + ":";
     private const string FanMarker = IdPrefix + "fan";
@@ -44,6 +44,12 @@ public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoo
     {
         _hub = hub;
     }
+
+    // On Linux the nzxt-smart2 driver can bind the controller, and the sensor list shows its hwmon fans.
+    public bool OmitsFanSensor(FanChannel channel) => OperatingSystem.IsLinux() && ListedByHwmon();
+
+    internal static bool ListedByHwmon(string sysRoot = "/sys") =>
+        Nexus.Service.Platform.Linux.LinuxSysfs.HwmonFansBoundToUsb(NzxtFanControllerProtocol.VendorId, NzxtFanControllerProtocol.ProductIds, sysRoot);
 
     public static bool IsNzxtFanControllerId(string id) =>
         !string.IsNullOrEmpty(id) && id.StartsWith(IdPrefix, StringComparison.Ordinal);

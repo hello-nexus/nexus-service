@@ -87,6 +87,35 @@ public class LinuxLiquidctlProviderTests
         => Assert.Empty(LinuxLiquidctlProvider.ParseStatus(json));
 
     [Fact]
+    public void A_channel_with_no_speed_reading_is_marked_rpm_unavailable()
+    {
+        var p = new LinuxLiquidctlProvider(() => CommanderJson.Replace("""{"key": "Fan 2 speed", "value": 0, "unit": "rpm"},""", """{"key": "Fan 2 duty", "value": 30, "unit": "%"},"""), (_, _, _) => true);
+
+        var channels = p.GetFanChannels();
+
+        Assert.False(channels.Single(c => c.Id.EndsWith(":fan1")).RpmUnavailable);
+        var fan2 = channels.Single(c => c.Id.EndsWith(":fan2"));
+        Assert.True(fan2.RpmUnavailable);
+        Assert.Equal(30, fan2.DutyPercent);
+    }
+
+    [Fact]
+    public void Fans_of_a_device_a_kernel_hwmon_chip_lists_are_found_through_its_hidraw_node()
+    {
+        var p = new LinuxLiquidctlProvider(() => CommanderJson, (_, _, _) => true);
+        var fan = p.GetFanChannels().First();
+        using var sys = new Nexus.Service.Tests.Platform.FakeSysfs();
+        sys.Hidraw("hidraw5", "0003:1B1C:0C10.0007");
+
+        Assert.False(p.ListedByHwmon(fan.Id, sys.Root));
+        sys.Hwmon("hwmon4", "corsaircpro", "0003:1B1C:0C10.0007", fans: false);
+        Assert.False(p.ListedByHwmon(fan.Id, sys.Root));
+        sys.Hwmon("hwmon5", "corsaircpro", "0003:1B1C:0C10.0007", fans: true);
+        Assert.True(p.ListedByHwmon(fan.Id, sys.Root));
+        Assert.False(p.ListedByHwmon("liquidctl:unknown:fan1", sys.Root));
+    }
+
+    [Fact]
     public void GetFanChannels_BuildsRouteSafeIdsAndDeviceGrouping()
     {
         var p = new LinuxLiquidctlProvider(() => KrakenJson, (_, _, _) => true);

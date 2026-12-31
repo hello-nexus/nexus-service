@@ -490,9 +490,9 @@ public class Slv3CoolingProviderTests
             .SelectMany(c => c.Sensors).ToDictionary(s => s.Id, s => s.Name);
 
         Assert.Equal(3, rows.Count);
-        Assert.Equal("Wireless Fan 1 (Lian Li Wireless Fan #1)", rows[$"lianli-wireless:{Mac}:port0"]);
-        Assert.Equal("Wireless Fan 1 (Lian Li Wireless Fan #2)", rows["lianli-wireless:BBBBBBBBBBBB:port0"]);
-        Assert.Equal("Wireless Fan 2 (Lian Li Wireless Fan #2)", rows["lianli-wireless:BBBBBBBBBBBB:port1"]);
+        Assert.Equal("Wireless Fan 1 (Lian Li Wireless Fan #5566)", rows[$"lianli-wireless:{Mac}:port0"]);
+        Assert.Equal("Wireless Fan 1 (Lian Li Wireless Fan #BBBB)", rows["lianli-wireless:BBBBBBBBBBBB:port0"]);
+        Assert.Equal("Wireless Fan 2 (Lian Li Wireless Fan #BBBB)", rows["lianli-wireless:BBBBBBBBBBBB:port1"]);
         Assert.All(rows.Keys, id => Assert.Contains(channels, c => c.Id == id));
     }
 }

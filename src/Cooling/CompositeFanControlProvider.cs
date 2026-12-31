@@ -188,9 +188,10 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
             var channels = Call(source, "a device channel read", source.GetFanChannels, Array.Empty<FanChannel>());
             foreach (var ch in channels)
                 InferPumpKind(ch);
-            DeviceCoolingChannels.Split(channels, source is IPlatformListedFans { PlatformListsFans: true }, pumps, fans);
+            DeviceCoolingChannels.Split(channels, source as IFanSensorOmissions, pumps, fans);
         }
-        var names = _store?.Load().Cooling.FanNames;
+        // A copy: the routes edit the live map in place.
+        var names = _store is null ? null : CoolingSnapshots.FanNames(_store.Load().Cooling);
         return new DeviceCoolingChannels(pumps, fans, names is { Count: > 0 } ? names : null);
     }
 

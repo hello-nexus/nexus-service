@@ -559,7 +559,7 @@ public class SensorSnapshotResolverTests
         Assert.Equal(1200f, SensorSnapshotResolver.Resolve(sensors, "fanSensors", "lianli-wireless:AA:port0")!.Value);
         Assert.Equal(1200f, SensorSnapshotResolver.ResolveExact(sensors, "fanSensors", "lianli-wireless:AA:port0")!.Value);
         Assert.Equal(1200f, SensorSnapshotResolver.ResolveOrDefault(sensors, "fanSensors", "lianli-wireless:AA:port0")!.Value);
-        Assert.Equal(1200f, SensorSnapshotResolver.ResolveExact(sensors, "fanSensors", "Wireless Fan 1 (Lian Li Wireless Fan)")!.Value);
+        Assert.Equal(1200f, SensorSnapshotResolver.ResolveExact(sensors, "fanSensors", "Wireless Fan 1 (Lian Li Wireless Fan #AA)")!.Value);
         Assert.Equal(950f, SensorSnapshotResolver.ResolveExact(sensors, "fanSensors", "Rear exhaust")!.Value);
     }
 
@@ -575,6 +575,38 @@ public class SensorSnapshotResolverTests
 
         Assert.Equal(expected, SensorSnapshotResolver.ResolveExact(sensors, "cooler", saved)!.Value);
         Assert.Equal(expected, SensorSnapshotResolver.ResolveOrDefault(sensors, "cooler", saved)!.Value);
+    }
+
+    [Theory]
+    [InlineData("Pump", 2400f)]
+    [InlineData("Fans", 1500f)]
+    [InlineData("Liquid", 31f)]
+    public void A_device_fan_renamed_like_a_cooler_sensor_does_not_take_its_saved_key(string name, float coolerValue)
+    {
+        var sensors = new StubSensors
+        {
+            Coolers =
+            {
+                Component("/nzxt/kraken",
+                    MakeSensor("/nzxt/kraken/fan/1", "Fans", "Fan", 1500f),
+                    MakeSensor("/nzxt/kraken/fan/0", "Pump", "Fan", 2400f),
+                    MakeSensor("/nzxt/kraken/temperature/0", "Liquid", "Temperature", 31f)),
+            },
+        };
+        sensors.FanSensors.AddRange(Nexus.Service.Monitoring.HubCoolerSensors.BuildFanSensors(
+            Array.Empty<Nexus.Service.Models.Cooling.TemperatureSource>(),
+            new[] { new Nexus.Service.Models.Cooling.FanChannel { Id = "lianli:hub:port0", Name = "SL Port 1", Rpm = 950, DeviceId = "lianli:hub", DeviceName = "Lian Li SL" } },
+            new Dictionary<string, string> { ["lianli:hub:port0"] = name }));
+
+        Assert.Equal(coolerValue, SensorSnapshotResolver.ResolveExact(sensors, "cooler", name)!.Value);
+        Assert.Equal(coolerValue, SensorSnapshotResolver.ResolveOrDefault(sensors, "cooler", name)!.Value);
+        Assert.Equal(950f, SensorSnapshotResolver.ResolveExact(sensors, "fanSensors", name)!.Value);
+    }
+
+    [Fact]
+    public void A_cooler_key_naming_a_device_fan_speed_row_by_id_stays_in_the_cooler_list()
+    {
+        Assert.Null(SensorSnapshotResolver.ResolveExact(DeviceFans(), "cooler", "lianli-wireless:AA:port0"));
     }
 
     [Theory]
