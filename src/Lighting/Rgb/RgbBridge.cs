@@ -451,6 +451,21 @@ public sealed class RgbBridge : IDisposable
         }
     }
 
+    private Nexus.Service.Lighting.MsiMysticLightService? _msiMysticLight;
+
+    internal void AttachMsiMysticLight(Nexus.Service.Lighting.MsiMysticLightService service) => _msiMysticLight = service;
+
+    internal void RequestMsi761Redetect(string reason = "msi-mystic-light-builtin") => Redetect(reason, detectorsChanged: true);
+
+    internal void ReleaseMsi761DirectMode(int address)
+    {
+        lock (_lock)
+        {
+            _directModeApplied.Remove(address);
+        }
+        ForgetBaseline(address);
+    }
+
     /// <summary>The AMD graphics card lighting switch moved the force-disabled detector set; re-detect when it did.</summary>
     public void OnAmdGpuLightingChanged()
     {
@@ -620,6 +635,16 @@ public sealed class RgbBridge : IDisposable
         }
     }
 
+    internal Task WaitForPendingStartAsync()
+    {
+        Task? pending;
+        lock (_lock)
+        {
+            pending = _pendingStart;
+        }
+        return pending ?? Task.CompletedTask;
+    }
+
     /// <summary>
     /// Longest the daemon gets, from the start of a stop, to finish its pending device writes, hand its devices
     /// back to hardware mode and exit before it is killed. The daemon runs that controller cleanup inside the
@@ -678,19 +703,34 @@ public sealed class RgbBridge : IDisposable
     /// marker is present; normal exits send a drain exit so the daemon hands back Corsair V2 mice
     /// and the K70 Core SE RGB without releasing other controllers.
     /// </summary>
-    internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonForShutdownAsync(
+    internal async Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonForShutdownAsync(
         bool osShutdown,
         TimeSpan elapsed,
         Func<bool>? consumeReleaseMarker = null,
         TimeSpan? reserve = null)
     {
+        var restoreElapsed = TimeSpan.Zero;
+        if (!osShutdown && !OsShuttingDown() && _msiMysticLight is not null)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            using var restoreCts = new CancellationTokenSource(Msi761ShutdownRestoreBudget);
+            try
+            {
+                await _msiMysticLight.RestoreForShutdownAsync(Devices, restoreCts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                ServiceLog.Warn($"[rgb-bridge] MSI 761 shutdown restore failed: {ex.Message}");
+            }
+            restoreElapsed = sw.Elapsed;
+        }
         _proc.LatchShutdown();
         var cap = osShutdown
             ? Lifecycle.HostShutdown.OsShutdownTeardownBudget
             : Lifecycle.HostShutdown.FastTeardownBudget;
-        var deadline = DaemonStopBudget.Deadline(cap, elapsed, DaemonExitDeadline, reserve);
+        var deadline = DaemonStopBudget.Deadline(cap, elapsed + restoreElapsed, DaemonExitDeadline, reserve);
         var release = deadline is not null && (consumeReleaseMarker ?? DaemonReleaseMarker.TryConsume)();
-        return StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: release);
+        return await StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: release).ConfigureAwait(false);
     }
 
     /// <summary>False while a daemon this service failed to kill may still be running.</summary>
@@ -698,14 +738,16 @@ public sealed class RgbBridge : IDisposable
 
     /// <summary>
     /// Take the bridge offline: disconnect from the SDK server and stop the
-    /// subprocess (<see cref="StopDaemonAsync"/>). Nothing new is written to hardware here - a caller
-    /// that needs the devices dark awaits <see cref="BlackoutAsync"/> first.
+    /// subprocess (<see cref="StopDaemonAsync"/>). Nothing new is written to hardware unless
+    /// <paramref name="restoreMsi761"/> is requested (Lighting feature suspend); a caller that
+    /// needs the devices dark (StopAll) awaits <see cref="BlackoutAsync"/> first.
     /// </summary>
-    public void Deactivate(bool release = false)
+    public void Deactivate(bool release = false, bool restoreMsi761 = false)
     {
         Action<ReadOnlyMemory<byte>>? frameHandler;
         Action? deviceListHandler;
         CancellationTokenSource? cts;
+        IReadOnlyList<RgbDevice> devicesSnapshot;
 
         lock (_lock)
         {
@@ -721,6 +763,7 @@ public sealed class RgbBridge : IDisposable
             _deviceListHandler = null;
             cts = _refreshCts;
             _refreshCts = null;
+            devicesSnapshot = _devices;
             _devices = Array.Empty<RgbDevice>();
             // The next activation must not republish this session's OpenRGB frames before a daemon exists.
             _bridgeFrameIds = new HashSet<string>(StringComparer.Ordinal);
@@ -764,6 +807,19 @@ public sealed class RgbBridge : IDisposable
                 try
                 { await pendingStart.ConfigureAwait(false); }
                 catch { }
+            }
+            // Restore MSI 761 boards only when explicitly requested (Lighting feature suspend) and never on OS shutdown.
+            if (restoreMsi761 && !OsShuttingDown() && _msiMysticLight is not null && devicesSnapshot.Count > 0)
+            {
+                using var restoreCts = new CancellationTokenSource(Msi761ShutdownRestoreBudget);
+                try
+                {
+                    await _msiMysticLight.RestoreForShutdownAsync(devicesSnapshot, restoreCts.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    ServiceLog.Warn($"[rgb-bridge] MSI 761 deactivate restore failed: {ex.Message}");
+                }
             }
             // OpenRGB drives DIMM RGB over the SMBus shared with SPD hubs and PMICs; the last
             // queued frame must land before the daemon goes, or a kill can cut a transaction.
@@ -1141,6 +1197,7 @@ public sealed class RgbBridge : IDisposable
 
     private static readonly TimeSpan RestoreOffBudget = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan LightingOffRestoreBudget = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan Msi761ShutdownRestoreBudget = TimeSpan.FromMilliseconds(500);
 
     /// <summary>Lighting feature turned off: the daemon is about to stop, so undo any saved Off first. Skips at once when nothing is flagged or the daemon is not connected; a failure keeps the flag.</summary>
     internal void RestoreSavedOffForLightingOff()
@@ -2370,7 +2427,7 @@ public sealed class RgbBridge : IDisposable
     /// controller is not connected it only republishes first-party contributor
     /// frames (see <see cref="PublishContributorFramesOnlyAsync"/>).
     /// </summary>
-    private async Task RefreshDevicesAsync()
+    internal async Task RefreshDevicesAsync()
     {
         if (!IsActive)
         {
@@ -2469,6 +2526,11 @@ public sealed class RgbBridge : IDisposable
                 }
             }
 
+            if (_msiMysticLight is not null)
+            {
+                await _msiMysticLight.OnBridgeDevicesUpdatedAsync(devices, connectionGen).ConfigureAwait(false);
+            }
+
             // Apply direct mode to any device we haven't seen yet. A fully
             // uncontrolled device is skipped (and left out of _directModeApplied)
             // so its firmware/vendor lighting stays live; the next refresh
@@ -2488,13 +2550,20 @@ public sealed class RgbBridge : IDisposable
                     continue;
                 }
 
-                if (OpenRgbZoneSupport.IsFullyUncontrolled(dev, settingsSnapshot) || SkipsWriteDuringShutdown(dev))
+                if (OpenRgbZoneSupport.IsFullyUncontrolled(dev, settingsSnapshot)
+                    || (settingsSnapshot.Devices.MsiMysticLightLighting.HardwareModeActive
+                        && Nexus.Service.Lighting.MsiMysticLightLightingModes.IsMsi761Device(dev))
+                    || SkipsWriteDuringShutdown(dev))
                 {
                     continue;
                 }
 
                 try
                 {
+                    if (_msiMysticLight is not null && Nexus.Service.Lighting.MsiMysticLightLightingModes.IsMsi761Device(dev))
+                    {
+                        _msiMysticLight.NoteDirectModeWritten();
+                    }
                     await _controller.SetDirectModeAsync(dev).ConfigureAwait(false);
                     lock (_lock)
                     {
@@ -4163,7 +4232,7 @@ public sealed class RgbBridge : IDisposable
 
             _disposed = true;
         }
-        Deactivate(release: DaemonReleaseMarker.TryConsume());
+        Deactivate(release: DaemonReleaseMarker.TryConsume(), restoreMsi761: true);
         // The process exits right after disposal; without the join the drain and the kill race it.
         AwaitShutdown(DaemonExitDeadline + StopTaskSlack);
     }

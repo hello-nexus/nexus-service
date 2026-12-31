@@ -30,6 +30,12 @@ public static class OpenRgbGamepadDefaults
     /// <summary>OpenRGB DEVICE_TYPE_KEYBOARD.</summary>
     private const uint KeyboardType = 5;
 
+    public const string Msi761Detector = "MSI Mystic Light X870";
+    public const int Msi761VendorId = 0x0DB0;
+    public const int Msi761ProductId = 0x0076;
+    public const ushort Msi761UsagePage = 0xFF00;
+    public const ushort Msi761Usage = 0x01;
+
     private const string KeyPrefix = "openrgb-gamepad-";
 
     public static readonly IReadOnlyList<Entry> Entries = new Entry[]
@@ -108,6 +114,31 @@ public static class OpenRgbGamepadDefaults
                 return true;
         }
         return false;
+    }
+
+    /// <summary>True when <paramref name="detector"/> is one of <see cref="Entries"/> and held off; a detector that is not an entry never is.</summary>
+    public static bool IsHeldOffDetector(NexusSettings s, string detector)
+    {
+        foreach (var e in Entries)
+        {
+            if (e.Detector == detector)
+                return !IsAllowed(s, detector);
+        }
+        return false;
+    }
+
+    /// <summary>Records <paramref name="detector"/> as allowed if it is in <see cref="Entries"/> and not yet allowed.</summary>
+    public static void AllowDetector(NexusSettings s, string detector)
+    {
+        if (IsAllowed(s, detector))
+            return;
+        foreach (var e in Entries)
+        {
+            if (e.Detector != detector)
+                continue;
+            s.Devices.OpenRgbGamepadDetectorsAllowed = new List<string>(s.Devices.OpenRgbGamepadDetectorsAllowed) { e.Detector };
+            return;
+        }
     }
 
     /// <summary>True when <see cref="ApplyPresence"/> would change anything.</summary>

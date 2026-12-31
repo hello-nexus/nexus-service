@@ -326,4 +326,21 @@ public class OpenRgbControllerV6Tests
 
         Assert.False(await controller.SaveModeAsync(7, OffMode()));
     }
+
+    [Fact]
+    public async Task UpdateMode_sends_update_mode_packet_on_the_wire_and_honors_ack()
+    {
+        await using var daemon = new ScriptedDaemon((_, _, _) => Task.CompletedTask);
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        Assert.True(await controller.TryConnectAsync());
+
+        var mode = OffMode();
+        Assert.True(await controller.UpdateModeAsync(7, mode));
+
+        Assert.True(daemon.Bodies.TryGetValue(OpenRgbProtocol.PacketId.RgbControllerUpdateMode, out var body));
+        Assert.False(daemon.Bodies.ContainsKey(OpenRgbProtocol.PacketId.RgbControllerSaveMode));
+        Assert.Equal(OpenRgbProtocol.BuildUpdateModeBody(mode.Index, mode.Bytes), body);
+        Assert.Equal((uint)body.Length, BinaryPrimitives.ReadUInt32LittleEndian(body));
+        Assert.Equal(3, BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(4)));
+    }
 }

@@ -983,13 +983,15 @@ public static partial class DevicesRoutes
         // lights additionally re-push their static color on re-enable: while
         // no effect runs nothing else re-pushes it (effect mode recovers on
         // its own writer tick once the id drops out of the uncontrolled list).
-        app.MapPost("/devices/lighting-devices/controlled", (
+        app.MapPost("/devices/lighting-devices/controlled", async (
             SetLightingDeviceControlledBody body,
             Nexus.Service.Persistence.IConfigStore store,
             Nexus.Service.Lighting.Zones.ZoneTopology topology,
             Nexus.Service.Lighting.Rgb.RgbBridge? bridge,
             Nexus.Service.Lighting.Smart.SmartLightProvider smart,
-            FeatureGates gates) =>
+            FeatureGates gates,
+            Nexus.Service.Lighting.MsiMysticLightService? msiMysticLight,
+            CancellationToken ct) =>
         {
             if (!gates.Lighting)
             {
@@ -1012,6 +1014,15 @@ public static partial class DevicesRoutes
                 // Only this click allows a held-off controller: a preset switch also drops the key from the uncontrolled list.
                 store.Update(s => Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.AllowFor(s, excludedBase));
             }
+            // Clear MSI 761 HardwareModeActive before marking cards controlled so a concurrent
+            // refresh tick cannot re-mark the board uncontrolled and swallow the click.
+            if (body.Controlled && msiMysticLight is not null)
+            {
+                foreach (var id in group)
+                {
+                    await msiMysticLight.OnLightingCardControlledChangedAsync(id, true, ct).ConfigureAwait(false);
+                }
+            }
             foreach (var id in group)
             {
                 Nexus.Service.Lighting.LightingControlledState.SetControlled(id, body.Controlled, store);
@@ -1033,6 +1044,13 @@ public static partial class DevicesRoutes
                         Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.HoldOffAgain(s, live, body.Id);
                     }
                 });
+            }
+            if (!body.Controlled && msiMysticLight is not null)
+            {
+                foreach (var id in group)
+                {
+                    await msiMysticLight.OnLightingCardControlledChangedAsync(id, false, ct).ConfigureAwait(false);
+                }
             }
             CaptureDeviceStateIntoActive(store);
             bridge?.RequestTopologyRefresh();

@@ -2161,6 +2161,7 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
     public bool FlexSyncEnabled { get; set; }
     public StrimerLightingSettings StrimerLighting { get; set; } = new();
     public Galahad2LightingSettings Galahad2Lighting { get; set; } = new();
+    public MsiMysticLightLightingSettings MsiMysticLightLighting { get; set; } = new();
     public Galahad2LcdRingEffectSettings Galahad2LcdRingEffect { get; set; } = new();
     /// <summary>What the ROG Crosshair X870E Glacial LCD shows. Service-side so it survives a restart; only what differs from the panel's own state is sent, and a monitor the user chose is resumed on connect.</summary>
     public GlacialLcdSettings GlacialLcd { get; set; } = new();
@@ -3364,6 +3365,39 @@ public sealed class Galahad2LightingSettings
     public string InnerColor { get; set; } = "#FFFFFF";
     public string OuterColor { get; set; } = "#FFFFFF";
     public List<string> Colors { get; set; } = new();
+}
+
+public sealed class MsiMysticLightLightingSettings
+{
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    /// <summary>Selected built-in effect id ("off", "wave", "steady", "flame", "lightning", "meteor"), or null when untouched.</summary>
+    public string? Effect { get; set; }
+    /// <summary>True while the board runs a user-selected built-in hardware effect instead of Nexus Control streaming.</summary>
+    public bool HardwareModeActive { get; set; }
+    public List<string> Colors { get; set; } = new() { "#FF0000", "#FF6400" };
+    public int Speed { get; set; } = 1;
+    public int Brightness { get; set; } = 5;
+    public bool Rainbow { get; set; }
+    public int Direction { get; set; }
+    /// <summary>Canonical signature of the last built-in effect committed to board flash via SaveMode.</summary>
+    public string? LastSavedSignature { get; set; }
+    /// <summary>First non-Direct built-in mode observed on the board before Nexus took control; restore target when Effect is null.</summary>
+    public MsiMysticLightBaselineSettings? PreNexusBaseline { get; set; }
+}
+
+public sealed class MsiMysticLightBaselineSettings
+{
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    public string Effect { get; set; } = "wave";
+    public List<string> Colors { get; set; } = new();
+    public int Speed { get; set; } = 1;
+    public int Brightness { get; set; } = 5;
+    public bool Rainbow { get; set; }
+    public int Direction { get; set; }
 }
 
 public sealed class AsiahorseUmbraSettings

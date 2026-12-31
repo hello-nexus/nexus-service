@@ -51,6 +51,12 @@ public interface IRgbController : IAsyncDisposable
     Task PushFrameAsync(int address, ReadOnlyMemory<RgbColor> colors, CancellationToken ct = default);
 
     /// <summary>
+    /// Applies <paramref name="mode"/> live without writing onboard memory (the daemon's UpdateMode),
+    /// returning true once the daemon has acknowledged it as processed. False when unsupported, refused or not connected.
+    /// </summary>
+    Task<bool> UpdateModeAsync(int address, RgbMode mode, CancellationToken ct = default) => Task.FromResult(false);
+
+    /// <summary>
     /// Applies <paramref name="mode"/> and commits it to the device's onboard memory (the daemon's SaveMode),
     /// returning true once the daemon has acknowledged it as processed. False when unsupported, refused or not connected.
     /// </summary>

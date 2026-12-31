@@ -19028,6 +19028,38 @@
           }
         }
       }
+    },
+    "/devices/msi-mystic-light/lighting": {
+      "get": {
+        "tags": [
+          "Nexus"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Nexus"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MsiMysticLightLightingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -21145,8 +21177,8 @@
           }
         }
       },
-      "DeckAction": { },
-      "DeckConfig": { },
+      "DeckAction": {},
+      "DeckConfig": {},
       "DeckNexusAction": {
         "type": "object",
         "properties": {
@@ -25277,7 +25309,7 @@
           }
         }
       },
-      "JsonElement": { },
+      "JsonElement": {},
       "KeebDefaults": {
         "type": "object",
         "properties": {
@@ -36927,6 +36959,59 @@
           "count": {
             "pattern": "^-?(?:0|[1-9]\\d*)$",
             "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "MsiMysticLightLightingRequest": {
+        "type": "object",
+        "properties": {
+          "effect": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "colors": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "speed": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "brightness": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "rainbow": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "direction": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
               "integer",
               "string"
             ],
