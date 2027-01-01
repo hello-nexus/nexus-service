@@ -341,11 +341,11 @@ public sealed class DeckStripRenderer
         var labelHeight = string.IsNullOrEmpty(input.Title) ? 0f : labelFont.Size * 1.4f;
         var body = SKRect.Create(inner.Left, inner.Top + labelHeight, inner.Width, inner.Height - labelHeight);
         var face = DeckKeyRenderer.FaceTypeface(input.Song + input.ValueText);
-        var tall = body.Height >= body.Width * 0.75f;
         if (input.StackCount >= 2)
         {
             body.Bottom = MathF.Max(body.Top + 1f, MathF.Min(body.Bottom, dotsY - gap));
         }
+        var tall = body.Height >= body.Width * 0.75f;
         if (!tall && labelHeight > 0)
         {
             // Beside the cover the label keeps every dial's label spot, so it does not move with the song.

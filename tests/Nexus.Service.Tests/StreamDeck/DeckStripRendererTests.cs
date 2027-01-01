@@ -511,6 +511,57 @@ public sealed class DeckStripRendererTests
         Assert.Equal(0, CountNear(image, SKColors.White, dots) + CountNear(image, new SKColor(0xc7, 0xd0, 0xdc), dots));
     }
 
+    [Fact]
+    public void NowPlaying_OnAStackedTallCell_ATwoLineTitleAtFullSizeClearsTheDots_AndTheLabelStaysPut()
+    {
+        using var cover = TestImages.Solid(160, 160, new SKColor(200, 40, 40));
+        var input = new DialSegmentInput
+        {
+            Kind = DialSegmentKind.NowPlaying,
+            Title = "Media",
+            IconName = "Music",
+            AccentHex = "#22d3ee",
+            Song = "Dancing in the Moonlight Tonight",
+            ValueText = "Toploader",
+            Playing = true,
+            Cover = cover,
+            StackCount = 2,
+        };
+        var value = new DialSegmentInput { Kind = DialSegmentKind.Value, Title = "Media", IconName = "Volume2", ValueText = "40%", StackCount = 2 };
+        using var image = _renderer.RenderSegment(input, 360, 384);
+        using var reference = _renderer.RenderSegment(value, 360, 384);
+        var background = image.GetPixel(0, 0);
+
+        var aboveLabel = 0;
+        for (var y = 0; y < 118; y++)
+        {
+            for (var x = 0; x < 360; x++)
+            {
+                aboveLabel += image.GetPixel(x, y) != background ? 1 : 0;
+            }
+        }
+        var label = 0;
+        for (var y = 118; y < 144; y++)
+        {
+            for (var x = 0; x < 360; x++)
+            {
+                Assert.Equal(reference.GetPixel(x, y), image.GetPixel(x, y));
+                label += image.GetPixel(x, y) != background ? 1 : 0;
+            }
+        }
+        var aboveDots = 0;
+        for (var y = 254; y < 265; y++)
+        {
+            for (var x = 0; x < 360; x++)
+            {
+                aboveDots += image.GetPixel(x, y) != background ? 1 : 0;
+            }
+        }
+        Assert.Equal(0, aboveLabel);
+        Assert.True(label > 50, $"label pixels {label}");
+        Assert.Equal(0, aboveDots);
+    }
+
     [Theory]
     [InlineData("Heroes", 1, false)]
     [InlineData("Bohemian Rhapsody - Remastered 2011", 2, false)]
