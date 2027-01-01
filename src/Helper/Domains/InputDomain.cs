@@ -10,6 +10,12 @@ namespace Nexus.Service.Helper.Domains;
 
 public sealed class NumLockRequest { }
 
+/// <summary>The helper's Num Lock reading; On is null when the helper could not read it.</summary>
+public sealed class NumLockResult
+{
+    public bool? On { get; set; }
+}
+
 /// <summary>
 /// Service-to-helper keystroke injection. The service runs LocalSystem in
 /// Session 0, where SendInput has no interactive desktop to inject into, so
@@ -39,7 +45,7 @@ public static class InputCommands
         }
         try
         {
-            return (JsonSerializer.Deserialize(result.Payload.Value, AppJsonContext.Default.BoolResult)?.Value, false);
+            return (JsonSerializer.Deserialize(result.Payload.Value, AppJsonContext.Default.NumLockResult)?.On, false);
         }
         catch (JsonException)
         {
@@ -140,7 +146,7 @@ public sealed class InputHandler
         {
             Id = env.Id ?? "",
             Ok = true,
-            Payload = JsonSerializer.SerializeToElement(new BoolResult { Value = Nexus.Service.Platform.Windows.NumLockKey.IsOn() }, AppJsonContext.Default.BoolResult),
+            Payload = JsonSerializer.SerializeToElement(new NumLockResult { On = Nexus.Service.Platform.Windows.NumLockKey.IsOn() }, AppJsonContext.Default.NumLockResult),
         }));
         registry.Register(InputCommands.InjectTouchType, (env, _) =>
         {

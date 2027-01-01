@@ -14,26 +14,27 @@ public static class NumLockKey
     /// that thread removes keyboard messages; threads joined by
     /// AttachThreadInput share one keyboard state (GetKeyboardState Remarks,
     /// learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getkeyboardstate).
-    /// So the read joins the foreground window's thread for its duration. When
-    /// the join fails (another desktop, no foreground window) it falls back to
-    /// this thread's own state.
+    /// So the read joins the foreground window's thread for its duration. With
+    /// no join (no foreground window, another desktop such as the lock screen
+    /// or a secure prompt, an elevated foreground app, or this thread owning
+    /// the foreground) the reading is unknown: this thread's own state is stale.
     /// </summary>
-    public static bool IsOn()
+    public static bool? IsOn()
     {
         var foreground = GetForegroundWindow();
         var foregroundThread = foreground == IntPtr.Zero ? 0u : GetWindowThreadProcessId(foreground, out _);
         var current = GetCurrentThreadId();
-        var attached = foregroundThread != 0 && foregroundThread != current && AttachThreadInput(current, foregroundThread, true);
+        if (foregroundThread == 0 || foregroundThread == current || !AttachThreadInput(current, foregroundThread, true))
+        {
+            return null;
+        }
         try
         {
             return (GetKeyState(VK_NUMLOCK) & 1) != 0;
         }
         finally
         {
-            if (attached)
-            {
-                AttachThreadInput(current, foregroundThread, false);
-            }
+            AttachThreadInput(current, foregroundThread, false);
         }
     }
 

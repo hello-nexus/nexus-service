@@ -101,7 +101,8 @@ public sealed class DeckKeyRenderer
     public DeckKeyRender RenderWithPreview(DeckSlot slot, bool isToggleOn, StreamDeckModel model, int orientation, bool selected = false) =>
         RenderWithPreview(slot, isToggleOn, model, orientation, selected, NumLockFor(slot));
 
-    private DeckKeyRender RenderWithPreview(DeckSlot slot, bool isToggleOn, StreamDeckModel model, int orientation, bool selected, bool? numLock)
+    /// <summary><see cref="RenderWithPreview(DeckSlot, bool, StreamDeckModel, int, bool)"/> with a Num Lock state the caller read once.</summary>
+    public DeckKeyRender RenderWithPreview(DeckSlot slot, bool isToggleOn, StreamDeckModel model, int orientation, bool selected, bool? numLock)
     {
         // The hotkey face is drawn in the UI language, which the slot JSON does not carry.
         var faceLanguage = slot.Icon is null && slot.Action is { Type: "hotkey" } ? ServiceText.Current() : "";

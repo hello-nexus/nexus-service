@@ -1999,7 +1999,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
             {
                 continue;
             }
-            var render = _keyRenderer.RenderWithPreview(slot, isToggleOn: false, surface.Model, orientation);
+            var render = _keyRenderer.RenderWithPreview(slot, isToggleOn: false, surface.Model, orientation, selected: false, current);
             if (render.Wire is not null)
             {
                 surface.SetKeyImage(key, render.Wire);
