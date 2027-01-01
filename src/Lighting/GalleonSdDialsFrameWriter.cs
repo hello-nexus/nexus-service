@@ -31,6 +31,7 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
     private RgbColor[][] _buffers = Array.Empty<RgbColor[]>();
     private RgbColor[] _last = Array.Empty<RgbColor>();
     private bool _hasLast;
+    private bool _heldBlack;
 
     public GalleonSdDialsFrameWriter(LightingEngine engine, GalleonSdDialsHub hub, IConfigStore store, Np50IdentifyTracker identify, FeatureGates? gates = null, GalleonRingLighting? ring = null)
     {
@@ -97,6 +98,7 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
         {
             _lastHubVersion = version;
             _hasLast = false;
+            _heldBlack = false;
             _ring?.BumpEpoch();
         }
         if (!_gates.Lighting)
@@ -109,6 +111,7 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
         {
             _wasStreaming = false;
             _hasLast = false;
+            _heldBlack = false;
             _ring?.ClearColors();
             return;
         }
@@ -129,7 +132,8 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
             held.ClearColors();
             _wasStreaming = true;
             if (_black.Length != unit.LampCount) _black = new RgbColor[unit.LampCount];
-            Write(_black);
+            _heldBlack = true;
+            Write(_black, remember: false);
             return;
         }
 
@@ -163,14 +167,21 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
         Write(frame);
     }
 
-    // Re-offers the last sent frame; the hub skips it unless a resend was asked for (a finished meter) or the keep-alive is due.
+    // Re-offers the last engine frame (the hub skips an unchanged one unless a resend is asked); a black hold with no engine frame behind it hands the lamps to the firmware.
     private void KeepLast()
     {
-        if (_hasLast) Write(_last);
+        if (_hasLast)
+        {
+            Write(_last);
+        }
+        else if (_heldBlack && _ring?.MeterShowing != true)
+        {
+            ReleaseIfStreaming();
+        }
     }
 
-    // Nothing is sent while a level meter shows, so a frame cannot paint over it; a resend waits for the meter to end.
-    private void Write(RgbColor[] frame)
+    // Nothing is sent while a level meter shows, so a frame cannot paint over it; a resend waits for the meter to end. Hold frames are not remembered.
+    private void Write(RgbColor[] frame, bool remember = true)
     {
         if (_ring is { } ring)
         {
@@ -178,6 +189,8 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
             if (ring.TakeResendRequest()) _hub.Resend();
         }
         _hub.WriteFrame(frame);
+        if (!remember) return;
+        _heldBlack = false;
         if (ReferenceEquals(frame, _last)) return;
         if (_last.Length != frame.Length) _last = new RgbColor[frame.Length];
         frame.CopyTo(_last, 0);
@@ -187,6 +200,7 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
     private void ReleaseIfStreaming()
     {
         _hasLast = false;
+        _heldBlack = false;
         _ring?.ClearColors();
         if (!_wasStreaming) return;
         _wasStreaming = false;

@@ -14,6 +14,7 @@ internal sealed class FakeLampArrayDevice : IHidDevice, IHidFeatureCaps
     public bool FailSets { get; set; }
     public bool FailGets { get; set; }
     public List<byte[]> Sets { get; } = new();
+    public Action<byte[]>? OnSet { get; set; }
     public bool Disposed { get; private set; }
     private int _requested;
 
@@ -43,6 +44,7 @@ internal sealed class FakeLampArrayDevice : IHidDevice, IHidFeatureCaps
     {
         if (FailSets) return false;
         Sets.Add(report.ToArray());
+        OnSet?.Invoke(Sets[^1]);
         if (report[0] == Req) _requested = report[1] | (report[2] << 8);
         return true;
     }
