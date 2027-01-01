@@ -36,7 +36,7 @@ internal sealed unsafe partial class WindowsDisplayStateWatch : IDisposable
     private SubscribeParameters* _parameters;
     private nint _registration;
 
-    internal WindowsDisplayStateWatch(Action<int> onState)
+    internal WindowsDisplayStateWatch(Action<int> onState, string logTag = "lianli-wireless", string failureEffect = "TX port cycling stays off")
     {
         _onState = onState;
         _self = GCHandle.Alloc(this);
@@ -46,7 +46,7 @@ internal sealed unsafe partial class WindowsDisplayStateWatch : IDisposable
         var result = PowerSettingRegisterNotification(in ConsoleDisplayState, DeviceNotifyCallback, (nint)_parameters, out _registration);
         if (result != 0 || _registration == 0)
         {
-            ServiceLog.Warn($"[lianli-wireless] display state registration failed (error {result}); TX port cycling stays off");
+            ServiceLog.Warn($"[{logTag}] display state registration failed (error {result}); {failureEffect}");
             _registration = 0;
             Release();
         }

@@ -47,6 +47,7 @@ public static class LampArrayProtocol
     public const int ResponseBytes = 1 + 2 + 4 * 5 + 6;
     public const int MultiUpdateBytes = 1 + 1 + 1 + 2 * MultiUpdateLamps + 4 * MultiUpdateLamps;
     public const int RangeUpdateBytes = 1 + 1 + 2 + 2 + 4;
+    public const int ControlBytes = 2;
 
     /// <summary>
     /// Resolves the six report IDs from the value caps: the link collection usage names the report
@@ -174,6 +175,15 @@ public static class LampArrayProtocol
         if (report.Length < ResponseBytes) return false;
         lamp = new LampAttributes(U16(report, 1), (int)U32(report, 3), (int)U32(report, 7), (int)U32(report, 11), U32(report, 19), U32(report, 15),
             report[23], report[24], report[25], report[26], report[27] != 0, report[28]);
+        return true;
+    }
+
+    /// <summary>Parses a LampArrayControlReport (byte 0 is the report id, byte 1 is AutonomousMode: 0 or 1). False when too short, wrong report id, or out of range.</summary>
+    public static bool TryParseControl(ReadOnlySpan<byte> report, byte expectedReportId, out bool autonomous)
+    {
+        autonomous = false;
+        if (report.Length < ControlBytes || report[0] != expectedReportId || report[1] > 1) return false;
+        autonomous = report[1] == 1;
         return true;
     }
 

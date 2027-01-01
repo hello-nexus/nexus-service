@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading;
+using Nexus.Service.Lighting;
+using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Peripherals.Corsair.Galleon;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Peripherals.Hyte.Np50;
@@ -70,6 +73,9 @@ public class GalleonSdOnboardTests
         public int QuietAfterHardwareMs { get; set; }
         /// <summary>Same, after the close that commits a write on handle 2 (the layer list).</summary>
         public int QuietAfterListCommitMs { get; set; }
+        /// <summary>Quiet (virtual ms) after the nth create since the board was made; the create's reply queues behind it.</summary>
+        public Func<int, int>? QuietAfterCreate { get; set; }
+        public int Creates { get; private set; }
         /// <summary>The next close of a handle that committed a write answers an error status, once.</summary>
         public byte? FailNextCommitCloseOnHandle { get; set; }
         /// <summary>Active-profile replies served first, then the real index.</summary>
@@ -79,6 +85,11 @@ public class GalleonSdOnboardTests
         public void Elapse(int ms) => _quietMs = Math.Max(0, _quietMs - ms);
         public void InjectReply(byte[] reply) => _replies.Enqueue(reply);
         public Action? OnAnyWrite { get; set; }
+        /// <summary>Opens of these resources answer status 06 (handle error) and open nothing.</summary>
+        public HashSet<ushort> HandleErrorOnOpen { get; } = new();
+        public int HandleErrors { get; private set; }
+        /// <summary>A close that commits a write is answered by a late 07 continuation reply first, then the close reply.</summary>
+        public bool LateContinuationOnCommitClose { get; set; }
         public const byte NotFound = 1;
         public const byte Busy = 3;
         /// <summary>0B on an id that already exists; must never happen.</summary>
@@ -153,6 +164,12 @@ public class GalleonSdOnboardTests
             {
                 _wrote = true;
                 OnFirstWrite?.Invoke();
+            }
+            if (cmd == GalleonSdProtocol.CmdStartTx && HandleErrorOnOpen.Contains((ushort)(w[5] | (w[6] << 8))))
+            {
+                HandleErrors++;
+                _replies.Enqueue(Reply(cmd, GalleonSdProtocol.StatusHandleError));
+                return true;
             }
             var forced = ErrorStatusOn?.Invoke(cmd) == true;
             switch (cmd)
@@ -247,6 +264,7 @@ public class GalleonSdOnboardTests
                     }
                     if (_pending.TryGetValue(h, out var buf))
                     {
+                        if (LateContinuationOnCommitClose) _replies.Enqueue(Reply(GalleonSdProtocol.CmdBlockNext));
                         var data = buf.ToArray();
                         if (CorruptWrites && data.Length > 0) data[^1] ^= 0xFF;
                         Store[res] = data;
@@ -268,6 +286,8 @@ public class GalleonSdOnboardTests
                     if (Store.ContainsKey(res)) CreatedExisting++;
                     if (!forced) Store[res] = Array.Empty<byte>();
                     _replies.Enqueue(GarbleCreateReply ? Reply(0x7F) : Reply(cmd, (byte)(forced ? 1 : 0)));
+                    Creates++;
+                    if (QuietAfterCreate?.Invoke(Creates) is > 0 and var quiet) _quietMs = quiet;
                     break;
                 }
                 case GalleonSdProtocol.CmdDelete:
@@ -479,6 +499,119 @@ public class GalleonSdOnboardTests
         }
 
         Assert.Equal(GalleonSdHub.SavedBlockedWriteFailed, rig.Hub.SavedBlockedReason);
+    }
+
+    private static void Animate(Rig rig, double seconds)
+    {
+        for (var i = 0; i < seconds; i++)
+        {
+            rig.Hub.SetSavedToDevice(true, Solid(i % 2 == 0 ? Red : Blue));
+            rig.Advance(1);
+        }
+    }
+
+    [Fact]
+    public void A_frame_that_keeps_changing_reports_animated_and_clears_once_a_frame_settles_and_is_written()
+    {
+        var rig = new Rig();
+
+        Animate(rig, 10);
+        Assert.Null(rig.Hub.SavedBlockedReason);
+        Animate(rig, 8);
+
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+        Assert.Empty(OnboardWrites(rig));
+
+        rig.Settle(Solid(Blue));
+
+        Assert.Null(rig.Hub.SavedBlockedReason);
+        Assert.NotEmpty(OnboardWrites(rig));
+        Assert.NotNull(rig.Record);
+    }
+
+    [Fact]
+    public void No_frame_clears_the_animated_reason_and_a_new_run_sets_it_again()
+    {
+        var rig = new Rig();
+        Animate(rig, 18);
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+
+        rig.Hub.SetSavedToDevice(true);
+        Assert.Null(rig.Hub.SavedBlockedReason);
+
+        Animate(rig, 18);
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+        Assert.Empty(OnboardWrites(rig));
+    }
+
+    private sealed class FillEffect : IEffect
+    {
+        public string Name => "fill";
+        public void RenderFrame(CanvasBuffer canvas, double tickMs) => canvas.Fill(0, 0, 255);
+        public void Dispose() { }
+    }
+
+    private static void WaitFor(Func<bool> condition)
+    {
+        var sw = Stopwatch.StartNew();
+        while (!condition() && sw.Elapsed < TimeSpan.FromSeconds(5)) Thread.Sleep(5);
+        Assert.True(condition());
+    }
+
+    private static bool Lit(LightingEngine engine) => engine.Devices.Any(d => d.LedBytes.ToArray().Any(b => b != 0));
+
+    // Every key painted, so a tick never reads a half-painted first frame.
+    private static bool AllBlue(LightingEngine engine) => engine.Devices.All(d =>
+    {
+        var bytes = d.LedBytes.ToArray();
+        for (var i = 0; i + 2 < bytes.Length; i += 3)
+        {
+            if (bytes[i] != 0 || bytes[i + 1] != 0 || bytes[i + 2] != 255) return false;
+        }
+        return true;
+    });
+
+    [Fact]
+    public void A_lock_blackout_through_the_writer_keeps_the_saved_layers_and_unlock_rewrites_nothing()
+    {
+        var rig = new Rig();
+        using var engine = new LightingEngine { FrameIntervalMs = 5 };
+        var provider = new GalleonSdLightingDeviceProvider(rig.Hub, rig.Store, new Np50IdentifyTracker());
+        engine.UpdateDevices(provider.BuildFrames(0).ToArray());
+        engine.SetEffect(new FillEffect());
+        var writer = new GalleonSdLightingFrameWriter(engine, rig.Hub, rig.Store, new Np50IdentifyTracker());
+        rig.Store.Update(s => s.Devices.SaveToDeviceLightingDevices = new List<string> { rig.Hub.Attached!.DeviceId });
+        WaitFor(() => AllBlue(engine));
+
+        writer.Tick();
+        rig.Advance(5.1);
+        writer.Tick();
+        var owned = rig.Record!.Owned.Select(o => (ushort)o.Id).ToArray();
+        Assert.NotEmpty(owned);
+        var writes = OnboardWrites(rig).Length;
+
+        engine.SetBlackout(true);
+        Assert.True(engine.WaitForBlackout(TimeSpan.FromSeconds(5)));
+        WaitFor(() => !Lit(engine));
+        for (var i = 0; i < 3; i++)
+        {
+            writer.Tick();
+            rig.Advance(5.1);
+        }
+        writer.Tick();
+
+        Assert.Equal(writes, OnboardWrites(rig).Length);
+        Assert.All(owned, id => Assert.True(rig.Board.Store.ContainsKey(id)));
+
+        engine.SetBlackout(false);
+        WaitFor(() => AllBlue(engine));
+        writer.Tick();
+        rig.Advance(5.1);
+        writer.Tick();
+
+        Assert.Equal(writes, OnboardWrites(rig).Length);
+        Assert.Equal(owned, rig.Record!.Owned.Select(o => (ushort)o.Id));
+        Assert.All(owned, id => Assert.True(rig.Board.Store.ContainsKey(id)));
     }
 
     // ---- quantizer ----
@@ -1710,5 +1843,647 @@ public class GalleonSdOnboardTests
         rig.Hub.SetSavedToDevice(true, frame);
         Assert.True(rig.Board.Writes.Count > seen);
         Assert.Contains(NewList, rig.Board.Written);
+    }
+
+    // ---- Nexus's own onboard traffic is never another app ----
+
+    private static GalleonSdDialsHub Dials(Rig rig, FakeLampArrayHid hid)
+    {
+        var dials = new GalleonSdDialsHub(hid, () => rig.Clock, sleep: _ => { }, logSink: null, keyboard: rig.Hub);
+        dials.Reconcile(true);
+        return dials;
+    }
+
+    private static RgbColor[] DialFrame(byte v) => Enumerable.Repeat(new RgbColor(v, v, v), 4).ToArray();
+
+    private static int DialRanges(FakeLampArrayHid hid) => hid.Device.Sets.Count(x => x[0] == FakeLampArrayDevice.Range);
+
+    [Fact]
+    public void Status_06_replies_to_its_own_onboard_transaction_do_not_mark_another_app_and_dials_keep_updating()
+    {
+        var rig = new Rig();
+        var dialsHid = new FakeLampArrayHid();
+        using var dials = Dials(rig, dialsHid);
+        // Two listed layers answer 06 within one transaction: optional reads the save continues past.
+        rig.Board.HandleErrorOnOpen.Add(UserLayers[0]);
+        rig.Board.HandleErrorOnOpen.Add(UserLayers[1]);
+
+        rig.Settle(Solid(Blue));
+
+        Assert.True(rig.Board.HandleErrors >= 2);
+        Assert.NotEmpty(OnboardWrites(rig));
+        Assert.False(rig.Hub.IsAnotherAppActive);
+
+        var before = DialRanges(dialsHid);
+        for (var i = 0; i < 3; i++)
+        {
+            rig.Advance(1);
+            Assert.True(dials.WriteFrame(DialFrame((byte)(40 + i))));
+        }
+        Assert.True(DialRanges(dialsHid) > before);
+    }
+
+    [Fact]
+    public void A_late_continuation_reply_to_its_own_write_close_does_not_mark_another_app()
+    {
+        var rig = new Rig();
+        rig.Board.LateContinuationOnCommitClose = true;
+
+        rig.Settle(Solid(Blue));
+
+        Assert.NotEmpty(OnboardWrites(rig));
+        Assert.Null(rig.Hub.SavedBlockedReason);
+        Assert.False(rig.Hub.IsAnotherAppActive);
+    }
+
+    [Fact]
+    public void Another_app_seen_while_saved_keeps_nexus_stepping_aside_after_save_is_turned_off_until_quiet()
+    {
+        var rig = new Rig();
+        var foreign = new byte[GalleonSdProtocol.WireLength];
+        foreign[2] = 0x01;
+        foreign[3] = GalleonSdProtocol.CmdGet;
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        rig.Advance(5.1);
+        rig.Board.InjectReply(foreign);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.NotEmpty(OnboardWrites(rig));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        rig.Hub.SetSavedToDevice(false, undo: false);
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        rig.Board.Writes.Clear();
+        rig.Advance(0.1);
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+        Assert.DoesNotContain("SET:02", rig.Board.Tokens());
+
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000 + 0.5);
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+        Assert.Contains($"GET:{GalleonSdProtocol.PropMode:X2}", rig.Board.Tokens());
+        Assert.Contains("SET:02", rig.Board.Tokens());
+        Assert.False(rig.Hub.IsAnotherAppActive);
+    }
+
+    [Fact]
+    public void Without_another_app_live_resumes_on_the_next_frame_after_save_is_turned_off()
+    {
+        var rig = new Rig();
+        rig.Settle(Solid(Blue));
+        Assert.False(rig.Hub.IsAnotherAppActive);
+
+        rig.Hub.SetSavedToDevice(false, undo: false);
+
+        rig.Board.Writes.Clear();
+        rig.Advance(0.1);
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+        Assert.Contains("SET:02", rig.Board.Tokens());
+        Assert.Contains("WRITE:h0", rig.Board.Tokens());
+    }
+
+    [Fact]
+    public void Another_app_seen_while_saved_steps_the_dials_aside_only_until_quiet_with_no_keyboard_mode_write()
+    {
+        var rig = new Rig();
+        var dialsHid = new FakeLampArrayHid();
+        using var dials = Dials(rig, dialsHid);
+        var foreign = new byte[GalleonSdProtocol.WireLength];
+        foreign[2] = 0x01;
+        foreign[3] = GalleonSdProtocol.CmdGet;
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        rig.Advance(5.1);
+        rig.Board.InjectReply(foreign);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.NotEmpty(OnboardWrites(rig));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        rig.Advance(1);
+        var before = DialRanges(dialsHid);
+        Assert.True(dials.WriteFrame(DialFrame(50)));
+        Assert.Equal(before, DialRanges(dialsHid));
+
+        rig.Board.Writes.Clear();
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000 + 0.5);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.False(rig.Hub.IsAnotherAppActive);
+        Assert.DoesNotContain(rig.Board.Tokens(), t => t.StartsWith("SET:", StringComparison.Ordinal) || t.StartsWith("GET:", StringComparison.Ordinal));
+
+        rig.Advance(1);
+        Assert.True(dials.WriteFrame(DialFrame(60)));
+        Assert.True(DialRanges(dialsHid) > before);
+    }
+
+    [Fact]
+    public void Turning_save_on_while_another_app_is_talking_keeps_the_dials_aside_until_quiet()
+    {
+        var rig = new Rig();
+        var dialsHid = new FakeLampArrayHid();
+        using var dials = Dials(rig, dialsHid);
+        var foreign = new byte[GalleonSdProtocol.WireLength];
+        foreign[2] = 0x01;
+        foreign[3] = GalleonSdProtocol.CmdGet;
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+        rig.Board.InjectReply(foreign);
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+        rig.Advance(1);
+        var before = DialRanges(dialsHid);
+        Assert.True(dials.WriteFrame(DialFrame(50)));
+        Assert.Equal(before, DialRanges(dialsHid));
+
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000 + 0.5);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.False(rig.Hub.IsAnotherAppActive);
+        rig.Advance(1);
+        Assert.True(dials.WriteFrame(DialFrame(60)));
+        Assert.True(DialRanges(dialsHid) > before);
+    }
+
+    [Fact]
+    public void Another_app_still_talking_while_saved_keeps_the_dials_aside()
+    {
+        var rig = new Rig();
+        var foreign = new byte[GalleonSdProtocol.WireLength];
+        foreign[2] = 0x01;
+        foreign[3] = GalleonSdProtocol.CmdGet;
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        rig.Advance(5.1);
+        rig.Board.InjectReply(foreign);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        for (var i = 0; i < 4; i++)
+        {
+            rig.Advance(2);
+            rig.Board.InjectReply(foreign);
+            rig.Hub.SetSavedToDevice(true, Solid(Blue));
+            Assert.True(rig.Hub.IsAnotherAppActive);
+        }
+    }
+
+    // ---- save still ----
+
+    private static int Transactions(Rig rig) => rig.Board.Tokens().Count(t => t == "GET:6E");
+
+    // Many dull colors a few keys each, and one bright red on more keys than any of them.
+    private static RgbColor[] AccentFrame()
+    {
+        var f = new RgbColor[GalleonSdProtocol.LedCount];
+        for (var i = 0; i < f.Length; i++) f[i] = new RgbColor((byte)(60 + ((i % 40) * 2)), (byte)(40 + (i % 13)), 30);
+        for (var i = 0; i < 8; i++) f[i * 15] = Red;
+        return f;
+    }
+
+    private static RgbColor[] Wave(int step)
+    {
+        var f = new RgbColor[GalleonSdProtocol.LedCount];
+        for (var i = 0; i < f.Length; i++) f[i] = new RgbColor((byte)((i * 9 + step * 17) % 256), (byte)((i * 5 + step * 3) % 256), (byte)(255 - ((i * 7) % 200)));
+        return f;
+    }
+
+    // Saving on with an animated effect: what the writer does once the hub reports animated.
+    private static void StreamLive(Rig rig, RgbColor[] frame, bool lookAnimates = true)
+    {
+        rig.Hub.FallBackToLive();
+        rig.Hub.NoteLiveFrame(frame, lookAnimates);
+        rig.Hub.WriteFrame(frame);
+    }
+
+    private static Rig AnimatedRig()
+    {
+        var rig = new Rig();
+        Animate(rig, 18);
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+        return rig;
+    }
+
+    [Fact]
+    public void Still_reduction_keeps_the_most_common_original_color_of_each_group_and_the_saved_colors_reduction_is_unchanged()
+    {
+        var frame = AccentFrame();
+
+        var mean = GalleonSdOnboardCodec.Quantize(frame);
+        var common = GalleonSdOnboardCodec.Quantize(frame, keepCommon: true);
+
+        Assert.Equal(GalleonSdOnboardCodec.MaxLayers, common.Count);
+        var originals = frame.ToHashSet();
+        Assert.All(common, l => Assert.Contains(l.Color, originals));
+        Assert.Contains(common, l => l.Color == Red);
+        Assert.DoesNotContain(mean, l => l.Color == Red);
+        Assert.Equal(mean.SelectMany(l => l.Keys).OrderBy(k => k), common.SelectMany(l => l.Keys).OrderBy(k => k));
+        Assert.Equal(common.Select(l => (l.Color, l.Keys)), GalleonSdOnboardCodec.Quantize(frame, keepCommon: true).Select(l => (l.Color, l.Keys)), new LayerComparer());
+
+        var few = new RgbColor[GalleonSdProtocol.LedCount];
+        for (var i = 0; i < few.Length; i++) few[i] = new RgbColor((byte)(10 + (i % 8) * 30), 20, 30);
+        Assert.Equal(GalleonSdOnboardCodec.Quantize(few).Select(l => (l.Color, l.Keys)), GalleonSdOnboardCodec.Quantize(few, keepCommon: true).Select(l => (l.Color, l.Keys)), new LayerComparer());
+    }
+
+    [Fact]
+    public void An_animated_effect_streams_live_and_writes_nothing_on_its_own()
+    {
+        var rig = AnimatedRig();
+        var before = Transactions(rig);
+        rig.Board.Modes.Clear();
+
+        for (var i = 0; i < 60; i++)
+        {
+            StreamLive(rig, Wave(i));
+            rig.Advance(1);
+        }
+
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+        Assert.Equal(before, Transactions(rig));
+        Assert.Equal("02", rig.Board.Modes[^1]);
+        Assert.Contains(GalleonSdProtocol.DirectResource, rig.Board.Written);
+    }
+
+    [Fact]
+    public void Saving_a_still_writes_the_previewed_layers_in_one_transaction_then_live_streaming_resumes()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        var before = Transactions(rig);
+
+        var capture = rig.Hub.CaptureStill(out var error);
+        Assert.Equal(GalleonStillCaptureError.None, error);
+        Assert.NotNull(capture);
+        Assert.Equal(GalleonSdOnboardCodec.Quantize(AccentFrame(), keepCommon: true).Select(l => (l.Color, l.Keys)), capture!.Layers.Select(l => (l.Color, l.Keys)), new LayerComparer());
+
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(capture.Token));
+
+        Assert.Equal(before + 1, Transactions(rig));
+        Assert.Equal("01", rig.Board.Modes[^1]);
+        var stored = rig.Record!.Owned.Select(o => Convert.FromBase64String(o.BodyB64)).ToList();
+        var expected = capture.Layers.Select(GalleonSdOnboardCodec.BuildLayerBody).ToList();
+        Assert.Equal(expected.Count, stored.Count);
+        Assert.All(expected, body => Assert.Contains(stored, b => b.SequenceEqual(body)));
+        Assert.All(rig.Record.Owned, o => Assert.True(rig.Board.Store[(ushort)o.Id].AsSpan().SequenceEqual(Convert.FromBase64String(o.BodyB64))));
+
+        for (var i = 0; i < 20; i++)
+        {
+            rig.Advance(1);
+            StreamLive(rig, Wave(i));
+        }
+        Assert.Equal(before + 1, Transactions(rig));
+        Assert.Equal("02", rig.Board.Modes[^1]);
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+    }
+
+    [Fact]
+    public void A_used_token_is_expired_and_saving_the_same_colors_again_writes_nothing()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        var first = rig.Hub.CaptureStill(out _)!;
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(first.Token));
+        var after = Transactions(rig);
+
+        Assert.Equal(GalleonStillSaveResult.Expired, rig.Hub.SaveStill(first.Token));
+        Assert.Equal(GalleonStillSaveResult.Expired, rig.Hub.SaveStill("not-a-token"));
+
+        rig.Advance(1);
+        StreamLive(rig, AccentFrame());
+        var again = rig.Hub.CaptureStill(out _)!;
+        Assert.Equal(GalleonStillSaveResult.Unchanged, rig.Hub.SaveStill(again.Token));
+        Assert.Equal(after, Transactions(rig));
+    }
+
+    [Fact]
+    public void A_second_save_while_one_is_writing_is_refused_as_busy()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        var capture = rig.Hub.CaptureStill(out _)!;
+        GalleonStillSaveResult? inner = null;
+        rig.Board.OnAnyWrite = () =>
+        {
+            if (inner is null) inner = rig.Hub.SaveStill(capture.Token);
+        };
+
+        Assert.True(rig.Hub.StillSaveInProgress == false);
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(capture.Token));
+        Assert.Equal(GalleonStillSaveResult.Busy, inner);
+        Assert.False(rig.Hub.StillSaveInProgress);
+    }
+
+    [Fact]
+    public void A_failed_still_write_reports_failure_restores_hardware_mode_and_keeps_the_animated_state()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        var capture = rig.Hub.CaptureStill(out _)!;
+        rig.Board.RefuseOpen = (res, n) => res == ListRes;
+
+        Assert.Equal(GalleonStillSaveResult.WriteFailed, rig.Hub.SaveStill(capture.Token));
+
+        Assert.Equal("01", rig.Board.Modes[^1]);
+        Assert.Equal(0, rig.Board.StrayCloses);
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+
+        rig.Board.RefuseOpen = null;
+        rig.Advance(1);
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(capture.Token));
+    }
+
+    [Fact]
+    public void A_hardware_switch_answered_after_its_window_is_waited_out_before_the_still_reads_the_active_profile()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        var capture = rig.Hub.CaptureStill(out _)!;
+        rig.Board.QuietAfterHardwareMs = 400;
+
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(capture.Token));
+
+        Assert.True(GalleonSdOnboardCodec.TryParseLayerList(rig.Board.Store[ListRes], out var refs));
+        Assert.All(rig.Record!.Owned, o => Assert.Contains((ushort)o.Id, refs));
+    }
+
+    [Fact]
+    public void A_create_the_board_answers_slowly_is_waited_for_and_the_still_is_saved()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        var capture = rig.Hub.CaptureStill(out _)!;
+        rig.Board.QuietAfterCreate = _ => 500;
+        // Log timing: a create takes the board about half a second, other steps a few tens of ms.
+        rig.Board.OnAnyWrite = () => rig.Clock += (long)((rig.Board.Writes[^1][3] == GalleonSdProtocol.CmdCreate ? 0.5 : 0.03) * Stopwatch.Frequency);
+        var start = rig.Clock;
+
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(capture.Token));
+
+        Assert.True((rig.Clock - start) / (double)Stopwatch.Frequency > 6, "the still outlasts the saved-colors budget");
+
+        Assert.Equal(capture.Layers.Count, rig.Record!.Owned.Count);
+        Assert.All(rig.Record.Owned, o => Assert.True(rig.Board.Store[(ushort)o.Id].AsSpan().SequenceEqual(Convert.FromBase64String(o.BodyB64))));
+        Assert.False(rig.Record.TailPending);
+    }
+
+    [Fact]
+    public void A_still_that_fails_after_a_good_one_keeps_the_good_one_and_removes_only_what_it_created()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(rig.Hub.CaptureStill(out _)!.Token));
+        var good = rig.Record!.Owned.ToDictionary(o => (ushort)o.Id, o => o.BodyB64);
+        var goodList = rig.Board.Store[ListRes].ToArray();
+
+        rig.Advance(1);
+        StreamLive(rig, Split(Red, Blue));
+        var second = rig.Hub.CaptureStill(out _)!;
+        var createsBefore = rig.Board.Creates;
+        rig.Board.QuietAfterCreate = n => n == createsBefore + 2 ? 2000 : 0;
+        rig.Board.Writes.Clear();
+
+        Assert.Equal(GalleonStillSaveResult.WriteFailed, rig.Hub.SaveStill(second.Token));
+
+        var attempted = rig.Board.Tokens().Where(t => t.StartsWith("CREATE:", StringComparison.Ordinal)).Select(t => Convert.ToUInt16(t[7..], 16)).ToList();
+        Assert.Equal(2, attempted.Count);
+        Assert.Equal(goodList, rig.Board.Store[ListRes]);
+        Assert.Equal(good.Keys.OrderBy(k => k), rig.Record!.Owned.Select(o => (ushort)o.Id).OrderBy(k => k));
+        Assert.All(good, g => Assert.Equal(g.Value, Convert.ToBase64String(rig.Board.Store[g.Key])));
+        Assert.All(attempted, id => Assert.False(rig.Board.Store.ContainsKey(id)));
+        Assert.Equal(0, rig.Board.DeletedWhileReferenced);
+        Assert.Equal("01", rig.Board.Modes[^1]);
+
+        rig.Board.QuietAfterCreate = null;
+        rig.Advance(2);
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(second.Token));
+        Assert.True(GalleonSdOnboardCodec.TryParseLayerList(rig.Board.Store[ListRes], out var refs));
+        Assert.DoesNotContain(refs, r => good.ContainsKey(r));
+        Assert.All(good.Keys, id => Assert.False(rig.Board.Store.ContainsKey(id)));
+        Assert.Equal(0, rig.Board.DeletedWhileReferenced);
+    }
+
+    [Fact]
+    public void A_capture_is_refused_with_no_live_frame_a_stale_one_or_an_all_off_one()
+    {
+        var rig = new Rig();
+        Assert.Null(rig.Hub.CaptureStill(out var error));
+        Assert.Equal(GalleonStillCaptureError.NotLive, error);
+
+        rig = AnimatedRig();
+        StreamLive(rig, Solid(new RgbColor(2, 1, 0)));
+        Assert.Null(rig.Hub.CaptureStill(out error));
+        Assert.Equal(GalleonStillCaptureError.AllOff, error);
+
+        StreamLive(rig, AccentFrame());
+        rig.Advance(2);
+        Assert.Null(rig.Hub.CaptureStill(out error));
+        Assert.Equal(GalleonStillCaptureError.NotLive, error);
+        Assert.Equal(0, Transactions(rig));
+    }
+
+    [Fact]
+    public void A_static_look_that_holds_still_returns_to_saved_colors_and_is_written_on_the_usual_debounce()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, Wave(1), lookAnimates: false);
+        rig.Advance(1);
+        StreamLive(rig, Solid(Blue), lookAnimates: false);
+        rig.Advance(2.9);
+        StreamLive(rig, Solid(Blue), lookAnimates: false);
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+
+        rig.Advance(0.2);
+        StreamLive(rig, Solid(Blue), lookAnimates: false);
+        Assert.Null(rig.Hub.SavedBlockedReason);
+        Assert.Equal(0, Transactions(rig));
+
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.Equal(1, Transactions(rig));
+        Assert.Equal("01", rig.Board.Modes[^1]);
+    }
+
+    [Fact]
+    public void A_capture_during_a_lock_blackout_through_the_writer_is_refused_and_the_stored_still_stays()
+    {
+        var rig = new Rig();
+        using var engine = new LightingEngine { FrameIntervalMs = 5 };
+        var provider = new GalleonSdLightingDeviceProvider(rig.Hub, rig.Store, new Np50IdentifyTracker());
+        engine.UpdateDevices(provider.BuildFrames(0).ToArray());
+        var effect = new StepEffect();
+        engine.SetEffect(effect);
+        var writer = new GalleonSdLightingFrameWriter(engine, rig.Hub, rig.Store, new Np50IdentifyTracker());
+        rig.Store.Update(s => s.Devices.SaveToDeviceLightingDevices = new List<string> { rig.Hub.Attached!.DeviceId });
+
+        for (var i = 0; i < 18; i++)
+        {
+            effect.Step++;
+            var seen = Snapshot(engine);
+            WaitFor(() => !Snapshot(engine).SequenceEqual(seen));
+            writer.Tick();
+            rig.Advance(1);
+        }
+        writer.Tick();
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+        writer.Tick();
+        Assert.Contains("02", rig.Board.Modes);
+
+        var capture = rig.Hub.CaptureStill(out var error);
+        Assert.Equal(GalleonStillCaptureError.None, error);
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(capture!.Token));
+        var owned = rig.Record!.Owned.Select(o => (ushort)o.Id).ToArray();
+        var writes = Transactions(rig);
+
+        engine.SetBlackout(true);
+        Assert.True(engine.WaitForBlackout(TimeSpan.FromSeconds(5)));
+        WaitFor(() => !Lit(engine));
+        for (var i = 0; i < 3; i++)
+        {
+            writer.Tick();
+            rig.Advance(1);
+        }
+        writer.Tick();
+
+        Assert.Null(rig.Hub.CaptureStill(out error));
+        Assert.Equal(GalleonStillCaptureError.NotLive, error);
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+        Assert.Equal(writes, Transactions(rig));
+        Assert.All(owned, id => Assert.True(rig.Board.Store.ContainsKey(id)));
+    }
+
+    [Fact]
+    public void A_known_animated_look_streams_live_on_the_first_tick_and_stays_live_when_it_pauses()
+    {
+        var rig = new Rig();
+        using var engine = new LightingEngine { FrameIntervalMs = 5 };
+        var provider = new GalleonSdLightingDeviceProvider(rig.Hub, rig.Store, new Np50IdentifyTracker());
+        engine.UpdateDevices(provider.BuildFrames(0).ToArray());
+        var effect = new StepEffect("plasma");
+        engine.SetEffect(effect);
+        var writer = new GalleonSdLightingFrameWriter(engine, rig.Hub, rig.Store, new Np50IdentifyTracker());
+        rig.Store.Update(s => s.Devices.SaveToDeviceLightingDevices = new List<string> { rig.Hub.Attached!.DeviceId });
+        WaitFor(() => Lit(engine));
+
+        writer.Tick();
+
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+        Assert.Equal("02", rig.Board.Modes[^1]);
+        for (var i = 0; i < 20; i++)
+        {
+            writer.Tick();
+            rig.Advance(1);
+        }
+        writer.Tick();
+
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+        Assert.Equal("02", rig.Board.Modes[^1]);
+        Assert.Equal(0, Transactions(rig));
+    }
+
+    private static byte[] Snapshot(LightingEngine engine) => engine.Devices.SelectMany(d => d.LedBytes.ToArray()).ToArray();
+
+    private sealed class StepEffect : IEffect
+    {
+        public StepEffect(string name = "step") => Name = name;
+        public volatile int Step;
+        public string Name { get; }
+        public void RenderFrame(CanvasBuffer canvas, double tickMs) => canvas.Fill((byte)(40 + (Step * 23 % 200)), (byte)(Step * 11 % 256), 200);
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public void A_paused_animated_look_keeps_streaming_live_and_never_overwrites_the_still()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(rig.Hub.CaptureStill(out _)!.Token));
+        var after = Transactions(rig);
+
+        foreach (var paused in new[] { Solid(new RgbColor(0, 0, 0)), Solid(Blue) })
+        {
+            for (var i = 0; i < 30; i++)
+            {
+                StreamLive(rig, paused);
+                rig.Advance(1);
+            }
+        }
+
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+        Assert.Equal(after, Transactions(rig));
+    }
+
+    [Fact]
+    public void A_save_after_the_look_turned_static_is_refused_and_writes_nothing()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        var capture = rig.Hub.CaptureStill(out _)!;
+        rig.Hub.EndAnimated();
+
+        Assert.Equal(GalleonStillSaveResult.NotLive, rig.Hub.SaveStill(capture.Token));
+        Assert.Equal(0, Transactions(rig));
+    }
+
+    [Fact]
+    public void Unplugging_forgets_the_preview()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        var capture = rig.Hub.CaptureStill(out _)!;
+
+        rig.Hub.Reconcile(false);
+        rig.Hub.Reconcile(true);
+        rig.Hub.MarkAnimated();
+
+        Assert.NotEqual(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(capture.Token));
+        Assert.Equal(0, Transactions(rig));
+    }
+
+    [Fact]
+    public void Turning_saving_off_undoes_a_still_saved_when_saving_began_straight_into_a_live_look()
+    {
+        var rig = new Rig();
+        rig.Hub.SetSavedToDevice(false);
+        rig.Hub.MarkAnimated();
+        StreamLive(rig, AccentFrame());
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(rig.Hub.CaptureStill(out _)!.Token));
+        var owned = rig.Record!.Owned.Select(o => (ushort)o.Id).ToArray();
+        Assert.NotEmpty(owned);
+
+        rig.Advance(1);
+        rig.Hub.SetSavedToDevice(false);
+
+        Assert.All(owned, id => Assert.False(rig.Board.Store.ContainsKey(id)));
+        Assert.Empty(rig.Record!.Owned);
+
+        rig.Hub.MarkAnimated();
+        StreamLive(rig, AccentFrame());
+        Assert.Equal(GalleonStillSaveResult.Saved, rig.Hub.SaveStill(rig.Hub.CaptureStill(out _)!.Token));
+        Assert.NotEmpty(rig.Record!.Owned);
+    }
+
+    [Fact]
+    public void Only_the_keyboard_card_offers_a_still()
+    {
+        var store = new InMemoryConfigStore();
+        var rig = new Rig();
+        var cards = GalleonSdLightingDeviceProvider.BuildCards(rig.Hub.Attached!, store.Load());
+        Assert.All(cards, c => Assert.True(c.SaveStillSupported));
+        Assert.True(GalleonSdLightingDeviceProvider.IsKeyboardId(rig.Hub.Attached!.DeviceId));
+        Assert.False(GalleonSdLightingDeviceProvider.IsKeyboardId(GalleonSdProtocol.DialsDeviceIdPrefix + "SN1"));
+        Assert.False(GalleonSdLightingDeviceProvider.IsKeyboardId("corsair-link:abc"));
+        Assert.False(new Nexus.Service.Models.Devices.LightingDevice().SaveStillSupported);
+    }
+
+    [Fact]
+    public void The_preview_lists_every_key_with_its_live_and_saved_color()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, AccentFrame());
+        var capture = rig.Hub.CaptureStill(out _)!;
+
+        var preview = GalleonSdLightingDeviceProvider.BuildStillPreview(capture);
+
+        Assert.Equal(capture.Token, preview.Token);
+        Assert.Equal(GalleonSdProtocol.KeyIds.Length, preview.Keys!.Count);
+        Assert.Equal(capture.Layers.Count, preview.Colors!.Count);
+        Assert.Equal("#ff0000", preview.Keys[0].Live);
+        Assert.Equal("#ff0000", preview.Keys[0].Saved);
+        Assert.All(preview.Keys, k => Assert.Contains(k.Saved, preview.Colors));
     }
 }

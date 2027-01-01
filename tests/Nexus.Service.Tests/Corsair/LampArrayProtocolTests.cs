@@ -71,6 +71,20 @@ public class LampArrayProtocolTests
     }
 
     [Fact]
+    public void Control_report_parses_zero_and_one_and_rejects_invalid_replies()
+    {
+        Assert.True(LampArrayProtocol.TryParseControl(new byte[] { 6, 0 }, 6, out var off));
+        Assert.False(off);
+        Assert.True(LampArrayProtocol.TryParseControl(new byte[] { 6, 1 }, 6, out var on));
+        Assert.True(on);
+
+        Assert.False(LampArrayProtocol.TryParseControl(new byte[] { 6 }, 6, out _));
+        Assert.False(LampArrayProtocol.TryParseControl(new byte[] { 7, 1 }, 6, out _));
+        Assert.False(LampArrayProtocol.TryParseControl(new byte[] { 6, 2 }, 6, out _));
+        Assert.False(LampArrayProtocol.TryParseControl(new byte[] { 6, 0xFF }, 6, out _));
+    }
+
+    [Fact]
     public void Attributes_and_lamp_reports_parse_and_short_ones_do_not()
     {
         var attr = new byte[LampArrayProtocol.AttributesBytes];

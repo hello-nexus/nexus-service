@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
@@ -97,13 +98,37 @@ public sealed class GalleonSdLightingFrameWriter : IHostedService, IDisposable
         // Onboard writes cannot run (foreign host, gave up, cap): stream live instead of leaving the board on its own defaults.
         // A write-cap block ends by itself once the transaction window frees; saved mode resumes then.
         if (wanted && _hub.SavedBlockedReason == GalleonSdHub.SavedBlockedWriteCap) _hub.TryClearWriteCap();
-        var blocked = wanted && _hub.SavedBlockedReason is not null;
+        var reason = _hub.SavedBlockedReason;
+        var blocked = wanted && reason is not null && reason != GalleonSdHub.SavedBlockedAnimated;
         if (blocked)
         {
-            NoteSaved(false, $"blocked: {_hub.SavedBlockedReason}");
+            NoteSaved(false, $"blocked: {reason}");
             _hub.FallBackToLive();
         }
-        var saved = wanted && !blocked;
+        var structure = GalleonSdLightingDeviceProvider.BuildStructure(unit);
+        var zones = ZoneResolution.Resolve(structure, settings);
+        var uncontrolled = settings.Devices.UncontrolledLightingDevices;
+
+        // An animated look streams live; the keyboard keeps the still the user saved for when Nexus is not driving it.
+        var noEffect = _engine.CurrentEffectName == "none" || _engine.Devices.Length == 0;
+        var lookAnimates = wanted && !blocked && !noEffect && LookAnimates(zones, settings, uncontrolled);
+        if (lookAnimates && reason is null)
+        {
+            _hub.MarkAnimated();
+            reason = _hub.SavedBlockedReason;
+        }
+        var animated = wanted && reason == GalleonSdHub.SavedBlockedAnimated;
+        if (animated && noEffect)
+        {
+            _hub.EndAnimated();
+            animated = false;
+        }
+        if (animated)
+        {
+            NoteSaved(false, "animated: streaming live");
+            _hub.FallBackToLive();
+        }
+        var saved = wanted && !blocked && !animated;
 
         if (!saved && _engine.CurrentEffectName == "none")
         {
@@ -118,9 +143,6 @@ public sealed class GalleonSdLightingFrameWriter : IHostedService, IDisposable
         var devices = _engine.Devices;
         if (!saved && devices.Length == 0) return;
 
-        var structure = GalleonSdLightingDeviceProvider.BuildStructure(unit);
-        var zones = ZoneResolution.Resolve(structure, settings);
-        var uncontrolled = settings.Devices.UncontrolledLightingDevices;
         if (ZoneResolution.IsFullyUncontrolled(zones, uncontrolled))
         {
             _wasStreaming = false;
@@ -132,11 +154,12 @@ public sealed class GalleonSdLightingFrameWriter : IHostedService, IDisposable
 
         // Saved to the keyboard: the board stays in hardware mode and no live frame is sent. The composed frame
         // goes to the hub, which writes it into onboard layers once it holds still. No effect means no frame, so
-        // whatever the keyboard already holds is left alone.
+        // whatever the keyboard already holds is left alone. A lock or sleep blackout (fade, hold and wake ramp) is
+        // not a frame to save: a settled black frame would delete every Nexus layer.
         if (saved)
         {
             _wasStreaming = false;
-            var frame = _engine.CurrentEffectName != "none" && devices.Length > 0
+            var frame = !_engine.Blackout && _engine.CurrentEffectName != "none" && devices.Length > 0
                 ? Compose(structure, zones, devices, settings, uncontrolled)
                 : null;
             NoteSaved(true, "setting on");
@@ -146,7 +169,29 @@ public sealed class GalleonSdLightingFrameWriter : IHostedService, IDisposable
         _wasStreaming = true;
 
         var live = Compose(structure, zones, devices, settings, uncontrolled);
-        if (live is not null) _hub.WriteFrame(live);
+        if (live is null) return;
+        // A blackout frame is neither a still to offer nor a sign the effect stopped.
+        if (animated && !_engine.Blackout) _hub.NoteLiveFrame(live, lookAnimates);
+        _hub.WriteFrame(live);
+    }
+
+    // A pinned zone follows its pin's kind, the others the global effect; a paused animated look still counts.
+    private bool LookAnimates(IReadOnlyList<ResolvedZone> zones, NexusSettings settings, IReadOnlyList<string> uncontrolled)
+    {
+        var pins = _engine.Pins;
+        var global = _engine.CurrentEffectName;
+        var globalAnimates = global is "screen" or "media" || DevicePinTracker.IsAnimateEffect(global);
+        foreach (var zone in zones)
+        {
+            if (settings.Devices.DisabledLightingDevices.Contains(zone.Id) || uncontrolled.Contains(zone.Id)) continue;
+            if (pins is not null && pins.TryGet(zone.Id, out var pin))
+            {
+                if (pin.Kind != DevicePinKinds.Static) return true;
+                continue;
+            }
+            if (globalAnimates) return true;
+        }
+        return false;
     }
 
     private void NoteSaved(bool saved, string cause)

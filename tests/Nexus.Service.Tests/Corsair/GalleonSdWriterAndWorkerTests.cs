@@ -81,9 +81,14 @@ public class GalleonSdWriterAndWorkerTests
         public GalleonSdHub Hub { get; }
         public GalleonSdLightingFrameWriter Writer { get; }
 
+        /// <summary>Added to the real clock, so the debounce can be skipped while silent reads still time out.</summary>
+        public long Offset { get; set; }
+
+        public void Advance(double seconds) => Offset += (long)(seconds * System.Diagnostics.Stopwatch.Frequency);
+
         public KeyboardRig(FeatureGates? gates = null)
         {
-            Hub = new GalleonSdHub(Hid, matchOnLinux: true);
+            Hub = new GalleonSdHub(Hid, () => System.Diagnostics.Stopwatch.GetTimestamp() + Offset, matchOnLinux: true);
             Hub.Reconcile(true);
             var provider = new GalleonSdLightingDeviceProvider(Hub, Store, new Np50IdentifyTracker());
             Light(Engine, provider);
@@ -206,6 +211,31 @@ public class GalleonSdWriterAndWorkerTests
         rig.Writer.Tick();
 
         Assert.Equal(GalleonSdProtocol.ModeHardware, Commands(rig.Hid.Device, GalleonSdProtocol.CmdSet).Last()[6]);
+        rig.Hub.Dispose();
+    }
+
+    [Fact]
+    public void The_animated_reason_streams_live_with_saving_still_on()
+    {
+        var rig = new KeyboardRig();
+        rig.Engine.SetEffect(new PaintEffect());
+        rig.Store.Update(s => s.Devices.SaveToDeviceLightingDevices = new List<string> { rig.Hub.Attached!.DeviceId });
+        rig.Writer.Tick();
+        for (var i = 0; i < 18; i++)
+        {
+            rig.Hub.SetSavedToDevice(true, Enumerable.Repeat(new RgbColor((byte)(i % 2 * 255), 0, 0), GalleonSdProtocol.LedCount).ToArray());
+            rig.Advance(1);
+        }
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+
+        Assert.Empty(Commands(rig.Hid.Device, GalleonSdProtocol.CmdBlockFirst));
+
+        rig.Writer.Tick();
+
+        Assert.NotEmpty(Commands(rig.Hid.Device, GalleonSdProtocol.CmdBlockFirst));
+        Assert.Equal(GalleonSdProtocol.ModeSoftware, Commands(rig.Hid.Device, GalleonSdProtocol.CmdSet).Last()[6]);
+        Assert.Equal(GalleonSdHub.SavedBlockedAnimated, rig.Hub.SavedBlockedReason);
+        Assert.Contains(rig.Hub.Attached!.DeviceId, rig.Store.Load().Devices.SaveToDeviceLightingDevices);
         rig.Hub.Dispose();
     }
 
