@@ -469,6 +469,69 @@ public class GalleonSdHubTests
         Assert.Equal(3, Commands(hid.Device, GalleonSdProtocol.CmdSet).Count());
     }
 
+    // Another app keeps reporting and taking the board back into hardware mode; returns the seconds at which Nexus wrote software mode.
+    private List<int> RunHandBackLoop(GalleonSdHub hub, ScriptedHid hid, int seconds)
+    {
+        var retakes = new List<int>();
+        for (var s = 1; s <= seconds; s++)
+        {
+            if (s % 10 == 1) hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
+            var before = Commands(hid.Device, GalleonSdProtocol.CmdSet).Count();
+            _clock += System.Diagnostics.Stopwatch.Frequency;
+            hub.WriteFrame(Frame);
+            if (Commands(hid.Device, GalleonSdProtocol.CmdSet).Count() > before) retakes.Add(s);
+        }
+        return retakes;
+    }
+
+    [Fact]
+    public void A_persistent_hand_back_loop_is_retaken_at_a_growing_gap_until_resume_resets_it()
+    {
+        _clock = 24_800_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hid.Device.OnWrite = w => w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode
+            ? ModeReply(GalleonSdProtocol.ModeHardware)
+            : null;
+        hub.WriteFrame(Frame);
+
+        var retakes = RunHandBackLoop(hub, hid, 6 * 3600);
+
+        var gaps = retakes.Zip(retakes.Skip(1), (a, b) => b - a).ToList();
+        for (var i = 0; i < gaps.Count; i++)
+        {
+            Assert.True(gaps[i] >= Math.Min(3600, 30 << Math.Min(i, 7)), $"gap {i} was {gaps[i]}s");
+        }
+        Assert.True(retakes.Count <= 13);
+
+        hub.OnSystemResumed();
+        var after = RunHandBackLoop(hub, hid, 120);
+        Assert.True(after.Count >= 2);
+        Assert.InRange(after[1] - after[0], 30, 40);
+    }
+
+    [Fact]
+    public void Falling_back_from_saved_mode_drops_a_grown_hand_back_gap()
+    {
+        _clock = 24_900_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hid.Device.OnWrite = w => w[3] == GalleonSdProtocol.CmdGet && w[4] == GalleonSdProtocol.PropMode
+            ? ModeReply(GalleonSdProtocol.ModeHardware)
+            : null;
+        hub.WriteFrame(Frame);
+        RunHandBackLoop(hub, hid, 1000);
+        hub.SetSavedToDevice(true);
+
+        hub.FallBackToLive();
+
+        var retakes = RunHandBackLoop(hub, hid, 120);
+        Assert.True(retakes.Count >= 2);
+        Assert.InRange(retakes[^1] - retakes[^2], 30, 70);
+    }
+
     [Fact]
     public void Another_app_present_while_the_board_stays_in_software_mode_costs_a_readback_not_a_mode_write()
     {
@@ -557,6 +620,28 @@ public class GalleonSdHubTests
 
         Assert.Equal(1, Commands(hid.Device, GalleonSdProtocol.CmdGet).Count(w => w[4] == GalleonSdProtocol.PropMode));
         Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        Assert.Equal(framesBefore + 1, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
+    }
+
+    [Fact]
+    public void Releasing_to_hardware_ends_another_apps_episode_so_the_dials_resume()
+    {
+        _clock = 24_700_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hub.WriteFrame(Frame);
+        hid.Device.Replies.Enqueue(ForeignReport(GalleonSdProtocol.CmdGet));
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(1, 1, 1), GalleonSdProtocol.LedCount).ToArray());
+        Assert.True(hub.IsAnotherAppActive);
+
+        hub.ReleaseToHardware();
+
+        Assert.False(hub.IsAnotherAppActive);
+        var framesBefore = Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count();
+        _clock += System.Diagnostics.Stopwatch.Frequency;
+        hub.WriteFrame(Frame);
         Assert.Equal(framesBefore + 1, Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst).Count());
     }
 
