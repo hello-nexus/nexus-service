@@ -303,6 +303,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         _hub.OnTopicFirstSubscriber += OnStreamDeckTilesFirstSubscriber;
         _sessionLock?.LockChanged += OnSessionLockChanged;
         _keyRenderer.PosterReady += OnPosterReady;
+        _keyRenderer.NumLock?.Changed += OnNumLockChanged;
         _uiLanguage = ServiceText.Resolve(_store.Load().Theme.Language);
         _store.OnChanged += OnSettingsChanged;
     }
@@ -669,6 +670,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
             ApplySleepAfterIdle();
             RefreshMonitoringKeys();
             RefreshWeatherKeys();
+            RefreshNumLockKeys();
             RefreshDialSegments();
             PublishGalleonRingModeLocked();
             wantFps = _monitoringFpsDemandThisTick;
@@ -1657,12 +1659,13 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         var deck = _store.Load().StreamDeck.Decks.TryGetValue(serial, out var d) ? d : null;
         var latchKey = BuildLatchKey(serial, folderPath, slotIndex);
         var isToggleOn = slot.Action?.Type == "toggle" && _executor.IsToggleOn(slot.Action.State, latchKey);
-        var bytes = _keyRenderer.Render(slot, isToggleOn, surface.Model, deck?.Orientation ?? 0);
+        var numLock = _keyRenderer.NumLockFor(slot);
+        var bytes = _keyRenderer.Render(slot, isToggleOn, surface.Model, deck?.Orientation ?? 0, selected: false, numLock);
         if (bytes is null)
         {
             return;
         }
-        var hash = Nexus.Service.Rendering.DeckKeyRenderer.ComputeContentHash(slot, isToggleOn);
+        var hash = $"{Nexus.Service.Rendering.DeckKeyRenderer.ComputeContentHash(slot, isToggleOn)}|{numLock}";
 
         var pressed = GetOrRenderPressedVariant(hash, bytes, surface.Model);
         if (pressed is not null)
@@ -1932,6 +1935,76 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
             Page = page;
             SlotPath = slotPath;
             TileKey = tileKey;
+        }
+    }
+
+    /// <summary>The Num Lock state the shown Num Lock keys were last repainted for. Guarded by _lock.</summary>
+    private bool? _numLockPainted;
+
+    private void OnNumLockChanged()
+    {
+        lock (_lock)
+        {
+            RefreshNumLockKeys();
+        }
+    }
+
+    /// <summary>Reads Num Lock only while a Num Lock key is shown on an awake deck, and repaints those keys when the reading moves.</summary>
+    private void RefreshNumLockKeys()
+    {
+        var numLock = _keyRenderer.NumLock;
+        if (numLock is null)
+        {
+            return;
+        }
+        var settings = _store.Load().StreamDeck;
+        var shown = new List<(IStreamDeckSurface Surface, int Key, DeckSlot Slot, int Orientation, int Page, string SlotPath)>();
+        foreach (var surface in _surfaces.Values)
+        {
+            if (!surface.IsConnected || !surface.Model.HasKeyDisplays || (_asleep.TryGetValue(surface.Serial, out var asleep) && asleep) || IsRecentAppsMode(surface.Serial))
+            {
+                continue;
+            }
+            settings.Decks.TryGetValue(surface.Serial, out var deck);
+            var config = DeckInstanceResolver.ResolveFittedConfig(
+                settings, DeckInstanceResolver.PhysicalInstanceId(surface.Serial), surface.Model.Columns, surface.Model.Rows, DeckTargetKind.Physical, surface.Model.HasKeyDisplays, PageKeysOffFor(settings, surface.Serial, surface.Model));
+            var page = ClampCurrentPageLocked(surface.Serial, config);
+            var folderPath = _folderPathsBySerial.TryGetValue(surface.Serial, out var fp) ? fp : new List<int>();
+            var view = DeckConfigNavigation.ResolveView(config, page, folderPath);
+            if (view is null)
+            {
+                continue;
+            }
+            var inFolder = folderPath.Count > 0;
+            for (var key = inFolder ? 1 : 0; key < surface.Model.KeyCount; key++)
+            {
+                var slotIndex = inFolder ? key - 1 : key;
+                if (slotIndex < view.Count && Nexus.Service.Rendering.DeckKeyRenderer.IsNumLockFace(view[slotIndex]))
+                {
+                    shown.Add((surface, key, view[slotIndex], deck?.Orientation ?? 0, page, DeckConfigNavigation.BuildSlotPath(folderPath, slotIndex)));
+                }
+            }
+        }
+
+        numLock.SetDemand(shown.Count > 0);
+        var current = numLock.Current;
+        if (shown.Count == 0 || current == _numLockPainted)
+        {
+            return;
+        }
+        _numLockPainted = current;
+        foreach (var (surface, key, slot, orientation, page, slotPath) in shown)
+        {
+            if (IsKeyHeld(surface.Serial, key))
+            {
+                continue;
+            }
+            var render = _keyRenderer.RenderWithPreview(slot, isToggleOn: false, surface.Model, orientation);
+            if (render.Wire is not null)
+            {
+                surface.SetKeyImage(key, render.Wire);
+                BroadcastPreviewTile(surface.Serial, page, slotPath, render.PreviewJpeg);
+            }
         }
     }
 
@@ -3402,6 +3475,8 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         _hub.OnTopicFirstSubscriber -= OnStreamDeckTilesFirstSubscriber;
         _sessionLock?.LockChanged -= OnSessionLockChanged;
         _keyRenderer.PosterReady -= OnPosterReady;
+        _keyRenderer.NumLock?.Changed -= OnNumLockChanged;
+        _keyRenderer.NumLock?.SetDemand(false);
         _store.OnChanged -= OnSettingsChanged;
         DisconnectAll();
         // A host stop that is not a process exit leaves IFpsProvider holding

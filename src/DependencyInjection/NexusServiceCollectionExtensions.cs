@@ -2959,6 +2959,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Panel.PanelDeviceRemover>();
         services.AddSingleton<Nexus.Service.Deck.DeckImageStore>();
         services.AddSingleton<Nexus.Service.Deck.ISiteIconResolver, Nexus.Service.Deck.SiteIconResolver>();
+        services.AddSingleton(sp => new Nexus.Service.Deck.NumLockState(NumLockReader(sp)));
         services.AddSingleton<Nexus.Service.Rendering.DeckKeyRenderer>();
         services.AddSingleton<Nexus.Service.Gallery.GalleryLibrary>();
         services.AddSingleton<Nexus.Service.Gallery.GalleryResizeCache>();
@@ -3713,4 +3714,16 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<Nexus.Service.Peripherals.LianLiWireless.Slv3LcdSensorReader>(),
             sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
             sp.GetRequiredService<Nexus.Service.Devices.DeviceControlGate>());
+
+    /// <summary>How this host reads Num Lock for deck keys: the Windows user-session helper (the service's Session 0 has no keyboard state of its own), the keyboard LEDs on Linux, none on macOS, which has no Num Lock.</summary>
+    private static Func<CancellationToken, Task<bool?>>? NumLockReader(IServiceProvider sp)
+    {
+#if WINDOWS
+        return new Nexus.Service.Helper.Domains.HelperNumLockReader(sp.GetService<Nexus.Service.Helper.HelperRegistry>()).ReadAsync;
+#elif LINUX
+        return _ => Task.FromResult(Nexus.Service.Deck.NumLockState.ReadLinuxLeds());
+#else
+        return null;
+#endif
+    }
 }

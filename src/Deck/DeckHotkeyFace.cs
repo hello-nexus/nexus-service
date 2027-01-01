@@ -123,6 +123,9 @@ public static class DeckHotkeyFace
         return (labels, keyText);
     }
 
+    /// <summary>True for a lone Num Lock combo, the face that shows the live Num Lock state; a combo with modifiers keeps its text face.</summary>
+    public static bool IsNumLock(string? combo) => string.Equals(combo?.Trim(), "numlock", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Lines and font sizes (fractions of the key's side) that fit the face in the key at the web --leading-tight line height; matches nexus-web hotkeyFaceLayout.</summary>
     public static (IReadOnlyList<string> Mods, IReadOnlyList<string> Key, float ModsSize, float KeySize) Layout(IReadOnlyList<string> mods, string key)
     {

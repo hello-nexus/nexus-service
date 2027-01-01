@@ -28,6 +28,9 @@ public sealed class HelperHandlerRegistry
     /// </summary>
     public void Register(string type, Handler handler) => _handlers[type] = handler;
 
+    /// <summary>The error prefix of a command this helper has no handler for; an older helper answers a newer command with it.</summary>
+    public const string UnknownTypeError = "unknown type";
+
     /// <summary>
     /// Find and invoke the handler for an envelope, or return an
     /// <c>"unknown type"</c> failure so the caller's RPC awaiter unblocks.
@@ -37,7 +40,7 @@ public sealed class HelperHandlerRegistry
     public async Task<HelperResult> DispatchAsync(HelperEnvelope env, CancellationToken ct)
     {
         if (!_handlers.TryGetValue(env.Type, out var handler))
-            return HelperResult.Fail(env.Id, $"unknown type {env.Type}");
+            return HelperResult.Fail(env.Id, $"{UnknownTypeError} {env.Type}");
         try { return await handler(env, ct).ConfigureAwait(false); }
         catch (Exception ex) { return HelperResult.Fail(env.Id, ex.Message); }
     }

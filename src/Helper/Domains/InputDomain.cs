@@ -8,6 +8,8 @@ using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Helper.Domains;
 
+public sealed class NumLockRequest { }
+
 /// <summary>
 /// Service-to-helper keystroke injection. The service runs LocalSystem in
 /// Session 0, where SendInput has no interactive desktop to inject into, so
@@ -20,6 +22,30 @@ public static class InputCommands
 {
     public const string SendKeysType = "input.sendKeys";
     public const string InjectTouchType = "input.touch";
+    public const string NumLockType = "input.numLock";
+
+    /// <summary>One helper's Num Lock toggle; Unsupported when that helper is older than this command.</summary>
+    public static async Task<(bool? On, bool Unsupported)> ReadNumLockAsync(HelperConnection conn, CancellationToken ct = default)
+    {
+        var result = await conn.SendCommandAsync(
+            NumLockType,
+            new NumLockRequest(),
+            AppJsonContext.Default.NumLockRequest,
+            timeoutMs: 1000,
+            ct: ct).ConfigureAwait(false);
+        if (!result.Ok || result.Payload is null)
+        {
+            return (null, result.Error?.StartsWith(HelperHandlerRegistry.UnknownTypeError, System.StringComparison.Ordinal) == true);
+        }
+        try
+        {
+            return (JsonSerializer.Deserialize(result.Payload.Value, AppJsonContext.Default.BoolResult)?.Value, false);
+        }
+        catch (JsonException)
+        {
+            return (null, false);
+        }
+    }
 
     /// <summary>
     /// Blocks until the helper has injected, so contacts reach Windows in order. Goes to the
@@ -62,6 +88,35 @@ public static class InputCommands
     }
 }
 
+/// <summary>The deck's Num Lock reader on Windows: the console session's helper, remembering one too old to answer until a new helper connects.</summary>
+public sealed class HelperNumLockReader
+{
+    private readonly HelperRegistry? _registry;
+    private HelperConnection? _unsupported;
+
+    public HelperNumLockReader(HelperRegistry? registry) { _registry = registry; }
+
+    public async Task<bool?> ReadAsync(CancellationToken ct)
+    {
+        var conn = _registry?.GetForConsoleOrAny();
+        if (conn is null)
+        {
+            // An interactive (non-service) run shares the user's session.
+            return System.Environment.UserInteractive ? Nexus.Service.Platform.Windows.NumLockKey.IsOn() : null;
+        }
+        if (ReferenceEquals(conn, Volatile.Read(ref _unsupported)))
+        {
+            return null;
+        }
+        var (on, unsupported) = await InputCommands.ReadNumLockAsync(conn, ct).ConfigureAwait(false);
+        if (unsupported)
+        {
+            Volatile.Write(ref _unsupported, conn);
+        }
+        return on;
+    }
+}
+
 [SupportedOSPlatform("windows")]
 public sealed class InputHandler
 {
@@ -81,6 +136,12 @@ public sealed class InputHandler
             }
             return Task.FromResult(ok ? env.Ok() : HelperResult.Fail(env.Id, "send keys failed"));
         });
+        registry.Register(InputCommands.NumLockType, (env, _) => Task.FromResult(new HelperResult
+        {
+            Id = env.Id ?? "",
+            Ok = true,
+            Payload = JsonSerializer.SerializeToElement(new BoolResult { Value = Nexus.Service.Platform.Windows.NumLockKey.IsOn() }, AppJsonContext.Default.BoolResult),
+        }));
         registry.Register(InputCommands.InjectTouchType, (env, _) =>
         {
             var body = env.Payload is null

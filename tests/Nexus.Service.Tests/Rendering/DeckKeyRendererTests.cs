@@ -121,6 +121,36 @@ public sealed class DeckKeyRendererTests : IDisposable
     }
 
     [Fact]
+    public void Render_NumLockKey_ShowsTheLiveStateAsALock()
+    {
+        var state = new NumLockState(null);
+        var renderer = new DeckKeyRenderer(new DeckImageStore(_imagesDir), new NullShortcutsProvider(), new NullProcessIconProvider(), state);
+        var text = _renderer.Render(Hotkey("numlock"), false, Mk2, 0);
+
+        Assert.Equal(text, renderer.Render(Hotkey("numlock"), false, Mk2, 0));
+        state.Publish(true);
+        var locked = renderer.Render(Hotkey("numlock"), false, Mk2, 0);
+        state.Publish(false);
+        var unlocked = renderer.Render(Hotkey("numlock"), false, Mk2, 0);
+
+        Assert.Equal(_renderer.Render(Hotkey("numlock", new DeckIcon { Kind = "lucide", Value = "Lock" }), false, Mk2, 0), locked);
+        Assert.Equal(_renderer.Render(Hotkey("numlock", new DeckIcon { Kind = "lucide", Value = "LockOpen" }), false, Mk2, 0), unlocked);
+        Assert.NotEqual(locked, unlocked);
+    }
+
+    [Fact]
+    public void Render_NumLockWithModifiersOrAUserIcon_KeepsItsFace()
+    {
+        var state = new NumLockState(null);
+        state.Publish(true);
+        var renderer = new DeckKeyRenderer(new DeckImageStore(_imagesDir), new NullShortcutsProvider(), new NullProcessIconProvider(), state);
+        var star = new DeckIcon { Kind = "lucide", Value = "Star" };
+
+        Assert.Equal(_renderer.Render(Hotkey("shift+numlock"), false, Mk2, 0), renderer.Render(Hotkey("shift+numlock"), false, Mk2, 0));
+        Assert.Equal(_renderer.Render(Hotkey("numlock", star), false, Mk2, 0), renderer.Render(Hotkey("numlock", star), false, Mk2, 0));
+    }
+
+    [Fact]
     public void Render_HotkeyWithAUserIcon_KeepsThatIcon()
     {
         var star = new DeckIcon { Kind = "lucide", Value = "Star" };
