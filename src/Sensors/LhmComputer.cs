@@ -461,8 +461,8 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     /// <inheritdoc />
     public bool SpdActive => _spdActive;
 
-    /// <summary>Stops RAM detection for the rest of the process without waiting for it, so its thread lets go of the SMBus lock well before the process ends.</summary>
-    public static void StopDetection() => LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(TimeSpan.Zero);
+    /// <summary>Stops RAM detection for the rest of the process without waiting for it, so its thread lets go of the SMBus lock well before the process ends. True when detection no longer owns the lock and cannot take it again; false while a pass or a wait for the lock is in progress.</summary>
+    public static bool StopDetection() => LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(TimeSpan.Zero);
 
     /// <inheritdoc />
     public void FenceWalks()

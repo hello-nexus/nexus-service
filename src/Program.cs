@@ -1135,7 +1135,9 @@ static void FastServiceShutdown(WebApplication app)
     Nexus.Service.Platform.SmbusKillGate.Shared.BeginShutdown();
     // Called directly, not queued: a busy thread pool, or a hanging light or fan, must not keep RAM detection on the
     // SMBus lock until the process ends.
-    try { Nexus.Service.Sensors.LhmComputer.StopDetection(); } catch { }
+    bool? detectionOffBus = null;
+    try { detectionOffBus = Nexus.Service.Sensors.LhmComputer.StopDetection(); } catch { }
+    var detectionStopMs = sw.ElapsedMilliseconds;
     // Started before any other teardown work and on its own thread: the lights-off
     // is the one item the OS-shutdown race is lost on, so it must not queue behind
     // the synchronous setup below or the thread pool's other teardown tasks. Only
@@ -1147,6 +1149,8 @@ static void FastServiceShutdown(WebApplication app)
             try { sp.GetService<Nexus.Service.Lighting.SleepBlackoutCoordinator>()?.OnHostShutdown(); } catch { }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
         : Task.CompletedTask;
+    var detectionState = detectionOffBus switch { true => "off the bus", false => "reading or waiting for the bus", null => "stop failed" };
+    Console.Error.WriteLine($"[shutdown] RAM detection told to stop at {detectionStopMs}ms ({detectionState})");
     Nexus.Service.Lifecycle.UserHelperBootstrapper.NoteServiceStopping();
     Nexus.Service.Cooling.AdlxInitGuard.Stop(Nexus.Service.Persistence.NexusDataPaths.NexusRoot());
     // Awaited past the cap below (it bounds itself): a refresh token the server

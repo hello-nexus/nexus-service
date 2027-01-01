@@ -114,7 +114,7 @@ public class QSeriesShutdownBudgetTests
     public void Shutdown_stops_ram_detection_before_any_queued_work()
     {
         var body = FastServiceShutdownBody();
-        const string Stop = "\n    try { Nexus.Service.Sensors.LhmComputer.StopDetection(); } catch { }";
+        const string Stop = "\n    try { detectionOffBus = Nexus.Service.Sensors.LhmComputer.StopDetection(); } catch { }";
         var stop = body.IndexOf(Stop, StringComparison.Ordinal);
         Assert.True(stop >= 0, "StopDetection not called in FastServiceShutdown");
 
