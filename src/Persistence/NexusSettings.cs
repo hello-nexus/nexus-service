@@ -2754,7 +2754,7 @@ public sealed class DeckPreset : IAppBoundPreset
     IReadOnlyList<PresetAppBinding>? IAppBoundPreset.Apps => Apps;
 }
 
-/// <summary>One deck instance's mode + active preset. Keyed "streamdeck:&lt;serial&gt;" (never GC'd) or "widget:&lt;panelWidgetId&gt;" (GC'd when the widget id no longer appears in any layout).</summary>
+/// <summary>One deck instance's mode + active preset. Keyed "streamdeck:&lt;serial&gt;" (never GC'd) or "widget:&lt;panelWidgetId&gt;" (kept after the widget leaves its layout).</summary>
 public sealed class DeckInstance
 {
     [System.Text.Json.Serialization.JsonExtensionData]

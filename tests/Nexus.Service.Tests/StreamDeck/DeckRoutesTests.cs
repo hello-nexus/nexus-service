@@ -747,6 +747,90 @@ public sealed class DeckRoutesTests : IClassFixture<DeckRoutesHostFactory>
     }
 
     [Fact]
+    public async Task GetInstance_UnknownWidgetInstance_DoesNotJoinAPresetAStreamDeckUses_AndCreatesEssentials()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            store.Update(s =>
+            {
+                s.StreamDeck.Presets.Add(new DeckPreset
+                {
+                    Id = "x", Name = "Stream Deck+", Cols = 4, Rows = 2,
+                    Deck = new DeckConfig { Pages = { new DeckPage { Slots = { new DeckSlot { Label = "Key" } } } } },
+                });
+                s.StreamDeck.Instances["streamdeck:SN-1"] = new DeckInstance { Mode = "custom", ActivePresetId = "x" };
+            });
+
+            var res = await client.GetAsync("/deck/instances/widget:fresh?cols=4&rows=2");
+            Assert.True(res.IsSuccessStatusCode);
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            var presetId = doc.RootElement.GetProperty("instance").GetProperty("activePresetId").GetString();
+
+            Assert.NotEqual("x", presetId);
+            var settings = store.Load().StreamDeck;
+            var created = Assert.Single(settings.Presets, p => p.Id == presetId);
+            Assert.Equal(
+                ["volumeDown", "volumeUp", "screenshot", "taskManager"],
+                created.Deck.Pages[0].Slots.Take(4).Select(sl => sl.Action!.SystemAction!.Op));
+            Assert.Equal("x", settings.Instances["streamdeck:SN-1"].ActivePresetId);
+            var x = Assert.Single(settings.Presets, p => p.Id == "x");
+            Assert.Equal("Key", Assert.Single(x.Deck.Pages[0].Slots).Label);
+        }
+    }
+
+    [Fact]
+    public async Task GetInstance_UnknownWidgetInstance_SkipsEssentialsInUse_AndJoinsAnUnusedKeyedPreset()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            store.Update(s =>
+            {
+                DeckDefaultPresets.SeedOnce(s);
+                s.StreamDeck.Instances["streamdeck:SN-1"] = new DeckInstance { Mode = "custom", ActivePresetId = DeckDefaultPresets.EssentialsId };
+            });
+            var presetCount = store.Load().StreamDeck.Presets.Count;
+
+            var res = await client.GetAsync("/deck/instances/widget:fresh");
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+
+            Assert.Equal(DeckDefaultPresets.MediaId, doc.RootElement.GetProperty("instance").GetProperty("activePresetId").GetString());
+            Assert.Equal(presetCount, store.Load().StreamDeck.Presets.Count);
+            Assert.Equal(DeckDefaultPresets.EssentialsId, store.Load().StreamDeck.Instances["streamdeck:SN-1"].ActivePresetId);
+        }
+    }
+
+    /// <summary>A removed widget's row is never dropped, so it still holds its preset.</summary>
+    [Fact]
+    public async Task GetInstance_UnknownWidgetInstance_DoesNotJoinAnOrphanedWidgetRowsPreset()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            store.Update(s =>
+            {
+                s.StreamDeck.Presets.Add(new DeckPreset
+                {
+                    Id = "old", Name = "Old", Cols = 2, Rows = 2,
+                    Deck = new DeckConfig { Pages = { new DeckPage { Slots = { new DeckSlot { Label = "Key" } } } } },
+                });
+                s.StreamDeck.Instances["widget:removed"] = new DeckInstance { Mode = "custom", ActivePresetId = "old" };
+            });
+
+            var res = await client.GetAsync("/deck/instances/widget:fresh");
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+
+            Assert.NotEqual("old", doc.RootElement.GetProperty("instance").GetProperty("activePresetId").GetString());
+            Assert.Equal(2, store.Load().StreamDeck.Presets.Count);
+            Assert.Equal("old", store.Load().StreamDeck.Instances["widget:removed"].ActivePresetId);
+        }
+    }
+
+    [Fact]
     public async Task GetInstance_UnknownStreamdeckInstance_Returns404()
     {
         var (factory, client) = Boot();
