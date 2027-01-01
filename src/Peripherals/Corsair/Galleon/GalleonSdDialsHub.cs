@@ -328,6 +328,18 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
         }
     }
 
+    /// <summary>Copies the lamp colors last sent into <paramref name="into"/> (lamp order); false when nothing has been sent since the last take.</summary>
+    public bool TryCopyLastSent(Span<RgbColor> into)
+    {
+        lock (_io)
+        {
+            var slot = _slot;
+            if (slot is null || !slot.HasLast || into.Length != slot.Last.Length) return false;
+            slot.Last.CopyTo(into);
+            return true;
+        }
+    }
+
     /// <summary>Makes the next <see cref="WriteFrame"/> send even an unchanged frame.</summary>
     public void Resend()
     {

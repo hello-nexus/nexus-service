@@ -12,7 +12,7 @@ using Nexus.Service.Platform;
 
 namespace Nexus.Service.Lighting;
 
-/// <summary>Pushes engine output to the Galleon 100 SD dial lamps on a timer while a software effect runs; with no effect (or the unit uncontrolled) the lamps are returned to autonomous mode once. With the deck's ring mode Adjusting or Off the lamps are held black instead, and while a level meter shows on a ring in Lighting or Adjusting mode frames are held so the meter is not painted over.</summary>
+/// <summary>Pushes engine output to the Galleon 100 SD dial lamps on a timer while a software effect runs; with no effect (or the unit uncontrolled) the lamps are returned to autonomous mode once. With the deck's ring mode Adjusting or Off, or the deck asleep, the lamps are held black instead; while a level meter shows on a ring that ring's lamps keep their last written value so the meter is not painted over.</summary>
 public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
 {
     private const int TickPeriodMs = 33;
@@ -25,6 +25,8 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
     private readonly GalleonRingLighting? _ring;
     private int _lastHubVersion;
     private RgbColor[] _black = Array.Empty<RgbColor>();
+    private RgbColor[] _lastSent = Array.Empty<RgbColor>();
+    private RgbColor[] _outgoing = Array.Empty<RgbColor>();
     private CancellationTokenSource? _cts;
     private Task? _loop;
     private bool _wasStreaming;
@@ -86,7 +88,11 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
             _lastHubVersion = version;
             _ring?.BumpEpoch();
         }
-        if (!_gates.Lighting) return;
+        if (!_gates.Lighting)
+        {
+            _ring?.ClearColors();
+            return;
+        }
         var unit = _hub.Attached;
         if (unit is null)
         {
@@ -95,14 +101,12 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
             return;
         }
 
-        if (_ring?.DeckMode is GalleonRingLighting.Adjusting or GalleonRingLighting.Off)
+        if (_ring is { } held && (held.DeckMode is GalleonRingLighting.Adjusting or GalleonRingLighting.Off || (held.DeckMode is not null && held.DeckAsleep)))
         {
-            _ring.ClearColors();
+            held.ClearColors();
             _wasStreaming = true;
-            if (_ring.DeckMode == GalleonRingLighting.Adjusting && _ring.MeterShowing) return;
             if (_black.Length != unit.LampCount) _black = new RgbColor[unit.LampCount];
-            if (_ring.TakeResendRequest()) _hub.Resend();
-            _hub.WriteFrame(_black);
+            Write(held, _black);
             return;
         }
 
@@ -113,7 +117,11 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
         }
 
         var devices = _engine.Devices;
-        if (devices.Length == 0) return;
+        if (devices.Length == 0)
+        {
+            _ring?.ClearColors();
+            return;
+        }
 
         var settings = _store.Load();
         var structure = GalleonSdLightingDeviceProvider.BuildDialsStructure(unit);
@@ -141,10 +149,36 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
         if (_ring is { } ring)
         {
             ring.PublishColors(frame);
-            if (ring.DeckMode == GalleonRingLighting.Lighting && ring.MeterShowing) return;
-            if (ring.TakeResendRequest()) _hub.Resend();
+            Write(ring, frame);
+            return;
         }
         _hub.WriteFrame(frame);
+    }
+
+    // A held ring's lamps keep the value last sent; a resend waits until no ring is held, since it re-sends every lamp.
+    private void Write(GalleonRingLighting ring, RgbColor[] frame)
+    {
+        lock (ring.WriteGate)
+        {
+            if (_outgoing.Length != frame.Length) _outgoing = new RgbColor[frame.Length];
+            if (_lastSent.Length != frame.Length) _lastSent = new RgbColor[frame.Length];
+            var anyHeld = ApplyHoldsLocked(ring, frame, _lastSent, _hub.TryCopyLastSent(_lastSent), _outgoing);
+            if (!anyHeld && ring.TakeResendRequest()) _hub.Resend();
+            _hub.WriteFrame(_outgoing);
+        }
+    }
+
+    /// <summary>The frame to send: each held ring's lamps at <paramref name="lastSent"/>, the rest from <paramref name="frame"/>. True when any lamp was held. Caller holds the ring's WriteGate.</summary>
+    internal static bool ApplyHoldsLocked(GalleonRingLighting ring, ReadOnlySpan<RgbColor> frame, ReadOnlySpan<RgbColor> lastSent, bool hasLast, Span<RgbColor> outgoing)
+    {
+        var anyHeld = false;
+        for (var i = 0; i < frame.Length; i++)
+        {
+            var hold = hasLast && ring.IsLampHeldLocked(i, frame.Length);
+            anyHeld |= hold;
+            outgoing[i] = hold ? lastSent[i] : frame[i];
+        }
+        return anyHeld;
     }
 
     private void ReleaseIfStreaming()

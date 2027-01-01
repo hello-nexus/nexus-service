@@ -93,10 +93,7 @@ public static class StreamDeckRoutes
             {
                 return Results.Json(ApiResponse.Fail("dial screen image has no still picture"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             }
-            var screenChanged = NormalizeInfoScreen(body.InfoScreen) is not null || NormalizeDialScreenBackground(body.DialScreenBackground) is not null
-                || backgroundImage is not null || body.DialScreenSplit is not null
-                || body.PageKeys is PhysicalDeckSettings.PageKeysAuto or PhysicalDeckSettings.PageKeysOff
-                || GalleonRingLighting.Parse(body.RingLighting) is not null || body.RingShowLevel is not null;
+            var screenChanged = RepaintsView(body);
             store.Update(s =>
             {
                 if (!s.StreamDeck.Decks.TryGetValue(serial, out var deck))
@@ -547,6 +544,13 @@ public static class StreamDeckRoutes
 
     private static string? RingLightingFor(StreamDeckModel model, PhysicalDeckSettings? deck) =>
         model.RingKind == StreamDeckRingKind.GalleonFeature ? GalleonRingLighting.Normalize(deck?.RingLighting) : null;
+
+    /// <summary>Whether a deck settings PATCH changes what the deck shows now. RingShowLevel only affects the next turn.</summary>
+    internal static bool RepaintsView(UpdateStreamDeckBody body) =>
+        NormalizeInfoScreen(body.InfoScreen) is not null || NormalizeDialScreenBackground(body.DialScreenBackground) is not null
+        || body.DialScreenBackgroundImage is not null || body.DialScreenSplit is not null
+        || body.PageKeys is PhysicalDeckSettings.PageKeysAuto or PhysicalDeckSettings.PageKeysOff
+        || GalleonRingLighting.Parse(body.RingLighting) is not null;
 
     private static bool? RingShowLevelFor(StreamDeckModel model, PhysicalDeckSettings? deck) =>
         model.RingKind == StreamDeckRingKind.GalleonFeature ? deck?.RingShowLevel ?? false : null;

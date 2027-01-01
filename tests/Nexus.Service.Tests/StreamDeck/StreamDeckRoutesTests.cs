@@ -768,6 +768,15 @@ public sealed class StreamDeckRoutesTests : IClassFixture<StreamDeckRouteHostFac
     }
 
     [Fact]
+    public void RingShowLevelAlone_DoesNotRepaintTheView_ButARingLightingChangeDoes()
+    {
+        Assert.False(StreamDeckRoutes.RepaintsView(new Nexus.Service.Models.Peripherals.StreamDeck.UpdateStreamDeckBody { RingShowLevel = true }));
+        Assert.True(StreamDeckRoutes.RepaintsView(new Nexus.Service.Models.Peripherals.StreamDeck.UpdateStreamDeckBody { RingLighting = "off" }));
+        Assert.False(StreamDeckRoutes.RepaintsView(new Nexus.Service.Models.Peripherals.StreamDeck.UpdateStreamDeckBody { RingLighting = "bogus" }));
+        Assert.True(StreamDeckRoutes.RepaintsView(new Nexus.Service.Models.Peripherals.StreamDeck.UpdateStreamDeckBody { DialScreenBackgroundImage = "" }));
+    }
+
+    [Fact]
     public async Task Galleon_DialScreenBackgroundIsUnsetByDefault_PostSetsValidatesAndResetsIt()
     {
         var (factory, client) = Boot();
