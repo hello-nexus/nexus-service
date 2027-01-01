@@ -124,6 +124,10 @@ public static class DeckLayoutPolicy
             {
                 yield return action;
             }
+            foreach (var action in PrivilegedDialActions(deckPage.KeptDials, isListed))
+            {
+                yield return action;
+            }
         }
     }
 

@@ -159,9 +159,14 @@ public static class DeckConfigNavigation
     private static bool SlotHasContentRecursive(DeckSlot slot) =>
         SlotHasContent(slot) || (slot.Folder?.Slots.Any(SlotHasContentRecursive) ?? false);
 
-    /// <summary>The deck swipes, or this page has an unstacked Page dial the deck has (a stack can cycle away from Page).</summary>
+    /// <summary>The deck swipes, or this page has a Page dial the deck has, alone or in a stack (every dial deck can cycle a stack to it).</summary>
     public static bool TurnsWithoutPageKeys(DeckPage page, PageKeysOff off) =>
-        off.Swipe || (page.Dials?.Take(off.Encoders).Any(d => d is { Stack: not { Count: >= 2 }, Action.Type: DeckDialTypes.Page }) ?? false);
+        off.Swipe || (page.Dials?.Take(off.Encoders).Any(HasPageDial) ?? false);
+
+    private static bool HasPageDial(DeckDial? dial) =>
+        dial?.Stack is { Count: >= 2 } stack
+            ? stack.Any(e => e?.Action?.Type == DeckDialTypes.Page)
+            : dial?.Action?.Type == DeckDialTypes.Page;
 
     /// <summary>
     /// Projects a host-wide preset (authored at presetCols x presetRows) onto a
@@ -210,7 +215,7 @@ public static class DeckConfigNavigation
             foreach (var chunk in ChunkRoot(trimmed, targetKeyCount, nav && pageIndex > 0, nav && pageIndex < lastPage))
             {
                 var fitted = chunk.Select(slot => FitSlot(slot, kind, targetKeyCount, depth: 0)).ToList();
-                outPages.Add(new DeckPage { Slots = PadTo(fitted, targetKeyCount), Dials = CopyDials(page.Dials), ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(page.ExtensionData) });
+                outPages.Add(new DeckPage { Slots = PadTo(fitted, targetKeyCount), Dials = CopyDials(page.Dials), KeptDials = CopyDials(page.KeptDials), ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(page.ExtensionData) });
             }
         }
         // A goto target is an authored page index; once earlier pages split

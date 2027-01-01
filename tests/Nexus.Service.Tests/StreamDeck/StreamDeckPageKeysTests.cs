@@ -46,6 +46,46 @@ public sealed class StreamDeckPageKeysTests
         Assert.Contains(changed.Pages[0].Slots, s => s.Auto == true && s.Action?.Op == "next");
     }
 
+    [Theory]
+    [InlineData(0x2b18)] // Galleon K100 SD: no swipe
+    [InlineData(0x0084)] // Plus: touch strip
+    public void Off_DropsArrows_OnAPageWithAStackedPageDial(int productId)
+    {
+        var off = StreamDeckModels.ByProductId(productId)!.PageKeysOffFor("off")!;
+        var stacked = new DeckPage
+        {
+            Slots = { new DeckSlot { Label = "a" } },
+            Dials = new List<DeckDial>
+            {
+                new() { Stack = new List<DeckDial> { new() { Action = new DeckDialAction { Type = DeckDialTypes.Volume } }, new() { Action = new DeckDialAction { Type = DeckDialTypes.Page } } } },
+            },
+        };
+        var deck = new DeckConfig { Pages = { stacked, Page("b", null) } };
+
+        Assert.True(DeckConfigNavigation.TurnsWithoutPageKeys(stacked, off));
+        var fitted = DeckConfigNavigation.FitToGrid(3, 4, deck, 3, 4, DeckTargetKind.Physical, pageKeysOff: off);
+        Assert.DoesNotContain(fitted.Pages[0].Slots, s => s.Auto == true);
+
+        var auto = DeckConfigNavigation.FitToGrid(3, 4, deck, 3, 4, DeckTargetKind.Physical);
+        Assert.Contains(auto.Pages[0].Slots, s => s.Auto == true && s.Action?.Op == "next");
+    }
+
+    [Fact]
+    public void Galleon_Off_KeepsArrows_OnAPageWithoutAPageDial()
+    {
+        var off = StreamDeckModels.ByProductId(0x2b18)!.PageKeysOffFor("off")!;
+        var noPage = new DeckPage
+        {
+            Slots = { new DeckSlot { Label = "a" } },
+            Dials = new List<DeckDial>
+            {
+                new() { Action = new DeckDialAction { Type = DeckDialTypes.Page }, Stack = new List<DeckDial> { new() { Action = new DeckDialAction { Type = DeckDialTypes.Volume } }, new() { Action = new DeckDialAction { Type = DeckDialTypes.Volume } } } },
+            },
+        };
+        Assert.False(DeckConfigNavigation.TurnsWithoutPageKeys(noPage, off));
+        Assert.False(DeckConfigNavigation.TurnsWithoutPageKeys(Page("b", null), off));
+    }
+
     [Fact]
     public void KeyInAFreedSlot_MovesToAnExtraPage_WhenTheArrowsComeBack()
     {
