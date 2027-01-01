@@ -1011,4 +1011,69 @@ public class Slv3FlexLcdTests
         Assert.True(SaveFrames(tx) >= 1, "the held save never went out");
         Assert.Single(SwitchValues(tx));
     }
+
+    [Fact]
+    public void Theme_bits_on_a_chain_whose_lcd_flex_screens_have_nexus_control_off_get_no_switch_and_no_save()
+    {
+        var (hub, tx, fan) = SettledTlLcd(() => null);
+        hub.FlexScreensControlled = () => false;
+        fan.ThemeSwitch = 3;
+        Ticks(hub, 40);
+        Assert.Equal(3, fan.ThemeSwitch);
+        Assert.Empty(SwitchValues(tx));
+        Assert.Equal(0, SaveFrames(tx));
+    }
+
+    [Fact]
+    public void Turning_nexus_control_off_mid_clear_drops_the_clear_unsent_and_turning_it_on_clears_again()
+    {
+        var (hub, tx, fan) = SettledTlLcd(() => null);
+        var controlled = true;
+        hub.FlexScreensControlled = () => controlled;
+        fan.ThemeSwitch = 3;
+        fan.IgnoreCommands = true;
+        for (var i = 0; i < 20 && SwitchFrames(tx).Count() == 0; i++)
+        {
+            ShortTicks(hub, 1);
+        }
+        Assert.NotEmpty(SwitchFrames(tx));
+        controlled = false;
+        var sent = SwitchFrames(tx).Count();
+        for (var i = 0; i < 20; i++)
+        {
+            Assert.True(hub.PollTick());
+            ShortTicks(hub, 1);
+        }
+        fan.IgnoreCommands = false;
+        Ticks(hub, 20);
+        Assert.Equal(sent, SwitchFrames(tx).Count());
+        Assert.Equal(3, fan.ThemeSwitch);
+        Assert.Equal(0, SaveFrames(tx));
+        controlled = true;
+        Ticks(hub, 20);
+        Assert.Equal(0, fan.ThemeSwitch);
+        Assert.True(SaveFrames(tx) >= 1, "the cleared switch was not saved");
+    }
+
+    [Fact]
+    public void A_failed_read_of_the_lcd_flex_control_state_leaves_theme_bits_alone()
+    {
+        var (hub, tx, fan) = SettledTlLcd(() => null);
+        hub.FlexScreensControlled = () => throw new InvalidOperationException("settings unreadable");
+        fan.ThemeSwitch = 3;
+        Ticks(hub, 40);
+        Assert.Equal(3, fan.ThemeSwitch);
+        Assert.Empty(SwitchValues(tx));
+    }
+
+    [Fact]
+    public void Nexus_control_off_for_the_lcd_flex_screens_leaves_a_theme_enabled_in_nexus_driven()
+    {
+        var (hub, tx, fan) = SettledTlLcd(() => Frame(true, 3));
+        hub.FlexScreensControlled = () => false;
+        Assert.Equal(7, fan.ThemeSwitch);
+        fan.ThemeSwitch = 3;
+        Ticks(hub, 20);
+        Assert.Equal(7, fan.ThemeSwitch);
+    }
 }

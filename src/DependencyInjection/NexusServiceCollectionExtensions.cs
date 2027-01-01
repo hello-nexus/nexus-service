@@ -1421,6 +1421,8 @@ public static class NexusServiceCollectionExtensions
             hub.FlexLcd = () => Nexus.Service.Routes.Slv3FlexLcdRoutes.BuildFrame(
                 store,
                 kind => Nexus.Service.Sensors.SummarySensors.Value(sp.GetRequiredService<Nexus.Service.Sensors.ISensorProvider>(), kind));
+            var controlGate = sp.GetRequiredService<Nexus.Service.Devices.DeviceControlGate>();
+            hub.FlexScreensControlled = () => controlGate.IsEnabled(Nexus.Service.Peripherals.LianLiFlex.FlexScreens.Handler);
             if (sp.GetService<Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowState>() is { } aioFollow)
             {
                 hub.ScheduleScale = (mac, slider) =>
