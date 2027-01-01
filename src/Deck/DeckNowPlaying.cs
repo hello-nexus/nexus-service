@@ -148,7 +148,8 @@ public sealed class DeckNowPlaying
         if (picked is { } found && !found.Session.Playback.Stopped && !string.IsNullOrWhiteSpace(found.Session.Song.Title))
         {
             var song = found.Session.Song;
-            var artKey = $"{song.Title}|{song.Artist}|{song.Album}|{song.ArtVersion}";
+            var title = CleanTitle(song.Title.Trim());
+            var artKey = $"{title}|{song.Artist}|{song.Album}|{song.ArtVersion}";
             nextArtKey = artKey;
             SKBitmap? cover;
             bool fetch;
@@ -176,7 +177,7 @@ public sealed class DeckNowPlaying
                 }
             }
             var playing = found.Session.Playback.Playing;
-            next = new DeckNowPlayingTrack(song.Title.Trim(), song.Artist.Trim(), playing, cover, $"{artKey}|{playing}|{cover is not null}");
+            next = new DeckNowPlayingTrack(title, song.Artist.Trim(), playing, cover, $"{artKey}|{playing}|{cover is not null}");
         }
         lock (_gate)
         {
@@ -188,6 +189,24 @@ public sealed class DeckNowPlaying
             }
         }
         return coverPending;
+    }
+
+    private const string YouTubeSuffix = " - YouTube";
+
+    /// <summary>A browser reports a YouTube video by its tab title: a notification count, the video title, the site name.</summary>
+    private static string CleanTitle(string title)
+    {
+        if (!title.EndsWith(YouTubeSuffix, StringComparison.Ordinal))
+        {
+            return title;
+        }
+        var video = title[..^YouTubeSuffix.Length];
+        var close = video.IndexOf(") ", StringComparison.Ordinal);
+        if (close > 1 && video[0] == '(' && !video.AsSpan(1, close - 1).ContainsAnyExceptInRange('0', '9'))
+        {
+            video = video[(close + 2)..];
+        }
+        return video.Trim();
     }
 
     private SKBitmap? DecodeCover(string source)

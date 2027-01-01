@@ -256,6 +256,37 @@ public sealed class StreamDeckNowPlayingTests : IDisposable
         Assert.Equal(4, media.Reads);
     }
 
+    [Theory]
+    [InlineData("(140) Chipi chipi chapa chapa cat - YouTube", "Chipi chipi chapa chapa cat")]
+    [InlineData("(1) Lofi hip hop radio - beats to relax/study to - YouTube", "Lofi hip hop radio - beats to relax/study to")]
+    [InlineData("Darude - Sandstorm - YouTube", "Darude - Sandstorm")]
+    [InlineData("(Official Video) Heroes - YouTube", "(Official Video) Heroes")]
+    [InlineData("(500) Miles", "(500) Miles")]
+    [InlineData("(140) Chipi chipi chapa chapa cat", "(140) Chipi chipi chapa chapa cat")]
+    [InlineData("Chill Mix - YouTube Music", "Chill Mix - YouTube Music")]
+    [InlineData("YouTube - The Documentary", "YouTube - The Documentary")]
+    public void AYouTubeTabTitle_LosesItsNotificationCountAndSiteName(string reported, string shown)
+    {
+        _media.Play(reported, "A", source: "chrome");
+        _nowPlaying.Read();
+
+        Assert.Equal(shown, _nowPlaying.Request()!.Title);
+    }
+
+    [Fact]
+    public void AChangedNotificationCount_IsTheSameSong()
+    {
+        _media.Play("(1) Heroes - YouTube", "Bowie", source: "chrome");
+        _nowPlaying.Read();
+        var key = _nowPlaying.Request()!.Key;
+
+        _media.Play("(2) Heroes - YouTube", "Bowie", source: "chrome");
+        _nowPlaying.Read();
+
+        Assert.Equal(key, _nowPlaying.Request()!.Key);
+        Assert.Equal(1, _media.ArtReads);
+    }
+
     [Fact]
     public void AStoppedPlayer_ShowsNothingPlaying()
     {
