@@ -238,4 +238,17 @@ public sealed class DeckDialConfigTests
         Assert.Equal("p1", action.NexusAction.PresetId);
         Assert.Equal("Monitor", DeckIconDefaults.AutoIconName(action));
     }
+
+    [Fact]
+    public void SharedDialsChoiceAndKeptDials_RoundTripAndEveryPageStillCarriesItsDials()
+    {
+        const string json = "{\"pages\":[{\"slots\":[],\"dials\":[{\"action\":{\"type\":\"page\"}}]}," +
+            "{\"slots\":[],\"dials\":[{\"action\":{\"type\":\"page\"}}],\"keptDials\":[{\"action\":{\"type\":\"volume\"}}]}],\"dialsPerPage\":false}";
+        var config = Read(json);
+        Assert.All(config.Pages, page => Assert.Equal(DeckDialTypes.Page, Assert.Single(page.Dials!).Action!.Type));
+        using var doc = JsonDocument.Parse(Write(config));
+        Assert.False(doc.RootElement.GetProperty("dialsPerPage").GetBoolean());
+        Assert.Equal("volume", doc.RootElement.GetProperty("pages")[1].GetProperty("keptDials")[0].GetProperty("action").GetProperty("type").GetString());
+        Assert.Equal("volume", Assert.Single(config.Pages[1].KeptDials!).Action!.Type);
+    }
 }
