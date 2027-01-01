@@ -47,7 +47,8 @@ internal sealed class FakeNowPlayingMedia : IMediaProvider, IMediaChangeSource
     }
     public void Control(string source, string action) { }
     public void Seek(string source, long positionMs) { }
-    public byte[] GetAlbumArt(string source) { ArtReads++; return Art; }
+    public Action? DuringArt;
+    public byte[] GetAlbumArt(string source) { ArtReads++; DuringArt?.Invoke(); return Art; }
 }
 
 /// <summary>A clock whose timestamps the test moves, so elapsed-time gates are exact.</summary>
@@ -183,6 +184,37 @@ public sealed class StreamDeckNowPlayingTests : IDisposable
     }
 
     [Fact]
+    public void AMissingCover_IsAskedForAgain_WhileTheDialStaysOnScreen()
+    {
+        Build(Galleon, MediaDial);
+        _media.Play("First", "A");
+        _media.Raise();
+        _worker!.Tick();
+        Assert.Equal(1, _media.ArtReads);
+
+        for (var i = 0; i <= DeckNowPlaying.NoCoverRetry.TotalSeconds; i++) { _clock.Advance(TimeSpan.FromSeconds(1)); _worker.Tick(); }
+
+        Assert.Equal(2, _media.ArtReads);
+
+        for (var i = 0; i <= 2 * DeckNowPlaying.NoCoverRetry.TotalSeconds; i++) { _clock.Advance(TimeSpan.FromSeconds(1)); _worker.Tick(); }
+
+        Assert.Equal(2, _media.ArtReads);
+    }
+
+    [Fact]
+    public void ANewSong_ShowsBeforeItsCoverArrives()
+    {
+        _media.Play("First", "A");
+        _nowPlaying.Request();
+        _media.Play("Second", "B");
+        string? during = null;
+        _media.DuringArt = () => during = _nowPlaying.Request()?.Title;
+        _media.Raise();
+
+        Assert.Equal("Second", during);
+    }
+
+    [Fact]
     public void MediaDial_WithNowPlayingOff_KeepsTodaysLook()
     {
         _media.Play("Midnight City", "M83");
@@ -219,7 +251,8 @@ public sealed class StreamDeckNowPlayingTests : IDisposable
         for (var i = 0; i < 120; i++) { _clock.Advance(TimeSpan.FromSeconds(1)); _worker.Tick(); }
 
         Assert.Equal(writes, _sim.ScreenRegions.Count);
-        Assert.Equal(reads, _media.Reads);
+        // The one timed retry of the missing cover.
+        Assert.Equal(reads + 1, _media.Reads);
     }
 
     [Fact]

@@ -40,6 +40,7 @@ public sealed class DeckNowPlaying
     private string? _artKey;
     private string? _noCoverKey;
     private long _noCoverAt;
+    private string? _retriedKey;
 
     /// <summary>Tests read on the calling thread instead of the thread pool.</summary>
     internal bool ReadInline { get; set; }
@@ -65,7 +66,14 @@ public sealed class DeckNowPlaying
         {
             idle = _demandedAt == long.MinValue || _clock.GetElapsedTime(_demandedAt, now) > DemandWindow;
             _demandedAt = now;
-            due = _readAt == long.MinValue || (_evented ? idle : _clock.GetElapsedTime(_readAt, now) >= PollInterval);
+            // No change event need follow a failed cover fetch, so each song gets one timed retry.
+            var coverDue = _evented && _track is { Cover: null } && _noCoverKey == _artKey && _retriedKey != _artKey
+                && _clock.GetElapsedTime(_noCoverAt, now) >= NoCoverRetry;
+            if (coverDue)
+            {
+                _retriedKey = _artKey;
+            }
+            due = _readAt == long.MinValue || coverDue || (_evented ? idle : _clock.GetElapsedTime(_readAt, now) >= PollInterval);
         }
         if (due)
         {
@@ -166,6 +174,8 @@ public sealed class DeckNowPlaying
             }
             else if (fetch)
             {
+                // The song shows before the cover fetch, which can be a slow helper round trip.
+                Publish(Track(null), artKey);
                 cover = DecodeCover(found.Source);
                 if (cover is null)
                 {
@@ -176,19 +186,29 @@ public sealed class DeckNowPlaying
                     }
                 }
             }
-            var playing = found.Session.Playback.Playing;
-            next = new DeckNowPlayingTrack(title, song.Artist.Trim(), playing, cover, $"{artKey}|{playing}|{cover is not null}");
+            next = Track(cover);
+
+            DeckNowPlayingTrack Track(SKBitmap? art)
+            {
+                var playing = found.Session.Playback.Playing;
+                return new DeckNowPlayingTrack(title, song.Artist.Trim(), playing, art, $"{artKey}|{playing}|{art is not null}");
+            }
         }
+        Publish(next, nextArtKey);
+        return coverPending;
+    }
+
+    private void Publish(DeckNowPlayingTrack? next, string? artKey)
+    {
         lock (_gate)
         {
             if (_track?.Key != next?.Key)
             {
                 // A replaced cover is left to its finalizer: a render may still be resizing it.
                 _track = next;
-                _artKey = nextArtKey;
+                _artKey = artKey;
             }
         }
-        return coverPending;
     }
 
     private const string YouTubeSuffix = " - YouTube";
