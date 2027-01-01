@@ -16,23 +16,42 @@ public sealed class NumLockState : IDisposable
     // Polled: no OS reports a Num Lock change without a keyboard hook, which the service never installs.
     public const int PollMs = 250;
 
+    private const int Unknown = 0;
+    private const int Off = 1;
+    private const int On = 2;
+
     private readonly Func<CancellationToken, Task<bool?>>? _read;
+    private readonly Func<CancellationToken, Task> _wait;
     private readonly object _gate = new();
     private CancellationTokenSource? _poll;
-    // 0 unknown, 1 off, 2 on.
-    private int _state;
+    private Task _pollTask = Task.CompletedTask;
+    private int _state = Unknown;
 
     /// <param name="read">Reads the toggle once; null when the host has none, which makes every call a no-op.</param>
-    public NumLockState(Func<CancellationToken, Task<bool?>>? read)
+    /// <param name="wait">The pause between reads; tests step it by hand.</param>
+    public NumLockState(Func<CancellationToken, Task<bool?>>? read, Func<CancellationToken, Task>? wait = null)
     {
         _read = read;
+        _wait = wait ?? (ct => Task.Delay(PollMs, ct));
+    }
+
+    /// <summary>True while a poll runs.</summary>
+    internal bool Polling
+    {
+        get { lock (_gate) { return _poll is not null; } }
+    }
+
+    /// <summary>The current or last poll; it completes once a stopped poll has exited.</summary>
+    internal Task PollTask
+    {
+        get { lock (_gate) { return _pollTask; } }
     }
 
     /// <summary>Raised on the poll thread when the reading changes.</summary>
     public event Action? Changed;
 
     /// <summary>The last reading. It stays while nothing wants it, so a page shown again paints the last state until the first new read.</summary>
-    public bool? Current => Volatile.Read(ref _state) switch { 1 => false, 2 => true, _ => null };
+    public bool? Current => Volatile.Read(ref _state) switch { Off => false, On => true, _ => null };
 
     /// <summary>Starts or stops the poll. Cheap to call every tick.</summary>
     public void SetDemand(bool wanted)
@@ -51,7 +70,7 @@ public sealed class NumLockState : IDisposable
             {
                 _poll = new CancellationTokenSource();
                 var ct = _poll.Token;
-                _ = Task.Run(() => PollAsync(ct));
+                _pollTask = Task.Run(() => PollAsync(ct));
             }
             else
             {
@@ -86,7 +105,7 @@ public sealed class NumLockState : IDisposable
             Publish(value);
             try
             {
-                await Task.Delay(PollMs, ct).ConfigureAwait(false);
+                await _wait(ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -98,7 +117,7 @@ public sealed class NumLockState : IDisposable
     /// <summary>Stores a reading and raises Changed when it differs from the last one.</summary>
     internal void Publish(bool? value)
     {
-        var next = value switch { false => 1, true => 2, null => 0 };
+        var next = value switch { false => Off, true => On, null => Unknown };
         if (Interlocked.Exchange(ref _state, next) != next)
         {
             try { Changed?.Invoke(); }

@@ -3711,15 +3711,7 @@ public static class NexusServiceCollectionExtensions
     private static Func<CancellationToken, Task<bool?>>? NumLockReader(IServiceProvider sp)
     {
 #if WINDOWS
-        var registry = sp.GetService<Nexus.Service.Helper.HelperRegistry>();
-        return async ct =>
-        {
-            if (registry?.GetForConsoleOrAny() is not null)
-            {
-                return await Nexus.Service.Helper.Domains.InputCommands.ReadNumLockAsync(registry, ct).ConfigureAwait(false);
-            }
-            return Environment.UserInteractive ? Nexus.Service.Platform.Windows.NumLockKey.IsOn() : null;
-        };
+        return new Nexus.Service.Helper.Domains.HelperNumLockReader(sp.GetService<Nexus.Service.Helper.HelperRegistry>()).ReadAsync;
 #elif LINUX
         return _ => Task.FromResult(Nexus.Service.Deck.NumLockState.ReadLinuxLeds());
 #else

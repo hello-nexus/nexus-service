@@ -1651,12 +1651,13 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         var deck = _store.Load().StreamDeck.Decks.TryGetValue(serial, out var d) ? d : null;
         var latchKey = BuildLatchKey(serial, folderPath, slotIndex);
         var isToggleOn = slot.Action?.Type == "toggle" && _executor.IsToggleOn(slot.Action.State, latchKey);
-        var bytes = _keyRenderer.Render(slot, isToggleOn, surface.Model, deck?.Orientation ?? 0);
+        var numLock = _keyRenderer.NumLockFor(slot);
+        var bytes = _keyRenderer.Render(slot, isToggleOn, surface.Model, deck?.Orientation ?? 0, selected: false, numLock);
         if (bytes is null)
         {
             return;
         }
-        var hash = $"{Nexus.Service.Rendering.DeckKeyRenderer.ComputeContentHash(slot, isToggleOn)}|{_keyRenderer.NumLockFor(slot)}";
+        var hash = $"{Nexus.Service.Rendering.DeckKeyRenderer.ComputeContentHash(slot, isToggleOn)}|{numLock}";
 
         var pressed = GetOrRenderPressedVariant(hash, bytes, surface.Model);
         if (pressed is not null)
@@ -1929,15 +1930,6 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         }
     }
 
-    /// <summary>
-    /// Collects every visible weather key and renders a capped, round-robin
-    /// subset over HID from the local weather cache. Tick() runs under
-    /// _lock, so a live HTTP round trip is never awaited here - a stale or
-    /// missing cache entry instead kicks off a detached background fetch and
-    /// this tick renders nothing for that key until a snapshot lands. No-op
-    /// when no weather provider is wired (e.g. a unit test fixture that never
-    /// passes one).
-    /// </summary>
     /// <summary>The Num Lock state the shown Num Lock keys were last repainted for. Guarded by _lock.</summary>
     private bool? _numLockPainted;
 
@@ -1961,7 +1953,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         var shown = new List<(IStreamDeckSurface Surface, int Key, DeckSlot Slot, int Orientation, int Page, string SlotPath)>();
         foreach (var surface in _surfaces.Values)
         {
-            if (!surface.IsConnected || (_asleep.TryGetValue(surface.Serial, out var asleep) && asleep) || IsRecentAppsMode(surface.Serial))
+            if (!surface.IsConnected || !surface.Model.HasKeyDisplays || (_asleep.TryGetValue(surface.Serial, out var asleep) && asleep) || IsRecentAppsMode(surface.Serial))
             {
                 continue;
             }
@@ -2008,6 +2000,15 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         }
     }
 
+    /// <summary>
+    /// Collects every visible weather key and renders a capped, round-robin
+    /// subset over HID from the local weather cache. Tick() runs under
+    /// _lock, so a live HTTP round trip is never awaited here - a stale or
+    /// missing cache entry instead kicks off a detached background fetch and
+    /// this tick renders nothing for that key until a snapshot lands. No-op
+    /// when no weather provider is wired (e.g. a unit test fixture that never
+    /// passes one).
+    /// </summary>
     private void RefreshWeatherKeys()
     {
         if (_weather is null)

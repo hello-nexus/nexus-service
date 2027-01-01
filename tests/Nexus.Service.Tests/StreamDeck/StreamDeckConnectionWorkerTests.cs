@@ -257,27 +257,35 @@ public class StreamDeckConnectionWorkerTests
     }
 
     [Fact]
-    public async Task NumLock_IsReadOnlyWhileANumLockKeyIsShown()
+    public void NumLock_IsReadOnlyWhileANumLockKeyIsShown()
     {
-        var reads = 0;
-        var state = new NumLockState(_ => { Interlocked.Increment(ref reads); return Task.FromResult<bool?>(true); });
+        var state = new NumLockState(_ => Task.FromResult<bool?>(true), ct => Task.Delay(Timeout.Infinite, ct));
         var f = WithNumLockKey(NewFixtures(devicePresent: false), state, "numpad0");
-        var simulated = new SimulatedStreamDeckSurface(Mini, "sim-0001");
-        using (var worker = NewWorker(f, simulated))
+        using (var worker = NewWorker(f, new SimulatedStreamDeckSurface(Mini, "sim-0001")))
         {
             worker.Tick();
-            await Task.Delay(NumLockState.PollMs * 2);
+            Assert.False(state.Polling);
         }
-        Assert.Equal(0, Volatile.Read(ref reads));
 
         var shown = WithNumLockKey(NewFixtures(devicePresent: false), state, "numlock");
-        var painted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        state.Changed += () => painted.TrySetResult();
-        using var numLockWorker = NewWorker(shown, new SimulatedStreamDeckSurface(Mini, "sim-0001"));
-        numLockWorker.Tick();
-        await painted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.True(Volatile.Read(ref reads) > 0);
-        state.SetDemand(false);
+        using (var worker = NewWorker(shown, new SimulatedStreamDeckSurface(Mini, "sim-0001")))
+        {
+            worker.Tick();
+            Assert.True(state.Polling);
+        }
+        Assert.False(state.Polling);
+    }
+
+    [Fact]
+    public void NumLock_IsNotReadForADeckWithoutKeyDisplays()
+    {
+        var state = new NumLockState(_ => Task.FromResult<bool?>(true), ct => Task.Delay(Timeout.Infinite, ct));
+        var f = WithNumLockKey(NewFixtures(devicePresent: false), state, "numlock");
+        using var worker = NewWorker(f, new SimulatedStreamDeckSurface(StreamDeckModels.ByProductId(0x0086)!, "sim-0001"));
+
+        worker.Tick();
+
+        Assert.False(state.Polling);
     }
 
     /// <summary>A key showing the fallback face for a video icon must repaint when that video's poster frame lands.</summary>

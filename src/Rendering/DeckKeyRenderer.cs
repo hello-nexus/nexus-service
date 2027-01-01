@@ -88,17 +88,23 @@ public sealed class DeckKeyRenderer
     public byte[]? Render(DeckSlot slot, bool isToggleOn, StreamDeckModel model, int orientation, bool selected = false) =>
         RenderWithPreview(slot, isToggleOn, model, orientation, selected).Wire;
 
+    /// <summary><see cref="Render"/> with a Num Lock state the caller read once (<see cref="NumLockFor"/>) and also keys its own cache by.</summary>
+    public byte[]? Render(DeckSlot slot, bool isToggleOn, StreamDeckModel model, int orientation, bool selected, bool? numLock) =>
+        RenderWithPreview(slot, isToggleOn, model, orientation, selected, numLock).Wire;
+
     /// <summary>
     /// Same as <see cref="Render"/>, plus the upright JPEG of the same face
     /// (no orientation or model wire transform) for the streamdeckTiles
     /// editor preview - the wire bytes are already rotated/mirrored for the
     /// panel, so decoding them back would show the editor a transformed key.
     /// </summary>
-    public DeckKeyRender RenderWithPreview(DeckSlot slot, bool isToggleOn, StreamDeckModel model, int orientation, bool selected = false)
+    public DeckKeyRender RenderWithPreview(DeckSlot slot, bool isToggleOn, StreamDeckModel model, int orientation, bool selected = false) =>
+        RenderWithPreview(slot, isToggleOn, model, orientation, selected, NumLockFor(slot));
+
+    private DeckKeyRender RenderWithPreview(DeckSlot slot, bool isToggleOn, StreamDeckModel model, int orientation, bool selected, bool? numLock)
     {
         // The hotkey face is drawn in the UI language, which the slot JSON does not carry.
         var faceLanguage = slot.Icon is null && slot.Action is { Type: "hotkey" } ? ServiceText.Current() : "";
-        var numLock = NumLockFor(slot);
         var cacheKey = $"{ComputeContentHash(slot, isToggleOn)}|{model.ProductId}|{orientation}|{selected}|{faceLanguage}|{numLock}";
         lock (_cacheLock)
         {

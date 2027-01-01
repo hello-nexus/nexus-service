@@ -24,14 +24,9 @@ public static class InputCommands
     public const string InjectTouchType = "input.touch";
     public const string NumLockType = "input.numLock";
 
-    /// <summary>The console session's Num Lock toggle; null when no helper answers (none connected, or one older than this command).</summary>
-    public static async Task<bool?> ReadNumLockAsync(HelperRegistry registry, CancellationToken ct = default)
+    /// <summary>One helper's Num Lock toggle; Unsupported when that helper is older than this command.</summary>
+    public static async Task<(bool? On, bool Unsupported)> ReadNumLockAsync(HelperConnection conn, CancellationToken ct = default)
     {
-        var conn = registry.GetForConsoleOrAny();
-        if (conn is null)
-        {
-            return null;
-        }
         var result = await conn.SendCommandAsync(
             NumLockType,
             new NumLockRequest(),
@@ -40,15 +35,15 @@ public static class InputCommands
             ct: ct).ConfigureAwait(false);
         if (!result.Ok || result.Payload is null)
         {
-            return null;
+            return (null, result.Error?.StartsWith(HelperHandlerRegistry.UnknownTypeError, System.StringComparison.Ordinal) == true);
         }
         try
         {
-            return JsonSerializer.Deserialize(result.Payload.Value, AppJsonContext.Default.BoolResult)?.Value;
+            return (JsonSerializer.Deserialize(result.Payload.Value, AppJsonContext.Default.BoolResult)?.Value, false);
         }
         catch (JsonException)
         {
-            return null;
+            return (null, false);
         }
     }
 
@@ -90,6 +85,35 @@ public static class InputCommands
             Nexus.Service.Platform.ServiceLog.Warn($"[input-win] helper keystroke send failed: {result.Error}");
         }
         return result.Ok;
+    }
+}
+
+/// <summary>The deck's Num Lock reader on Windows: the console session's helper, remembering one too old to answer until a new helper connects.</summary>
+public sealed class HelperNumLockReader
+{
+    private readonly HelperRegistry? _registry;
+    private HelperConnection? _unsupported;
+
+    public HelperNumLockReader(HelperRegistry? registry) { _registry = registry; }
+
+    public async Task<bool?> ReadAsync(CancellationToken ct)
+    {
+        var conn = _registry?.GetForConsoleOrAny();
+        if (conn is null)
+        {
+            // An interactive (non-service) run shares the user's session.
+            return System.Environment.UserInteractive ? Nexus.Service.Platform.Windows.NumLockKey.IsOn() : null;
+        }
+        if (ReferenceEquals(conn, Volatile.Read(ref _unsupported)))
+        {
+            return null;
+        }
+        var (on, unsupported) = await InputCommands.ReadNumLockAsync(conn, ct).ConfigureAwait(false);
+        if (unsupported)
+        {
+            Volatile.Write(ref _unsupported, conn);
+        }
+        return on;
     }
 }
 

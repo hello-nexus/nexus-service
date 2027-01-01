@@ -9,42 +9,69 @@ namespace Nexus.Service.Tests.Deck;
 
 public sealed class NumLockStateTests
 {
-    [Fact]
-    public async Task Demand_polls_and_raises_changed_when_the_reading_moves()
+    /// <summary>Each read waits for the test to release the next one, so no timing decides the outcome.</summary>
+    private sealed class SteppedReads
     {
-        bool? reading = true;
-        var reads = 0;
-        using var state = new NumLockState(_ => { Interlocked.Increment(ref reads); return Task.FromResult(reading); });
+        private readonly SemaphoreSlim _ticks = new(0);
+        public bool? Reading = true;
+        public int Reads;
+
+        public Task<bool?> Read(CancellationToken ct)
+        {
+            Interlocked.Increment(ref Reads);
+            return Task.FromResult(Reading);
+        }
+
+        public Task Wait(CancellationToken ct) => _ticks.WaitAsync(ct);
+
+        public void Step() => _ticks.Release();
+    }
+
+    private static async Task NextChange(NumLockState state, Action trigger)
+    {
         var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        state.Changed += () => changed.TrySetResult();
-
-        state.SetDemand(true);
-        await changed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.True(state.Current);
-
-        changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        reading = false;
-        await changed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.False(state.Current);
+        void OnChanged() => changed.TrySetResult();
+        state.Changed += OnChanged;
+        try
+        {
+            trigger();
+            await changed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            state.Changed -= OnChanged;
+        }
     }
 
     [Fact]
-    public async Task No_demand_no_reads_and_the_last_reading_stays()
+    public async Task Demand_polls_and_raises_changed_when_the_reading_moves()
     {
-        var reads = 0;
-        using var state = new NumLockState(_ => { Interlocked.Increment(ref reads); return Task.FromResult<bool?>(true); });
-        await Task.Delay(NumLockState.PollMs * 2);
-        Assert.Equal(0, Volatile.Read(ref reads));
+        var reads = new SteppedReads();
+        using var state = new NumLockState(reads.Read, reads.Wait);
 
-        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        state.Changed += () => first.TrySetResult();
-        state.SetDemand(true);
-        await first.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await NextChange(state, () => state.SetDemand(true));
+        Assert.True(state.Current);
+
+        await NextChange(state, () => { reads.Reading = false; reads.Step(); });
+        Assert.False(state.Current);
+        Assert.Equal(2, Volatile.Read(ref reads.Reads));
+    }
+
+    [Fact]
+    public async Task Without_demand_nothing_reads_and_the_last_reading_stays()
+    {
+        var reads = new SteppedReads();
+        using var state = new NumLockState(reads.Read, reads.Wait);
+        Assert.False(state.Polling);
+        Assert.Equal(0, Volatile.Read(ref reads.Reads));
+
+        await NextChange(state, () => state.SetDemand(true));
         state.SetDemand(false);
-        var after = Volatile.Read(ref reads);
-        await Task.Delay(NumLockState.PollMs * 3);
+        await state.PollTask.WaitAsync(TimeSpan.FromSeconds(10));
+        reads.Step();
 
-        Assert.InRange(Volatile.Read(ref reads), after, after + 1);
+        Assert.False(state.Polling);
+        Assert.Equal(1, Volatile.Read(ref reads.Reads));
         Assert.True(state.Current);
     }
 
