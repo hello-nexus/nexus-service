@@ -29,6 +29,8 @@ public static class NexusCoolingProtocol
     public const byte WireVersion = 1;
     public const int MaxChannels = 8;
     public const int MaxTemperatures = 8;
+    internal const string DuoName = "Corsair Commander Duo";
+    internal const int DuoProductId = 0x0C56;
 
     private const byte FlagValid = 0x01;
     private const byte NoDuty = 0xFF;

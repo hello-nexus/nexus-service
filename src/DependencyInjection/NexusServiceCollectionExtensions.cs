@@ -247,19 +247,18 @@ public static class NexusServiceCollectionExtensions
         // without a rebuild. Empty until the broker (Phase 2) registers one.
         services.AddSingleton<PluginProviderRegistry>();
         services.AddSingleton<StubCoolingProvider>();
-        // Pick the motherboard-side provider per platform, registered under
-        // the concrete type. The public IFanControlProvider / ICoolingProvider
-        // bindings below resolve to CompositeFanControlProvider so the curve
-        // engine and routes see motherboard + NP50 channels through one shape.
-#if WINDOWS
-        services.AddSingleton<WindowsFanControlProvider>();
-        // Windows only: Linux keeps its liquidctl path for this family.
         services.AddSingleton<Nexus.Service.Cooling.CommanderCoreCoolingProvider>(sp => new Nexus.Service.Cooling.CommanderCoreCoolingProvider(
             new Nexus.Service.Cooling.RgbBridgeCommanderCoreSource(() => sp.GetRequiredService<Nexus.Service.Lighting.Rgb.RgbBridge>()),
             sp.GetRequiredService<Nexus.Service.Lighting.Rgb.IRgbController>() as Nexus.Service.Lighting.Rgb.INexusCoolingTransport
                 ?? new Nexus.Service.Lighting.Rgb.NoNexusCoolingTransport(),
             sp.GetRequiredService<IConfigStore>()));
         services.AddHostedService<Nexus.Service.Cooling.CommanderCoreCoolingWorker>();
+        // Pick the motherboard-side provider per platform, registered under
+        // the concrete type. The public IFanControlProvider / ICoolingProvider
+        // bindings below resolve to CompositeFanControlProvider so the curve
+        // engine and routes see motherboard + NP50 channels through one shape.
+#if WINDOWS
+        services.AddSingleton<WindowsFanControlProvider>();
         services.AddSingleton<IFanControlProvider>(sp => new CompositeFanControlProvider(
             sp.GetRequiredService<WindowsFanControlProvider>(),
             sp.GetRequiredService<Np50CoolingProvider>(),
@@ -331,6 +330,8 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<PluginProviderRegistry>(),
             sp.GetRequiredService<IConfigStore>(),
             new CompositeFanControlProvider.FanSource(
+                Nexus.Service.Cooling.CommanderCoreCoolingProvider.IsCommanderCoreId, sp.GetRequiredService<Nexus.Service.Cooling.CommanderCoreCoolingProvider>()),
+            new CompositeFanControlProvider.FanSource(
                 SmartHubCoolingProvider.IsSmartHubId, sp.GetRequiredService<SmartHubCoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
                 QSeriesCoolerCoolingProvider.IsQSeriesId, sp.GetRequiredService<QSeriesCoolerCoolingProvider>()),
@@ -372,7 +373,8 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton(sp => new LinuxLiquidctlProvider(
             sp.GetRequiredService<IConfigStore>(),
             sp.GetRequiredService<Nexus.Service.Lighting.Rgb.RgbBridge>(),
-            sp.GetRequiredService<Nexus.Service.Peripherals.Nzxt.KrakenHub>()));
+            sp.GetRequiredService<Nexus.Service.Peripherals.Nzxt.KrakenHub>(),
+            sp.GetRequiredService<Nexus.Service.Devices.Detection.HardwarePresence>()));
         services.AddSingleton<LinuxNvidiaFanProvider>();
         services.AddSingleton<IFanControlProvider>(sp => new CompositeFanControlProvider(
             sp.GetRequiredService<LinuxFanControlProvider>(),
@@ -386,6 +388,8 @@ public static class NexusServiceCollectionExtensions
                 QSeriesCoolerCoolingProvider.IsQSeriesId, sp.GetRequiredService<QSeriesCoolerCoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
                 LinuxLiquidctlProvider.IsLiquidctlId, sp.GetRequiredService<LinuxLiquidctlProvider>()),
+            new CompositeFanControlProvider.FanSource(
+                Nexus.Service.Cooling.CommanderCoreCoolingProvider.IsCommanderCoreId, sp.GetRequiredService<Nexus.Service.Cooling.CommanderCoreCoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
                 LinuxNvidiaFanProvider.IsNvidiaId, sp.GetRequiredService<LinuxNvidiaFanProvider>()),
             new CompositeFanControlProvider.FanSource(

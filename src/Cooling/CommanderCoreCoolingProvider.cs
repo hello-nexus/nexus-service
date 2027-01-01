@@ -13,7 +13,7 @@ namespace Nexus.Service.Cooling;
 /// <summary>
 /// Commander Core family cooling through the bundled OpenRGB daemon, the only process that opens the
 /// device. Ids are "cmdcore:{device}:ch{N}" and ":t{N}" with N the device's own port or probe index.
-/// Port 0 is the pump except on the Core XT; probe 0 is the coolant sensor where there is a pump.
+/// Only pump-equipped models reserve the first port and probe for coolant.
 /// Once a channel is commanded the whole table is written, uncommanded connected ports at a safe default.
 /// </summary>
 public sealed class CommanderCoreCoolingProvider : IFanControlProvider, ICoolingProvider
@@ -80,8 +80,8 @@ public sealed class CommanderCoreCoolingProvider : IFanControlProvider, ICooling
     public static bool IsCommanderCoreId(string id) =>
         !string.IsNullOrEmpty(id) && id.StartsWith(IdPrefix, StringComparison.Ordinal);
 
-    public static bool IsCommanderCoreName(string name) =>
-        name.StartsWith(NamePrefix, StringComparison.Ordinal);
+    public static bool IsCommanderCoreName(string name, bool includeCore = true) =>
+        name == NexusCoolingProtocol.DuoName || (includeCore && name.StartsWith(NamePrefix, StringComparison.Ordinal));
 
     public bool HasDevices
     {
@@ -675,7 +675,7 @@ public sealed class CommanderCoreCoolingProvider : IFanControlProvider, ICooling
 
     private static string TemperatureId(Device dev, int index) => $"{dev.Id}:t{index}";
 
-    private static bool HasPump(CommanderCoreStatus status) => status.ProductId != CoreXtProductId;
+    private static bool HasPump(CommanderCoreStatus status) => status.ProductId is not (CoreXtProductId or NexusCoolingProtocol.DuoProductId);
 
     private static bool IsPump(CommanderCoreStatus status, int index) => index == 0 && HasPump(status);
 

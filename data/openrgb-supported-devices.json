@@ -1,5 +1,5 @@
 {
-  "count": 2095,
+  "count": 2096,
   "devices": [
     {
       "name": "Bloody B820R",
@@ -2693,6 +2693,14 @@
       "name": "Corsair Commander Core XT",
       "vid": "0x1B1C",
       "pid": "0x0C2A",
+      "controller": "CorsairCommanderCoreController",
+      "kind": "hid",
+      "type": "cooler"
+    },
+    {
+      "name": "Corsair Commander Duo",
+      "vid": "0x1B1C",
+      "pid": "0x0C56",
       "controller": "CorsairCommanderCoreController",
       "kind": "hid",
       "type": "cooler"
