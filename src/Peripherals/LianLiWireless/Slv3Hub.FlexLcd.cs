@@ -16,7 +16,7 @@ public sealed partial class Slv3Hub
     internal const long FlexLcdStepSpacingMs = 1200;
     internal const long FlexLcdSwitchBackoffMs = 2000;
     internal const int FlexLcdSwitchAttempts = 5;
-    /// <summary>Clears of theme bits set outside Nexus per chain per service run; each ends in a SaveCfg to the fan's flash.</summary>
+    /// <summary>Clears of theme bits set outside Nexus per chain per service run; a clear that completes is saved to the fan's flash.</summary>
     internal const int FlexLcdForeignClearEpisodes = 3;
 
     private sealed class FlexLcdChainState
