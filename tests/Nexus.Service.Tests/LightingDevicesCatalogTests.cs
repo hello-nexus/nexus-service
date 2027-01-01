@@ -74,6 +74,16 @@ public class LightingDevicesCatalogTests
     }
 
     [Fact]
+    public void Catalog_ListsColorfulArgbOnceAsOpenRgbMotherboard()
+    {
+        var device = Assert.Single(LightingDevicesCatalog.All, d => d.VendorId == "0x2F4C" && d.ProductId == "0x1013");
+
+        Assert.Equal("openrgb", device.Source);
+        Assert.Equal("motherboard", device.Category);
+        Assert.Contains((0x2F4C << 16) | 0x1013, LightingDevicesCatalog.OpenRgbUsbIds);
+    }
+
+    [Fact]
     public void Catalog_OpenRgbRowsMostlyCarryUsbIds()
     {
         // Only i2c/SMBus, generic and dynamic detectors (plus a few wildcard HID

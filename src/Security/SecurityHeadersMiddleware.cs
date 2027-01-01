@@ -11,13 +11,14 @@ internal static class SecurityHeadersMiddleware
 
     // Isolated opaque-origin CSP for /sandbox.html (hosts SDK widget and Canvas
     // renderer workers). Enforces an opaque origin even if navigated to directly,
-    // blocks all network origins (no 'self', http:, https:, ws:), and limits scripts/
-    // workers to the inline bootstrapper plus opaque blob: module URLs passed from the host.
+    // blocks all network origins (no 'self', http:, https:, ws:), and limits scripts to the
+    // inline bootstrapper plus blob: modules. The worker boots from data:, since Chromium makes
+    // a blob:null worker a non-secure context (no crypto.subtle).
     internal const string SandboxContentSecurityPolicy =
         "sandbox allow-scripts; " +
         "default-src 'none'; " +
         "script-src 'unsafe-inline' blob: 'wasm-unsafe-eval'; " +
-        "worker-src blob:; " +
+        "worker-src blob: data:; " +
         "connect-src blob: data:;";
 
     // Always revalidated, never no-store: a no-store answer cannot overwrite an entry an old build left in the Q60 host's OkHttp cache.

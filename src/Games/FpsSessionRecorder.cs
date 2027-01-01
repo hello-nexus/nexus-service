@@ -39,8 +39,15 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
     private readonly ISensorProvider _sensors;
     private readonly Nexus.Service.FocusModes.FocusModeState _focus;
 
+    // Caps the once-per-process set; a full set clears, so one may log again.
+    private const int MaxNotedPids = 256;
+
     private readonly object _lock = new();
     private TrackedSession? _open;
+    private readonly HashSet<(int Pid, string Exe)> _notedUnresolved = new();
+    // Set by this tick and by the one before; a process logs only when both match.
+    private (int Pid, string Exe)? _pendingUnresolved;
+    private (int Pid, string Exe)? _previousPendingUnresolved;
     private int _modeCheckCounter;
     private CancellationTokenSource? _cts;
     private Task? _pollTask;
@@ -81,7 +88,7 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
         lock (_lock) { open = _open; _open = null; }
         if (open is not null)
         {
-            FinalizeAndPersist(open, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            FinalizeAndPersist(open, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), "service stopping");
         }
     }
 
@@ -130,9 +137,17 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
 
     internal void Tick(long nowMs)
     {
+        _previousPendingUnresolved = _pendingUnresolved;
+        _pendingUnresolved = null;
+
         if (!IsTrackingEnabled())
         {
-            lock (_lock) { _open = null; }
+            TrackedSession? dropped;
+            lock (_lock) { dropped = _open; _open = null; }
+            if (dropped is not null)
+            {
+                ServiceLog.Info($"[fps-session] discarded {Describe(dropped)}: tracking turned off");
+            }
             return;
         }
 
@@ -149,7 +164,7 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
                     _open = null;
                 }
             }
-            FinalizeAndPersist(open, nowMs);
+            FinalizeAndPersist(open, nowMs, "game exited");
             return;
         }
 
@@ -172,7 +187,7 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
                     _open = null;
                 }
             }
-            FinalizeAndPersist(open, nowMs);
+            FinalizeAndPersist(open, nowMs, "another game focused");
             OpenSession(details, otherIdentity, nowMs);
             return;
         }
@@ -217,21 +232,20 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
     // loses any frame arriving in a later batch for it.
     private void AccumulateFpsForOpenSession(TrackedSession open)
     {
-        if (!_fps.TryReadCurrentFps(out var currentFps))
-        {
-            return;
-        }
-
-        var fps = (int)Math.Round(Math.Max(0, currentFps));
-        if (!FpsSessionRules.IsValidFrameCount(fps))
-        {
-            return;
-        }
+        var read = _fps.TryReadCurrentFps(out var currentFps);
+        var fps = read ? (int)Math.Round(Math.Max(0, currentFps)) : 0;
+        var valid = read && FpsSessionRules.IsValidFrameCount(fps);
 
         lock (_lock)
         {
             if (!ReferenceEquals(_open, open))
             {
+                return;
+            }
+            if (!valid)
+            {
+                if (read) open.OutOfRangeSec++;
+                else open.NoReadingSec++;
                 return;
             }
             open.ValidSec++;
@@ -252,18 +266,59 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
 
         if (string.IsNullOrEmpty(details.ExePath))
         {
+            NoteUnresolvedIfPresenting(details.Pid, null);
             _catalog.NotifyUnknownExe();
             return;
         }
 
         if (!_catalog.TryResolve(details.ExePath, out var identity))
         {
+            NoteUnresolvedIfPresenting(details.Pid, details.ExePath);
             _catalog.NotifyUnknownExe();
             return;
         }
 
         OpenSession(details, identity, nowMs);
     }
+
+    // Once per process: a focused process with live fps that Frames cannot
+    // record. Needs two ticks in a row: the fps provider retargets the new
+    // foreground pid on its own scan, so the first tick after a focus switch
+    // can still read the previous process's fps.
+    private void NoteUnresolvedIfPresenting(int pid, string? exePath)
+    {
+        var key = (pid, exePath is null ? "" : ExeFileName(exePath));
+        if (_notedUnresolved.Contains(key))
+        {
+            return;
+        }
+        if (!_fps.TryReadCurrentFps(out var fps)
+            || !FpsSessionRules.IsValidFrameCount((int)Math.Round(Math.Max(0, fps))))
+        {
+            return;
+        }
+        if (_previousPendingUnresolved != key)
+        {
+            _pendingUnresolved = key;
+            return;
+        }
+
+        if (_notedUnresolved.Count >= MaxNotedPids)
+        {
+            _notedUnresolved.Clear();
+        }
+        _notedUnresolved.Add(key);
+
+        ServiceLog.Info(exePath is null
+            ? $"[fps-session] focused pid {pid} presents frames but has no exe path; not recorded"
+            : $"[fps-session] focused {ServiceLog.Redactable("process", key.Item2)} (pid {pid}) presents frames but is in no installed game folder; not recorded");
+    }
+
+    // Windows paths: Path.GetFileName splits on the host separator only.
+    internal static string ExeFileName(string path) => path[(path.LastIndexOfAny(['\\', '/']) + 1)..];
+
+    private static string Describe(TrackedSession s) =>
+        $"{ServiceLog.Redactable("game", s.GameName)} (pid {s.Pid})";
 
     private void OpenSession(FocusDetails details, GameIdentity identity, long nowMs)
     {
@@ -291,6 +346,8 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
             _open = open;
             _modeCheckCounter = 0;
         }
+
+        ServiceLog.Info($"[fps-session] opened {ServiceLog.Redactable("game", open.GameName)} (pid {open.Pid}, {identity.Store})");
 
         // Registers the process so the session lives until it exits, and so
         // the focus game trigger follows the process too.
@@ -323,18 +380,20 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
             closed = _open;
             _open = null;
         }
-        FinalizeAndPersist(closed, nowMs);
+        FinalizeAndPersist(closed, nowMs, "display mode changed");
 
         TryOpenIfFocusedOnAGame(_focusDetails.GetCurrentFocusDetails(), nowMs);
     }
 
-    private void FinalizeAndPersist(TrackedSession open, long endedUtcMs)
+    private void FinalizeAndPersist(TrackedSession open, long endedUtcMs, string why)
     {
         var focusedSec = (int)(open.FocusedMs / 1000);
         // Length gates the upload (MinFocusedSecToUpload), never the local row;
         // a session with no valid second measured no fps at all.
         if (open.ValidSec < 1)
         {
+            ServiceLog.Info($"[fps-session] discarded {Describe(open)}, {why}: 0 s with fps of {focusedSec} s focused "
+                + $"(no fps reading {open.NoReadingSec} s, out of range {open.OutOfRangeSec} s)");
             return;
         }
 
@@ -359,6 +418,7 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
         try
         {
             _store.Append(record);
+            ServiceLog.Info($"[fps-session] saved {Describe(open)}, {why}: {open.ValidSec} s with fps of {focusedSec} s focused");
         }
         catch (Exception ex)
         {
@@ -436,6 +496,9 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
         public long LastTickMs;
         public bool WasFocused = true;
         public int ValidSec;
+        // Focused seconds with no fresh fps reading, or one out of range.
+        public int NoReadingSec;
+        public int OutOfRangeSec;
         // Sum of once-per-second sampled fps values, not a present count -
         // see FpsSessionRecord.Frames.
         public long Frames;

@@ -39,6 +39,9 @@ public static partial class LinuxSession
     /// <summary>The session user's primary gid; pairs with <see cref="SessionUid"/>.</summary>
     public static uint? SessionGid { get; private set; }
 
+    /// <summary>The adopted session user's login name, null when the lookup failed. Set before <see cref="SessionUid"/>.</summary>
+    public static string? SessionUserName { get; private set; }
+
     /// <summary>The adopted session user's home, null when the lookup failed. Set before <see cref="SessionUid"/>.</summary>
     public static string? SessionHome { get; private set; }
 
@@ -202,6 +205,7 @@ public static partial class LinuxSession
         // Set last: LinuxPanelKioskHost.Reconcile reads a null SessionUid as "no session yet".
         SessionGid = s.Gid;
         SessionHome = string.IsNullOrEmpty(s.Home) ? null : s.Home;
+        SessionUserName = Blank(s.Name);
         SessionUid = s.Uid;
 
         Console.Error.WriteLine($"[session] root daemon adopted {s.Type ?? "unknown"} session of uid {s.Uid} (home {s.Home}, wayland {s.Wayland ?? "none"}, display {s.Display ?? "none"})");
@@ -219,7 +223,7 @@ public static partial class LinuxSession
         => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS"))
         || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR"));
 
-    private sealed record SessionInfo(uint Uid, uint Gid, string? Home, string? Type, string? Display, string? Xauthority, string? Wayland);
+    private sealed record SessionInfo(uint Uid, uint Gid, string? Name, string? Home, string? Type, string? Display, string? Xauthority, string? Wayland);
 
     private static SessionInfo? Detect()
     {
@@ -240,7 +244,7 @@ public static partial class LinuxSession
             return null;
         var props = chosen.Value.Props;
         var uid = uint.Parse(props["User"]);
-        var (gid, home) = PasswdForUid(uid);
+        var (gid, name, home) = PasswdForUid(uid);
         if (string.IsNullOrEmpty(home))
             return null; // no passwd entry - can't safely adopt this session
         var type = Blank(props.GetValueOrDefault("Type"));
@@ -250,7 +254,7 @@ public static partial class LinuxSession
             props.GetValueOrDefault("Display"),
             home,
             File.Exists);
-        return new SessionInfo(uid, gid, home, type, display, xauthority, WaylandSocket(uid));
+        return new SessionInfo(uid, gid, name, home, type, display, xauthority, WaylandSocket(uid));
     }
 
     /// <summary>
@@ -301,13 +305,14 @@ public static partial class LinuxSession
         return d;
     }
 
-    private static (uint Gid, string? Home) PasswdForUid(uint uid)
+    private static (uint Gid, string? Name, string? Home) PasswdForUid(uint uid)
     {
         // getent passwd: name:x:uid:gid:gecos:home:shell
         var fields = ShellExecutor.Run("getent", "passwd", uid.ToString()).Trim().Split(':');
         var gid = fields.Length >= 4 && uint.TryParse(fields[3], out var g) ? g : uid;
+        var name = fields.Length >= 1 && fields[0].Length > 0 ? fields[0] : null;
         var home = fields.Length >= 6 && fields[5].Length > 0 ? fields[5] : null;
-        return (gid, home);
+        return (gid, name, home);
     }
 
     /// <summary>
@@ -341,6 +346,23 @@ public static partial class LinuxSession
         };
         wrapped.AddRange(args);
         return ("setpriv", wrapped);
+    }
+
+    /// <summary>
+    /// Command for a client of the user's sound server (pactl, wpctl, ffmpeg
+    /// pulse capture): as the session user under the root daemon, null before
+    /// the daemon adopts a session (a root client would join the user's
+    /// PipeWire/PulseAudio as root), unchanged for any other run.
+    /// </summary>
+    public static (string File, List<string> Args)? TryWrapSessionAudioClient(string file, List<string> args)
+        => TryWrapSessionAudioClientCore(file, args, IsRootDaemon, SessionUid, SessionGid);
+
+    internal static (string File, List<string> Args)? TryWrapSessionAudioClientCore(
+        string file, List<string> args, bool isRootDaemon, uint? sessionUid, uint? sessionGid)
+    {
+        if (sessionUid is null || sessionGid is null)
+            return isRootDaemon ? null : (file, args);
+        return WrapSpawnAsSessionUserCore(file, args, isRootDaemon, sessionUid, sessionGid);
     }
 
     private static string? Blank(string? value) => string.IsNullOrEmpty(value) ? null : value;
@@ -479,7 +501,9 @@ public static partial class LinuxSession
     /// </summary>
     public static void ConnectSerialized(Action connect)
     {
-        if (SessionUid is null || !OperatingSystem.IsLinux())
+        // IsRootDaemon is set before any session is adopted, so a call racing
+        // the adoption still takes the gate.
+        if (!(IsRootDaemon || SessionUid is not null) || !OperatingSystem.IsLinux())
         {
             connect();
             return;

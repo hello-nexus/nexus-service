@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Peripherals.Hyte.Np50;
@@ -11,17 +12,23 @@ namespace Nexus.Service.Peripherals.Ibp;
 /// <summary>One open iBUYPOWER keyboard or mouse, as the lighting stack sees it.</summary>
 public sealed class IbpAttachedPeripheral
 {
-    public IbpAttachedPeripheral(IbpPeripheralModel model, string serial, string path)
+    public IbpAttachedPeripheral(IbpPeripheralModel model, string serial, string path,
+        IbpReportTransport transport = IbpReportTransport.Feature, bool serialFromPath = false)
     {
         Model = model;
         Serial = serial;
         Path = path;
+        Transport = transport;
+        SerialFromPath = serialFromPath;
         DeviceId = $"{IbpPeripheralProtocol.DeviceIdPrefix}{model.Id}:{serial}";
     }
 
     public IbpPeripheralModel Model { get; }
     public string Serial { get; }
     public string Path { get; }
+    public IbpReportTransport Transport { get; }
+    /// <summary>True when the unit reports no USB serial and <see cref="Serial"/> is derived from the collection path.</summary>
+    public bool SerialFromPath { get; }
     /// <summary>"ibp:&lt;model&gt;:&lt;serial&gt;" - the parent id of every card / frame for this unit.</summary>
     public string DeviceId { get; }
 }
@@ -40,22 +47,28 @@ public sealed class IbpPeripheralHub : IDisposable
 {
     private sealed class Slot
     {
-        public Slot(IbpAttachedPeripheral info, IHidDevice device)
+        public Slot(IbpAttachedPeripheral info, IHidDevice device, IbpReportTransport transport)
         {
             Info = info;
             Device = device;
+            Transport = transport;
             Frame = new byte[info.Model.FrameBytes];
         }
 
         public IbpAttachedPeripheral Info { get; }
         public IHidDevice Device { get; }
+        public IbpReportTransport Transport { get; }
         /// <summary>Reused encode buffer (no per-frame allocation).</summary>
         public byte[] Frame { get; }
         /// <summary>True once the host has taken the LEDs; reset when handed back to firmware.</summary>
         public bool SoftwareMode { get; set; }
+        /// <summary>Last frame the unit accepted, on models that skip unchanged frames; null forces the next one out.</summary>
+        public byte[]? LastSent { get; set; }
         public int Failures { get; set; }
         /// <summary>Stopwatch timestamp of the last frame sent on a capped model; 0 until the first.</summary>
         public long LastSentStamp { get; set; }
+        /// <summary>Stopwatch timestamp of the last frame or keepalive written; drives <see cref="IbpPeripheralModel.KeepaliveMs"/>.</summary>
+        public long LastWriteStamp { get; set; }
         public bool SlowWarned { get; set; }
         public long WindowStartStamp { get; set; }
         public int WindowFrames { get; set; }
@@ -66,10 +79,6 @@ public sealed class IbpPeripheralHub : IDisposable
     }
 
     private const int ConsecutiveWriteFailureThreshold = 5;
-    // A capped frame needs at least this fraction of a period since the last
-    // sent frame: the writer ticks on a jittery timer, so an exact compare
-    // would drop a tick, and a hard minimum gap can never burst.
-    private const double MinGapFraction = 0.9;
     private const double SlowWriteMs = 20;
     private const double StatsWindowSec = 60;
 
@@ -129,22 +138,47 @@ public sealed class IbpPeripheralHub : IDisposable
             return changed;
         }
 
-        var opened = new List<Slot>();
-        var claimed = new HashSet<string>(StringComparer.Ordinal);
-        var attached = Attached;
+        var candidates = new List<(HidDeviceInfo Info, IbpPeripheralModel Model, IbpReportTransport Transport)>();
         foreach (var info in infos)
         {
             if (info.VendorId != IbpPeripheralProtocol.VendorId) continue;
             var model = IbpPeripheralProtocol.ForProductId(info.ProductId);
             if (model is null || !allowed.Contains(model)) continue;
-            // Linux units stay unmatched until the feature-report length is validated there.
+            // Linux units stay unmatched until the report-length match is validated there.
             if (OperatingSystem.IsLinux() && !_matchOnLinux) continue;
-            if (info.FeatureReportByteLength != model.ReportLength) continue;
-            var serial = !string.IsNullOrWhiteSpace(info.Serial) ? info.Serial! : StableIdFromPath(info.Path);
+            var transport = SelectTransport(model, info);
+            if (transport is not null) candidates.Add((info, model, transport.Value));
+        }
+        // A unit's feature collection wins over its output collection: the claim below keeps the first per serial.
+        candidates = candidates.OrderBy(c => c.Transport).ToList();
+
+        var opened = new List<Slot>();
+        var claimed = new HashSet<string>(StringComparer.Ordinal);
+        var attached = Attached;
+        // Path-derived ids differ per collection, so serial-less units of a model all keep the transport the first one attached with.
+        var serialLessTransport = new Dictionary<IbpPeripheralModel, IbpReportTransport>();
+        foreach (var a in attached)
+        {
+            if (a.SerialFromPath) serialLessTransport.TryAdd(a.Model, a.Transport);
+        }
+        foreach (var (info, model, transport) in candidates)
+        {
+            var serialLess = string.IsNullOrWhiteSpace(info.Serial);
+            var serial = !serialLess ? info.Serial! : StableIdFromPath(info.Path);
             // One slot per physical unit: a second matching collection on the
-            // same serial would otherwise mint a duplicate device id.
-            if (!claimed.Add(model.Id + "|" + serial)) continue;
-            if (IsAttached(attached, model, serial, info.Path)) continue;
+            // same serial would otherwise mint a duplicate device id. A model
+            // that checks report ids claims only after the check passes.
+            var unitKey = model.Id + "|" + serial;
+            if (claimed.Contains(unitKey)) continue;
+            if (serialLess && serialLessTransport.TryGetValue(model, out var kept) && kept != transport) continue;
+            var checkReportId = model.AcceptsOutputReport;
+            if (!checkReportId) claimed.Add(unitKey);
+            if (IsAttached(attached, model, serial, info.Path))
+            {
+                claimed.Add(unitKey);
+                if (serialLess) serialLessTransport.TryAdd(model, transport);
+                continue;
+            }
 
             IHidDevice? dev = null;
             try { dev = _hid.Open(info.Path); }
@@ -159,8 +193,22 @@ public sealed class IbpPeripheralHub : IDisposable
                 if (first) ServiceLog.Error($"[ibp] open failed for {model.Id} at {info.Path}");
                 continue;
             }
+            if (checkReportId)
+            {
+                var rejected = ReportIdMismatch(dev, transport, IbpPeripheralProtocol.ReportIdMk11);
+                if (rejected is not null)
+                {
+                    try { dev.Dispose(); } catch { /* best effort */ }
+                    bool first;
+                    lock (_openFailed) first = _openFailed.Add(info.Path);
+                    if (first) ServiceLog.Warn($"[ibp] {model.Id} at {info.Path}: {model.ReportLength}-byte {transport.ToString().ToLowerInvariant()} report skipped, {rejected}");
+                    continue;
+                }
+                claimed.Add(unitKey);
+            }
+            if (serialLess) serialLessTransport.TryAdd(model, transport);
             lock (_openFailed) _openFailed.Remove(info.Path);
-            opened.Add(new Slot(new IbpAttachedPeripheral(model, serial, info.Path), dev));
+            opened.Add(new Slot(new IbpAttachedPeripheral(model, serial, info.Path, transport, serialLess), dev, transport));
         }
         if (opened.Count == 0) return changed;
 
@@ -177,9 +225,10 @@ public sealed class IbpPeripheralHub : IDisposable
                 }
                 _slots.Add(slot);
                 changed = true;
-                ServiceLog.Info($"[ibp] connected {slot.Info.Model.Id} (serial={slot.Info.Serial}, path={slot.Info.Path})");
-                var cap = slot.Info.Model.MaxFrameRateHz;
-                if (cap > 0) ServiceLog.Info($"[ibp] lighting rate cap on {slot.Info.Model.Id}: {cap} Hz");
+                var m = slot.Info.Model;
+                ServiceLog.Info($"[ibp] connected {m.Id} (serial={slot.Info.Serial}, path={slot.Info.Path}, "
+                    + $"collection={slot.Device.UsagePage:X4}:{slot.Device.Usage:X4}, report={slot.Transport.ToString().ToLowerInvariant()} "
+                    + $"{m.ReportLength} B x {m.ReportCount}, rate={(m.MaxFrameRateHz > 0 ? $"{m.MaxFrameRateHz} Hz cap" : "uncapped")}{(m.StaticOnly ? ", static only" : string.Empty)}{(m.KeepaliveMs > 0 ? $", keepalive {m.KeepaliveMs} ms" : string.Empty)})");
             }
             if (changed) RebuildSnapshotLocked();
         }
@@ -197,62 +246,119 @@ public sealed class IbpPeripheralHub : IDisposable
     /// Takes the LEDs from firmware on the first frame after a connect or a
     /// release. False when the unit is not open or the write failed.
     /// </summary>
-    public bool WriteFrame(string deviceId, ReadOnlySpan<RgbColor> leds)
+    /// <param name="capHz">Frames per second ceiling for this unit; null uses the model's <see cref="IbpPeripheralModel.MaxFrameRateHz"/>, 0 is uncapped.</param>
+    public bool WriteFrame(string deviceId, ReadOnlySpan<RgbColor> leds, int? capHz = null)
     {
         lock (_io)
         {
             var slot = FindLocked(deviceId);
             if (slot is null) return false;
             var model = slot.Info.Model;
+            var cap = capHz ?? model.MaxFrameRateHz;
+            IbpPeripheralProtocol.EncodeFrame(model, leds, slot.Frame);
             var now = _clock();
-            if (model.MaxFrameRateHz > 0 && slot.LastSentStamp != 0
-                && now - slot.LastSentStamp < MinGapStamps(model.MaxFrameRateHz))
+            var toSend = slot.Frame;
+            var keepalive = false;
+            var unchanged = model.SendsOnlyOnChange && slot.SoftwareMode && slot.LastSent is not null
+                && slot.Frame.AsSpan().SequenceEqual(slot.LastSent);
+            if (unchanged || (cap > 0 && slot.LastSentStamp != 0 && now - slot.LastSentStamp < MinGapStamps(cap)))
             {
-                slot.WindowSkipped++;
-                return true;
+                if (!unchanged) slot.WindowSkipped++;
+                if (!KeepaliveDueLocked(slot, now)) return true;
+                // Resends what the unit shows, so the cap still paces content and its gap is not restarted.
+                toSend = slot.LastSent!;
+                keepalive = true;
             }
             try
             {
                 if (!slot.SoftwareMode)
                 {
                     var take = IbpPeripheralProtocol.SoftwareModeReport(model);
-                    if (take is not null && !slot.Device.SetFeature(take))
+                    if (take is not null && !Send(slot, take))
                         return RecordFailureLocked(slot, "software-mode");
                     slot.SoftwareMode = true;
                 }
-                IbpPeripheralProtocol.EncodeFrame(model, leds, slot.Frame);
                 var writeStart = _clock();
                 for (var r = 0; r < model.ReportCount; r++)
                 {
-                    if (!slot.Device.SetFeature(slot.Frame.AsSpan(r * model.ReportLength, model.ReportLength)))
-                        return RecordFailureLocked(slot, "frame");
+                    if (!Send(slot, toSend.AsSpan(r * model.ReportLength, model.ReportLength)))
+                        return RecordFailureLocked(slot, keepalive ? "keepalive" : "frame");
                 }
                 var writeEnd = _clock();
+                if (model.SendsOnlyOnChange && !keepalive)
+                {
+                    slot.LastSent ??= new byte[slot.Frame.Length];
+                    slot.Frame.CopyTo(slot.LastSent, 0);
+                }
                 slot.Failures = 0;
                 Nexus.Service.Lighting.LightingWriteHealth.Shared.NoteSuccess(slot.Info.DeviceId, slot.Info.Model.HandlerId);
-                if (model.MaxFrameRateHz > 0) slot.LastSentStamp = now;
-                RecordWriteTimingLocked(slot, writeEnd - writeStart, writeEnd);
+                if (cap > 0 && !keepalive) slot.LastSentStamp = now;
+                slot.LastWriteStamp = now;
+                RecordWriteTimingLocked(slot, cap, writeEnd - writeStart, writeEnd);
                 return true;
             }
             catch (ObjectDisposedException) { return false; }
             catch (Exception ex)
             {
-                ServiceLog.Error($"[ibp] frame write failed on {model.Id}: {ex.GetType().Name}: {ex.Message}");
+                ServiceLog.Error($"[ibp] {(keepalive ? "keepalive" : "frame")} write failed on {model.Id}: {ex.GetType().Name}: {ex.Message}");
                 return RecordFailureLocked(slot, ex.GetType().Name);
             }
         }
     }
 
-    private static long MinGapStamps(int hz) => (long)(Stopwatch.Frequency / (double)hz * MinGapFraction);
+    // Caller must hold _io.
+    private static bool KeepaliveDueLocked(Slot slot, long now)
+    {
+        var ms = slot.Info.Model.KeepaliveMs;
+        return ms > 0 && slot.SoftwareMode && slot.LastSent is not null
+            && now - slot.LastWriteStamp >= ms * Stopwatch.Frequency / 1000;
+    }
+
+    private static bool Send(Slot slot, ReadOnlySpan<byte> report) =>
+        slot.Transport == IbpReportTransport.Feature ? slot.Device.SetFeature(report) : slot.Device.Write(report);
+
+    /// <summary>
+    /// Picks the transport from the collection's descriptor, never a trial
+    /// write: a feature report of the model's length, else (MK11 only) an
+    /// output report of that length.
+    /// </summary>
+    internal static IbpReportTransport? SelectTransport(IbpPeripheralModel model, HidDeviceInfo info)
+    {
+        if (info.FeatureReportByteLength == model.ReportLength) return IbpReportTransport.Feature;
+        if (model.AcceptsOutputReport && info.OutputReportByteLength == model.ReportLength) return IbpReportTransport.Output;
+        return null;
+    }
+
+    /// <summary>
+    /// Null when the collection's value caps for <paramref name="transport"/>
+    /// carry <paramref name="reportId"/>; otherwise why not. Unreadable feature
+    /// caps pass (the length match alone, as for every model, and the only
+    /// signal off Windows); unreadable output caps fail.
+    /// </summary>
+    private static string? ReportIdMismatch(IHidDevice dev, IbpReportTransport transport, byte reportId)
+    {
+        var caps = dev as IHidFeatureCaps;
+        var output = transport == IbpReportTransport.Output;
+        var list = output ? caps?.ReadOutputValueCaps() : caps?.ReadFeatureValueCaps();
+        if (list is null) return output ? "output caps unreadable" : null;
+        foreach (var c in list)
+        {
+            if (c.ReportId == reportId) return null;
+        }
+        return $"no report id 0x{reportId:X2} in its {(output ? "output" : "feature")} caps";
+    }
+
+    // A period between write starts less 1 ms, so timer ticks that land a hair early on a 100 ms boundary still pass.
+    private static long MinGapStamps(int hz) => Stopwatch.Frequency / hz - Stopwatch.Frequency / 1000;
 
     private static double StampsToMs(long stamps) => stamps * 1000.0 / Stopwatch.Frequency;
 
     // Caller must hold _io. Per-unit SetFeature timing: one summary line per
     // stats window while frames flow, and one warning per window on a slow
     // write. Capped models only.
-    private void RecordWriteTimingLocked(Slot slot, long writeStamps, long now)
+    private void RecordWriteTimingLocked(Slot slot, int capHz, long writeStamps, long now)
     {
-        if (slot.Info.Model.MaxFrameRateHz <= 0) return;
+        if (capHz <= 0) return;
         if (slot.WindowStartStamp == 0) slot.WindowStartStamp = now;
         slot.WindowFrames++;
         slot.WindowTotalStamps += writeStamps;
@@ -272,7 +378,7 @@ public sealed class IbpPeripheralHub : IDisposable
         var windowMs = StampsToMs(now - slot.WindowStartStamp);
         if (windowMs < StatsWindowSec * 1000) return;
         var avg = StampsToMs(slot.WindowTotalStamps) / slot.WindowFrames;
-        ServiceLog.Info($"[ibp] write stats {slot.Info.Model.Id} ({slot.Info.Serial}): frames={slot.WindowFrames} skipped={slot.WindowSkipped} "
+        ServiceLog.Info($"[ibp] write stats {slot.Info.Model.Id} ({slot.Info.Serial}): cap={capHz}Hz frames={slot.WindowFrames} skipped={slot.WindowSkipped} "
             + $"avg={avg:F2} ms max={StampsToMs(slot.WindowMaxStamps):F2} ms over{(int)SlowWriteMs}ms={slot.WindowSlow} window={windowMs / 1000:F0}s");
         ResetStatsWindow(slot);
     }
@@ -286,6 +392,15 @@ public sealed class IbpPeripheralHub : IDisposable
         slot.WindowTotalStamps = 0;
         slot.WindowMaxStamps = 0;
         slot.SlowWarned = false;
+    }
+
+    /// <summary>Resends the current frame to every unit on its next write: the keyboards may lose their colors across sleep without re-enumerating.</summary>
+    public void OnSystemResumed()
+    {
+        lock (_io)
+        {
+            foreach (var slot in _slots) slot.LastSent = null;
+        }
     }
 
     /// <summary>Return one unit's LEDs to its onboard animation. No-op unless the host holds them.</summary>
@@ -343,12 +458,13 @@ public sealed class IbpPeripheralHub : IDisposable
     {
         if (!slot.SoftwareMode) return;
         slot.SoftwareMode = false;
+        slot.LastSent = null;
         ResetStatsWindow(slot);
         var give = IbpPeripheralProtocol.FirmwareModeReport(slot.Info.Model);
         if (give is null) return;
         try
         {
-            if (!slot.Device.SetFeature(give))
+            if (!Send(slot, give))
                 ServiceLog.Warn($"[ibp] firmware handback refused on {slot.Info.Model.Id}");
         }
         catch (Exception ex)

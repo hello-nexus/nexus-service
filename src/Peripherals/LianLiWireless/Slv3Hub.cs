@@ -1568,6 +1568,7 @@ public sealed partial class Slv3Hub : IDisposable
     /// </summary>
     public bool PollTick()
     {
+        ReadFlexScreensControlled();
         _usbAioMac = ReadUsbAioMac();
         _usbAioPresent = ReadUsbAioPresent();
         RefreshLockSetting();
@@ -1593,6 +1594,7 @@ public sealed partial class Slv3Hub : IDisposable
     /// </summary>
     public bool DriveTick()
     {
+        ReadFlexScreensControlled();
         var usbAioMac = ReadUsbAioMac();
         _usbAioMac = usbAioMac;
         _usbAioPresent = ReadUsbAioPresent();
@@ -2460,6 +2462,7 @@ public sealed partial class Slv3Hub : IDisposable
     // L-Connect does this on every loop pass until the device list echoes the result.
     private void SyncControlLocked()
     {
+        DropUncontrolledForeignFlexClearsLocked();
         List<string>? done = null;
         List<(string Key, Slv3PendingCommand Cmd)>? ticked = null;
         foreach (var (key, cmd) in _pendingCommands)

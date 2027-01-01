@@ -27,8 +27,8 @@ public sealed class CorsairLinkHub : IDisposable
 
     private readonly object _lock = new();
     private readonly byte[] _write = new byte[CorsairLinkProtocol.WriteBufferLength];
-    // _readRaw receives the full interrupt-IN report (report-id byte at [0]); _read
-    // holds it stripped of that byte, the layout the parsers are calibrated to.
+    // _readRaw receives the interrupt-IN report as the OS returns it (report-id byte at
+    // [0] on Windows only); _read holds the bare report, the layout the parsers expect.
     private readonly byte[] _readRaw = new byte[CorsairLinkProtocol.WriteBufferLength];
     private readonly byte[] _read = new byte[CorsairLinkProtocol.ReportLength];
     // Color stream scratch: 6-byte inner header + the concatenated RGB. 8192 caps
@@ -134,8 +134,9 @@ public sealed class CorsairLinkHub : IDisposable
             var remaining = (int)Math.Max(1, deadline - Environment.TickCount64);
             var n = device.Read(buffer, remaining);
             if (n <= 0) return false;
-            var hex = $"n={n} {Hex(buffer, Math.Min(n, TraceReplyBytes))}";
-            var echo = n > 1 + CorsairLinkProtocol.ResponseCommandOffset ? buffer[1 + CorsairLinkProtocol.ResponseCommandOffset] : (byte)0;
+            var off = CorsairLinkProtocol.ReportIdOffset(n);
+            var hex = $"n={n} {Hex(buffer.AsSpan(off), Math.Min(n - off, TraceReplyBytes))}";
+            var echo = n > off + CorsairLinkProtocol.ResponseCommandOffset ? buffer[off + CorsairLinkProtocol.ResponseCommandOffset] : (byte)0;
             if (!TakeOwedReply(echo))
             {
                 heard = hex;
@@ -439,11 +440,12 @@ public sealed class CorsairLinkHub : IDisposable
         {
             var n = _device?.Read(_readRaw, ResyncReadTimeoutMs) ?? 0;
             if (n <= 0) return false;
-            if (n <= 1 + CorsairLinkProtocol.ResponseCommandOffset) continue;
-            var echo = _readRaw[1 + CorsairLinkProtocol.ResponseCommandOffset];
+            var off = CorsairLinkProtocol.ReportIdOffset(n);
+            if (n <= off + CorsairLinkProtocol.ResponseCommandOffset) continue;
+            var echo = _readRaw[off + CorsairLinkProtocol.ResponseCommandOffset];
             if (echo == 0 || TakeOwedLocked(echo)) continue;
             ForeignHostSeen = true;
-            ForeignReplyHex = $"dwell echo={echo:x2} reply={Hex(_readRaw.AsSpan(1), TraceReplyBytes)}";
+            ForeignReplyHex = $"dwell echo={echo:x2} reply={Hex(_readRaw.AsSpan(off), TraceReplyBytes)}";
             TraceNote($"foreign {ForeignReplyHex}");
             return true;
         }
@@ -866,10 +868,11 @@ public sealed class CorsairLinkHub : IDisposable
         if (_device == null) return -1;
         var n = _device.Read(_readRaw, timeoutMs);
         if (n <= 0) return n;
-        if (_trace != null) TraceNote(_traceQuiet ? $"drain n={n}" : $"drain n={n} {Hex(_readRaw.AsSpan(1), TraceReplyBytes)}");
-        _readRaw.AsSpan(1, CorsairLinkProtocol.ReportLength).CopyTo(_read);
+        var off = CorsairLinkProtocol.ReportIdOffset(n);
+        if (_trace != null) TraceNote(_traceQuiet ? $"drain n={n}" : $"drain n={n} {Hex(_readRaw.AsSpan(off), TraceReplyBytes)}");
+        _readRaw.AsSpan(off, CorsairLinkProtocol.ReportLength).CopyTo(_read);
         NoteEcho(0);
-        return n - 1;
+        return n - off;
     }
 
     // Every open HID handle receives every input report, so another program's
@@ -952,15 +955,17 @@ public sealed class CorsairLinkHub : IDisposable
             if (_owedReplies[command[0]] < OwedReplyMaxCount) _owedReplies[command[0]]++;
             return n;
         }
+        var idOff = CorsairLinkProtocol.ReportIdOffset(n);
         if (_trace != null)
         {
-            TraceNote(_traceQuiet ? $"in n={n} status={_readRaw[1 + CorsairLinkProtocol.ResponseStatusOffset]:x2}" : $"in n={n} {Hex(_readRaw.AsSpan(1), TraceReplyBytes)}");
+            TraceNote(_traceQuiet ? $"in n={n} status={_readRaw[idOff + CorsairLinkProtocol.ResponseStatusOffset]:x2}" : $"in n={n} {Hex(_readRaw.AsSpan(idOff), TraceReplyBytes)}");
         }
-        // Windows ReadFile returns the report with the report-id byte at [0]; hidapi
-        // (which the parsers mirror) drops it. Strip it and report the stripped length.
-        _readRaw.AsSpan(1, CorsairLinkProtocol.ReportLength).CopyTo(_read);
+        // Windows ReadFile returns the report with the report-id byte at [0]; hidraw,
+        // IOHIDDevice and hidapi (which the parsers mirror) drop it. Strip it when
+        // present and report the bare length.
+        _readRaw.AsSpan(idOff, CorsairLinkProtocol.ReportLength).CopyTo(_read);
         NoteEcho(command[0]);
-        return n - 1;
+        return n - idOff;
     }
 
     public void Dispose()

@@ -151,6 +151,10 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
             (cables ??= new()).Add((DeviceIdFor(fan.Mac), StrimerProductKeyFor((byte)fan.DevType), ledCount));
         }
         if (cables is null) return;
+        foreach (var cable in cables)
+        {
+            Nexus.Service.Lighting.Zones.ZoneSeedCounts.Note(cable.DeviceId, cable.LedCount);
+        }
         var seeded = _store.Load().Devices.ZoneLedCounts;
         var pending = false;
         foreach (var cable in cables)
@@ -244,6 +248,7 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
         layouts.TryGetValue(zone.Id, out var layout);
         return new LightingDevice
         {
+            Brand = "Lian Li",
             Id = zone.Id,
             DeviceKey = zone.DeviceKey,
             Name = zone.Name,

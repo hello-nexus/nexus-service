@@ -28,6 +28,7 @@ public partial class PersistedCopySiteTests
         "src/Cooling/FanProfiles.cs:LinearCurveData",
         "src/Cooling/FanProfiles.cs:CurveDocument",
         "src/Deck/DeckModesMigration.cs:DeckPreset",
+        "src/Profiles/PresetDeckBundle.cs:DeckInstance",
         "src/Deck/DeckWidgetLayoutMigration.cs:DeckPreset",
         "src/Deck/RecentAppsService.cs:RecentApp",
         "src/Lifecycle/FeatureReconciler.cs:FeaturesSettings",

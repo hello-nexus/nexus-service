@@ -1,6 +1,6 @@
 using System;
 using System.Linq;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Xunit;
 
 namespace Nexus.Service.Tests.MiniHub;

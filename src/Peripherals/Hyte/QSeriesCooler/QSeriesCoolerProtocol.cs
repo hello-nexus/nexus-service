@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
-using Nexus.Service.Peripherals.Hyte.MiniHub; // RgbColor: shared HYTE serial RGB triple
+using Nexus.Service.Peripherals.Ibp.MiniHub; // RgbColor: serial RGB triple shared with the MiniHub
 
 namespace Nexus.Service.Peripherals.Hyte.QSeriesCooler;
 

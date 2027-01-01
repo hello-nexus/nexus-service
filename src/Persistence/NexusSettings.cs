@@ -418,6 +418,9 @@ public sealed class TelemetrySettings : System.Text.Json.Serialization.IJsonOnDe
     /// <summary>Same role as <see cref="FleetRamReadAt"/> for <see cref="FleetDrives"/>; the two lists expire independently.</summary>
     public string FleetDrivesReadAt { get; set; } = "";
 
+    /// <summary>Device strings last delivered in fleet specs, for models that had any; stand in for a model whose string read failed this run.</summary>
+    public List<Nexus.Service.Telemetry.FleetUsbModelStrings> FleetUsbStrings { get; set; } = new();
+
     /// <summary>Latched true by SystemProfileService the first time the Y70 handler reports connected; sent in fleet specs as y70Seen.</summary>
     public bool FleetY70Seen { get; set; }
 
@@ -864,6 +867,24 @@ public static class DevicePinKinds
     public static bool IsKnown(string? kind) => kind is Static or Animate or Mirror or Media;
 }
 
+/// <summary>A Linux i2c device whose saved keys moved to its bus-less id.</summary>
+public sealed class SmbusMovedId
+{
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    /// <summary>The bus-numbered id the device had when its keys moved; its keys win over other bus numbers.</summary>
+    public string Origin { get; set; } = "";
+    /// <summary>The bus-numbered ids its keys were saved under when they moved.</summary>
+    public List<string>? MovedFrom { get; set; }
+    /// <summary>OpenRGB reported RAM: keys under other bus numbers merge, Origin's winning; any other device moves only keys under Origin or MovedFrom.</summary>
+    public bool Ram { get; set; }
+    /// <summary>Set once the id named several devices: the bus-numbered ids its keys were copied to.</summary>
+    public List<string>? CopiedTo { get; set; }
+
+    public SmbusMovedId Clone() => new() { Origin = Origin, MovedFrom = MovedFrom is null ? null : [.. MovedFrom], Ram = Ram, CopiedTo = CopiedTo is null ? null : [.. CopiedTo], ExtensionData = UnknownFields.Clone(ExtensionData) };
+}
+
 /// <summary>
 /// A device pinned to its own source instead of following the global mode, in
 /// every mode, until the pin is cleared. <c>static</c> carries a whole Static
@@ -1029,12 +1050,12 @@ public sealed class LightingSettings : System.Text.Json.Serialization.IJsonOnDes
     /// <summary>When true, BeatsProvider runs audio capture + spectrum analysis and
     /// publishes to AudioState so shaders react via the u_audio* uniforms.</summary>
     public bool MusicReactive { get; set; } = InstallDefaults.Lighting.MusicReactive;
-    /// <summary>Render endpoint the Windows loopback captures; empty follows the
-    /// system default. An unplugged pick falls back to the default until it returns.</summary>
+    /// <summary>Device audio-reactive capture listens to (Windows endpoint id, Linux
+    /// sink/source name); empty follows the system default. An unplugged pick falls back to the default until it returns.</summary>
     public string AudioOutputDeviceId { get; set; } = "";
     /// <summary>Name captured with the pick, shown while the device is unplugged.</summary>
     public string AudioOutputDeviceName { get; set; } = "";
-    /// <summary>"output" or "input"; empty means "output". Windows capture only.</summary>
+    /// <summary>"output" or "input"; empty means "output". Windows and Linux capture.</summary>
     public string AudioOutputDeviceDirection { get; set; } = "";
     /// <summary>Post-process applied to the Screen Mirror frame stream (hue / colorize / saturation / contrast). Persists across sessions so the user's tweak survives a service restart.</summary>
     public PostProcessSettings ScreenEffect { get; set; } = new();
@@ -2191,6 +2212,12 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
     /// <summary>"{device name}#{same-name ordinal}" -> the "openrgb-N" id a serial- and location-less OpenRGB device first had, kept for good so its settings stay put when the list reorders.</summary>
     public Dictionary<string, string> OpenRgbPinnedIds { get; set; } = new();
 
+    /// <summary>Bus-less Linux i2c ids whose saved keys moved to them; outside <see cref="SmbusSharedIds"/> these devices drop the /dev/i2c bus number.</summary>
+    public Dictionary<string, SmbusMovedId> SmbusBuslessIds { get; set; } = new();
+
+    /// <summary>Bus-less Linux i2c ids ever seen on two devices, or saved under two bus numbers; these keep the bus-numbered id for good.</summary>
+    public List<string> SmbusSharedIds { get; set; } = new();
+
     /// <summary>Detector names from <see cref="Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults"/> the user turned on; every other one stays disabled.</summary>
     public List<string> OpenRgbGamepadDetectorsAllowed { get; set; } = new();
 
@@ -2727,7 +2754,7 @@ public sealed class DeckPreset : IAppBoundPreset
     IReadOnlyList<PresetAppBinding>? IAppBoundPreset.Apps => Apps;
 }
 
-/// <summary>One deck instance's mode + active preset. Keyed "streamdeck:&lt;serial&gt;" (never GC'd) or "widget:&lt;panelWidgetId&gt;" (GC'd when the widget id no longer appears in any layout).</summary>
+/// <summary>One deck instance's mode + active preset. Keyed "streamdeck:&lt;serial&gt;" (never GC'd) or "widget:&lt;panelWidgetId&gt;" (kept after the widget leaves its layout).</summary>
 public sealed class DeckInstance
 {
     [System.Text.Json.Serialization.JsonExtensionData]

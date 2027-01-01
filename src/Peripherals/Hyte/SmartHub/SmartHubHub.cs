@@ -10,7 +10,7 @@ namespace Nexus.Service.Peripherals.Hyte.SmartHub;
 
 /// <summary>
 /// Singleton coordinator for a HYTE SmartHub. Mirrors
-/// <see cref="Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub"/>: opens the
+/// <see cref="Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHub"/>: opens the
 /// COM port lazily, exposes a <see cref="SmartHubState"/> snapshot, and lets
 /// the lighting + cooling capability classes push LED frames / fan speeds.
 ///

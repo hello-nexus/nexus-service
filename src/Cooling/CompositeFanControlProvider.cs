@@ -177,15 +177,22 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
         return combined;
     }
 
-    public IReadOnlyList<FanChannel> GetDevicePumpChannels()
+    public IReadOnlyList<FanChannel> GetDevicePumpChannels() => GetDeviceCoolingChannels().Pumps;
+
+    public DeviceCoolingChannels GetDeviceCoolingChannels()
     {
-        var combined = new List<FanChannel>();
+        var pumps = new List<FanChannel>();
+        var fans = new List<FanChannel>();
         foreach (var source in GatedSources())
-            combined.AddRange(Call(source, "a pump read", source.GetFanChannels, Array.Empty<FanChannel>()));
-        foreach (var ch in combined)
-            InferPumpKind(ch);
-        combined.RemoveAll(c => c.Kind != FanKinds.Pump || string.IsNullOrEmpty(c.DeviceId));
-        return combined;
+        {
+            var channels = Call(source, "a device channel read", source.GetFanChannels, Array.Empty<FanChannel>());
+            foreach (var ch in channels)
+                InferPumpKind(ch);
+            DeviceCoolingChannels.Split(channels, source as IFanSensorOmissions, pumps, fans);
+        }
+        // A copy: the routes edit the live map in place.
+        var names = _store is null ? null : CoolingSnapshots.FanNames(_store.Load().Cooling);
+        return new DeviceCoolingChannels(pumps, fans, names is { Count: > 0 } ? names : null);
     }
 
     public float? ReadTemperature(string sensorId)

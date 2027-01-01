@@ -106,10 +106,8 @@ public static class PanelRotation
         return Contains(SupportedFor(caps), rotation) ? rotation : 0;
     }
 
-    /// <summary>The rotation a record takes until the user picks one: the LMK100 glass is mounted upside down in its keyboard.</summary>
-    public static int DefaultFor(PanelDeviceCapabilities? caps) =>
-        string.Equals(caps?.Family, Peripherals.BulkPanels.ZMatricesModel.Lmk100.HandlerId, StringComparison.Ordinal)
-        && Contains(SupportedFor(caps), 180) ? 180 : 0;
+    /// <summary>The rotation a record takes until the user picks one; the LMK100 on firmware 1.0.3 is upright at 0 too.</summary>
+    public static int DefaultFor(PanelDeviceCapabilities? caps) => 0;
 
     /// <summary>The rotation a stored record asks for, folding in legacy fields a pre-rotation build wrote.</summary>
     public static int Effective(PanelDeviceRecord record)

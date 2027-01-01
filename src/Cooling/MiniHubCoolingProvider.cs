@@ -3,13 +3,13 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Models.Cooling;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Nexus.Service.Platform;
 
 namespace Nexus.Service.Cooling;
 
 /// <summary>
-/// Bridges the HYTE MiniHub into the cooling subsystem. The MiniHub has
+/// Bridges the iBUYPOWER MiniHub into the cooling subsystem. The MiniHub has
 /// only two physical fan ports - port 1 (1 fan) and port 2 (up to 3
 /// daisy-chained fans sharing one tach + one PWM). We surface one
 /// <see cref="FanChannel"/> per populated port, mirroring HYTE's own

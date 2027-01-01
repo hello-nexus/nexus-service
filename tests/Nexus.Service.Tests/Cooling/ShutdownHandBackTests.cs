@@ -7,7 +7,7 @@ using Nexus.Service.Cooling;
 using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting.Rgb;
 using Nexus.Service.Models.Cooling;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Plugins;
 using Xunit;

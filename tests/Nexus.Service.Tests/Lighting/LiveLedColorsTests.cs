@@ -5,7 +5,7 @@ using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Persistence;
 using Xunit;
 using CnvsColor = Nexus.Service.Peripherals.Hyte.Cnvs.RgbColor;
-using MiniHubColor = Nexus.Service.Peripherals.Hyte.MiniHub.RgbColor;
+using MiniHubColor = Nexus.Service.Peripherals.Ibp.MiniHub.RgbColor;
 using Np50Color = Nexus.Service.Peripherals.Hyte.Np50.RgbColor;
 using SmartHubColor = Nexus.Service.Peripherals.Hyte.SmartHub.RgbColor;
 

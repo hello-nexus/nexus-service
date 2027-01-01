@@ -13,7 +13,7 @@ namespace Nexus.Service.Cooling;
 /// Bridges the NZXT RGB & Fan Controller's three fan headers into the fan-control
 /// subsystem, one channel id per header (<c>nzxt-fan-controller:fan</c> plus the zero-based index).
 /// </summary>
-public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoolingProvider
+public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoolingProvider, IFanSensorOmissions
 {
     private const string IdPrefix = NzxtFanControllerHub.DeviceId + ":";
     private const string FanMarker = IdPrefix + "fan";
@@ -43,6 +43,37 @@ public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoo
     public NzxtFanControllerCoolingProvider(NzxtFanControllerHub hub)
     {
         _hub = hub;
+    }
+
+    // On Linux the nzxt-smart2 driver can bind the controller, and the sensor list shows its hwmon fans.
+    public bool OmitsFanSensor(FanChannel channel) => OperatingSystem.IsLinux() && ListedByHwmon();
+
+    /// <summary>The monotonic clock the hwmon check is cached on; tests replace it.</summary>
+    internal Func<long> NowMs { get; init; } = () => Environment.TickCount64;
+
+    // Re-read at most this often: every monitoring tick asks once per fan channel.
+    internal const int HwmonCheckMs = 10_000;
+#if LINUX_SOURCES
+    private sealed record HwmonCheck(long AtMs, bool Listed);
+    private HwmonCheck? _hwmon;
+#endif
+
+    internal bool ListedByHwmon(string sysRoot = "/sys")
+    {
+#if !LINUX_SOURCES
+        return false;
+#else
+        var now = NowMs();
+        if (_hwmon is { } c && now - c.AtMs < HwmonCheckMs)
+        {
+            return c.Listed;
+        }
+        var listed = Nexus.Service.Platform.Linux.LinuxSysfs.AnyUsbHid(
+            Nexus.Service.Platform.Linux.LinuxSysfs.HidDevicesWithHwmonFans(sysRoot),
+            NzxtFanControllerProtocol.VendorId, NzxtFanControllerProtocol.ProductIds);
+        _hwmon = new HwmonCheck(now, listed);
+        return listed;
+#endif
     }
 
     public static bool IsNzxtFanControllerId(string id) =>

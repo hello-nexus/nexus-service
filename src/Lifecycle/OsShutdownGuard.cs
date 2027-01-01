@@ -58,7 +58,7 @@ public static class OsShutdownGuard
         try
         {
             Directory.CreateDirectory(directory);
-            var record = new OsShutdownRecord { UtcTicks = DateTime.UtcNow.Ticks, UptimeMs = Environment.TickCount64 };
+            var record = new OsShutdownRecord { UtcTicks = DateTime.UtcNow.Ticks, UptimeMs = SystemUptime.BootElapsedMs };
             File.WriteAllBytes(Path.Combine(directory, FileName),
                 JsonSerializer.SerializeToUtf8Bytes(record, AppJsonContext.Default.OsShutdownRecord));
         }
@@ -102,7 +102,7 @@ public static class OsShutdownGuard
             reason = "this service received the OS shutdown control";
             return true;
         }
-        if (IsInsideShutdown(Read(directory), DateTime.UtcNow, Environment.TickCount64, Window))
+        if (IsInsideShutdown(Read(directory), DateTime.UtcNow, SystemUptime.BootElapsedMs, Window))
         {
             reason = "an OS shutdown signal was recorded earlier in this boot";
             return true;

@@ -24,7 +24,18 @@ internal static class LinuxBrowsers
     /// one, so user-scope and package-manager prefixes are listed, not inherited.</summary>
     internal static List<string> SearchDirs()
     {
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var dirs = FixedSearchDirs(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        foreach (var entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(':'))
+        {
+            if (entry.Length > 0)
+                dirs.Add(entry);
+        }
+        return dirs;
+    }
+
+    /// <summary>The searched directories other than PATH; installer/linux/install.sh copies them.</summary>
+    internal static List<string> FixedSearchDirs(string? home)
+    {
         var dirs = new List<string>
         {
             "/usr/bin", "/usr/local/bin", "/bin", "/opt/bin",
@@ -34,11 +45,6 @@ internal static class LinuxBrowsers
         {
             dirs.Add(Path.Combine(home, ".local", "share", "flatpak", "exports", "bin"));
             dirs.Add(Path.Combine(home, ".local", "bin"));
-        }
-        foreach (var entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(':'))
-        {
-            if (entry.Length > 0)
-                dirs.Add(entry);
         }
         return dirs;
     }

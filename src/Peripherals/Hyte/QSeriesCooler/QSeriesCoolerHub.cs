@@ -5,13 +5,13 @@ using Nexus.Service.Devices.Firmware;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Platform;
 // Q-series shares the MiniHub RGB triple; alias to avoid the Np50.RgbColor clash.
-using RgbColor = Nexus.Service.Peripherals.Hyte.MiniHub.RgbColor;
+using RgbColor = Nexus.Service.Peripherals.Ibp.MiniHub.RgbColor;
 
 namespace Nexus.Service.Peripherals.Hyte.QSeriesCooler;
 
 /// <summary>
 /// Singleton coordinator for a HYTE Q-series (Q60 / Q80) cooler controller.
-/// Mirrors <see cref="Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub"/>:
+/// Mirrors <see cref="Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHub"/>:
 /// opens the COM port lazily, polls the firmware version, exposes a state
 /// snapshot, streams LED frames, and carries the "drop into DFU" handshake.
 /// Reuses the product-agnostic <see cref="Np50SerialTransport"/>.

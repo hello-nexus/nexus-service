@@ -56,8 +56,6 @@ public static class UniversalScreen88Protocol
     /// <summary>Closes every packet; the firmware rejects a block without it.</summary>
     private static ReadOnlySpan<byte> Tail => new byte[] { 0xA1, 0x1A };
 
-    private static byte[]? _emptyOverlay;
-
     /// <summary>Builds one 512-byte packet; <paramref name="timestampMs"/> (plaintext [4..8], LE) must strictly increase within a session.</summary>
     public static byte[] EncodeCommand(byte command, ReadOnlySpan<byte> parameters, uint timestampMs)
     {
@@ -123,14 +121,10 @@ public static class UniversalScreen88Protocol
     /// every JPEG and keeps whatever was last pushed there (L-Connect's sensor overlay), so
     /// one of these goes out at connect.
     /// </summary>
-    public static byte[] EmptyOverlayPng()
+    public static byte[] EmptyOverlayPng(int width, int height)
     {
-        if (_emptyOverlay is { } cached)
-        {
-            return cached;
-        }
-        using var image = RenderKit.NewImage(Width, Height);
-        return _emptyOverlay = RenderKit.EncodePng(image);
+        using var image = RenderKit.NewImage(width, height);
+        return RenderKit.EncodePng(image);
     }
 
     /// <summary>
@@ -151,4 +145,19 @@ public static class UniversalScreen88Protocol
         var input = plain.ToArray();
         return encryptor.TransformFinalBlock(input, 0, input.Length);
     }
+}
+
+/// <summary>
+/// A glass on the Universal Screen 8.8 protocol; Width x Height is its native portrait framebuffer.
+/// <paramref name="HalfTurned"/> screen shows the 8.8's frames upside down, so each frame takes an extra half turn.
+/// </summary>
+public sealed record UniversalScreenModel(string Id, string Name, int ProductId, int Width, int Height, double Dpi, bool HalfTurned = false)
+{
+    public static readonly UniversalScreenModel Screen88 = new(
+        UniversalScreen88Driver.Id, "Lian Li Universal Screen 8.8", UniversalScreen88Protocol.ProductId,
+        UniversalScreen88Protocol.Width, UniversalScreen88Protocol.Height, 225);
+
+    /// <summary>The sold landscape resolution (lian-li.com spec table) turned to its native portrait; dpi is that resolution over the diagonal.</summary>
+    public static readonly UniversalScreenModel Screen92 = new(
+        "lianli-screen92", "Lian Li 9.2 LCD Kit", 0xA092, 462, 1920, 215, HalfTurned: true);
 }

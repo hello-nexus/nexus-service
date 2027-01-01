@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Peripherals.Hyte.Cnvs;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Peripherals.Hyte.QSeriesCooler;
 using Nexus.Service.Peripherals.Hyte.SmartHub;

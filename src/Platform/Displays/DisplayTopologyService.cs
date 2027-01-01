@@ -474,7 +474,11 @@ public sealed class DisplayTopologyService : IDisposable
             // a curated known display asserts touch - the association is
             // unreliable and misses some panels (e.g. the Xeneon Edge, a touch
             // strip). Plain monitors with neither behave like the Q-series.
-            Touch = isTouch || (known?.Touch ?? false),
+            // Null is unknown: the display carries the Meridian's EDID id without
+            // matching one (the LMK100's monitor, not cataloged).
+            Touch = isTouch || known?.Touch == true ? true
+                : known is null && KnownPanelDisplays.HasMeridianEdidId(manufacturer, model) ? null
+                : false,
             Orientation = string.IsNullOrEmpty(orientation) ? null : orientation,
             CssWidth = (int)Math.Round(resolutionWidth / scale),
             CssHeight = (int)Math.Round(resolutionHeight / scale),

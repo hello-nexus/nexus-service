@@ -1,8 +1,9 @@
 using System.Collections.Generic;
 using System.Linq;
+using Nexus.Service.Peripherals.Hyte;
 using Nexus.Service.Peripherals.Hyte.Np50;
 
-namespace Nexus.Service.Peripherals.Hyte.MiniHub;
+namespace Nexus.Service.Peripherals.Ibp.MiniHub;
 
 /// <summary>
 /// Linux MiniHub discovery: finds <c>/dev/ttyACM*</c> ports whose USB parent is

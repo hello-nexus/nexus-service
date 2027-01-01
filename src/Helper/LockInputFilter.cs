@@ -4,7 +4,7 @@ namespace Nexus.Service.Helper;
 /// Decides which last-input ticks <c>LockInputPoller</c> reports. Kept out of
 /// the Windows-only poller so the decision runs in the tests on every OS.
 /// Ticks are <c>GetLastInputInfo</c>'s 32-bit tick count, the low half of
-/// <see cref="Environment.TickCount64"/> on Windows.
+/// <see cref="Nexus.Service.Lifecycle.SystemUptime.BootElapsedMs"/> on Windows; both count sleep.
 /// </summary>
 internal sealed class LockInputFilter
 {

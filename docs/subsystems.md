@@ -101,7 +101,7 @@ that changes cooling settings outside a client request opens a
   for boxes where a vendor app such as iCUE owns that bus. It defaults off
   where that app is installed.
 - First-party drivers under `Peripherals/`: HYTE Keeb, CNVS, hubs, Y70,
-  Q-series; iBUYPOWER keyboards and mice; the Lian Li Uni fan family, Galahad
+  Q-series; iBUYPOWER keyboards, mice and MiniHub; the Lian Li Uni fan family, Galahad
   II AIO, Strimer, SL wireless; Corsair iCUE LINK and Xeneon Edge; NZXT Kraken and RGB & Fan
   Controller (fans);
   iBUYPOWER AW5; Tryx; Nollie ARGB channel controllers (the 32-channel

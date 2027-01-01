@@ -17,6 +17,20 @@ public static class PanelPresets
 {
     public const int Cap = 10;
 
+    public static bool HasActive(PanelDeviceRecord record) =>
+        record.Presets?.Exists(p => p.Id == record.ActivePresetId) == true;
+
+    /// <summary>Saves the live personalization as a new preset and makes it active.</summary>
+    public static PanelPreset SaveLive(PanelDeviceRecord record, string name)
+    {
+        var preset = new PanelPreset { Id = Guid.NewGuid().ToString("n"), Name = name };
+        Copy(record, preset);
+        Stamp(record, preset);
+        (record.Presets ??= new List<PanelPreset>()).Add(preset);
+        record.ActivePresetId = preset.Id;
+        return preset;
+    }
+
     /// <summary>Saves the live personalization into the loaded preset, if any.</summary>
     public static void CaptureActive(PanelDeviceRecord record)
     {

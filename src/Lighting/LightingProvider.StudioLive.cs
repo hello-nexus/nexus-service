@@ -120,6 +120,7 @@ public sealed partial class LightingProvider
             cur.Contrast = body.Contrast;
             cur.ExtraParams = extras;
             cur.SensorOverrides = Nexus.Service.Persistence.SensorBinding.CopyMap(body.Sensors);
+            _engine.InvalidateLook();
             return true;
         }
         ShaderEffect fresh;

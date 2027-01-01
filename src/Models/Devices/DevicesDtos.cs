@@ -225,6 +225,8 @@ public class LightingDevice
     public string Name { get; set; } = "";
     /// <summary>The hardware name <see cref="Name"/> replaced, set only on a renamed card. Null means <see cref="Name"/> IS the hardware name.</summary>
     public string? OriginalName { get; set; }
+    /// <summary>Retail brand of the card's hardware, for UI titles; null when unknown. Never the user's rename.</summary>
+    public string? Brand { get; set; }
     /// <summary>Custom name for the group this card sits under, set only when <see cref="ParentDeviceId"/> itself has been renamed. The group header is otherwise derived from the members' hardware names.</summary>
     public string? ParentName { get; set; }
     /// <summary>Custom name for the DEVICE this card is a zone of, set only when <see cref="DeviceId"/> itself has been renamed. Carries a split card's header name, which belongs to no single card.</summary>
@@ -246,7 +248,7 @@ public class LightingDevice
     public int Brightness { get; set; }
     public float Hue { get; set; }
     public float Saturation { get; set; }
-    /// <summary>True when the device honors a user update-rate cap (OpenRGB devices only for now).</summary>
+    /// <summary>True when the device honors a user update-rate cap (OpenRGB devices and the MK11).</summary>
     public bool RateCapSupported { get; set; }
     /// <summary>The user's cap in updates per second. Null means no cap.</summary>
     public int? MaxRateHz { get; set; }
@@ -254,6 +256,8 @@ public class LightingDevice
     public int? DefaultMaxRateHz { get; set; }
     /// <summary>The fastest cap this device accepts in Hz; null when any is allowed.</summary>
     public int? MaxRateCeilingHz { get; set; }
+    /// <summary>True when the device shows an animated look as one paused frame (the MEK 4).</summary>
+    public bool StaticOnly { get; set; }
     /// <summary>How the card's LEDs read the canvas: "led" (a small spot, the default), "nearest", "rows" or "columns" (the mean of the LED's nearest-LED cell, the last two with the cells stretched into bands).</summary>
     public string Sampling { get; set; } = Nexus.Service.Lighting.Engine.SamplingModes.Led;
     /// <summary>How the card's LED combines the canvas pixels it reads: "standard" (plain mean, the default), "vivid" (linear-light mean) or "ignore-black" (mean of the non-near-black pixels).</summary>
@@ -293,6 +297,10 @@ public class LightingDevice
     /// <summary>Set when the card's lighting is set on its device page rather than by the Lighting page: <see cref="ReasonFirmware"/> (an effect the device plays itself) or <see cref="ReasonArgbInput"/> (follows a motherboard ARGB header). The engine has no structure or frame for such a card. Null when the Lighting page drives it; omitted from the wire then, because the HTTP options write nulls and the web reads a present null as a device-page card.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? DevicePageReason { get; set; }
+
+    /// <summary>Curated handler id of the device page that sets this card's lighting, when it is not <see cref="ParentDeviceId"/>'s: a board header chain of Lian Li TL fans while they play their own effect. Omitted from the wire otherwise.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? DevicePageId { get; set; }
 
     /// <summary>"failing" while the card's hardware writes fail in a sustained way (see LightingWriteHealth). Omitted from the wire when healthy, so a build that predates it reads absent as healthy.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

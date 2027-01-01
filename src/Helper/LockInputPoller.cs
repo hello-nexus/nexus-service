@@ -67,7 +67,7 @@ public sealed class LockInputPoller : IDisposable
                 // lost to a helper reconnect would otherwise leave this armed,
                 // and the next lock would reuse a stale baseline and report the
                 // locking gesture as a wake.
-                _filter.Arm(TryQueryLastInputTick(out var tick) ? tick : null, Environment.TickCount64);
+                _filter.Arm(TryQueryLastInputTick(out var tick) ? tick : null, Nexus.Service.Lifecycle.SystemUptime.BootElapsedMs);
                 _armed = true;
                 // Only ticking while a lock blackout is up: the other helper
                 // pollers run at 2s or slower, and this one is four times a
@@ -91,7 +91,7 @@ public sealed class LockInputPoller : IDisposable
             // sentinel, then reporting the recovery back to a real tick, would
             // light an unattended locked machine twice over.
             if (!TryQueryLastInputTick(out var tick)) return;
-            if (!_filter.ShouldReport(tick, Environment.TickCount64)) return;
+            if (!_filter.ShouldReport(tick, Nexus.Service.Lifecycle.SystemUptime.BootElapsedMs)) return;
 
             _ = _outbound.SendAsync(
                 type: LockLightingCommands.InputSeenType,

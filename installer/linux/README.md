@@ -51,11 +51,13 @@ warning naming the package if any is missing:
 - **A browser** for the Y70 panel and promoted-monitor kiosks. A
   Chromium-family browser is used when one is installed (`chromium`, `chrome`,
   `brave`, `edge`, `vivaldi` and the ungoogled-chromium forks), otherwise
-  Firefox in `--kiosk` mode; any of them installed by package, flatpak or
+  Firefox or a Firefox fork (Zen, LibreWolf, Floorp, CachyOS Browser,
+  Waterfox) in `--kiosk` mode; any of them installed by package, flatpak or
   snap. Nexus searches the system, flatpak, snap and `~/.local/bin` prefixes.
-  Streamed LCD panels (such as the Universal Screen 8.8) render in a headless
-  Chromium-family browser instead, so they need a native package of one; a
-  Flatpak browser cannot render them and Firefox is not used.
+  Streamed panels (fan, AIO and LCD screens, such as the Universal Screen 8.8)
+  render in a headless Chromium-family browser instead, so they need one
+  installed as a package or snap; a Flatpak browser cannot render them and
+  Firefox is not used. `install.sh` warns separately when either is missing.
 
 Open the dashboard at <http://localhost:9400>.
 
@@ -95,7 +97,7 @@ settings, profiles and media. The sensors module config under
 Sensors (hwmon), CPU/GPU performance, network, USB enumeration, screen-time,
 shortcuts, weather, audio-reactive lighting, system tray, start at boot -
 plus, in this build: RGB (OpenRGB, native i2c/hidraw), HYTE serial devices
-(NP50 / MiniHub / CNVS / Q-series cooler / Y70), the Q-series panel (Q60 /
+(NP50 / CNVS / Q-series cooler / Y70), the iBUYPOWER MiniHub, the Q-series panel (Q60 /
 Q80, driven over the bundled adb; no USB-reset recovery on Linux yet),
 motherboard fan control (hwmon PWM), keyboard macros (uinput), media (MPRIS), volume
 (PipeWire/PulseAudio), display brightness (backlight + DDC/CI), and

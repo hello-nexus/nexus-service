@@ -137,7 +137,7 @@ var url = ServiceLaunchIntent.ResolveServiceUrl(args);
 var servicePort = ServiceLaunchIntent.ResolveServicePort(url);
 Nexus.Service.Lifecycle.BootTimer.Mark("after URL resolve");
 
-// macOS has no cross-process named mutex, so a running instance is found by its
+// macOS takes no named mutex (TakesSingleInstanceMutex), so a running instance is found by its
 // port, before the log opens (a second boot rotates the live log away). The
 // launchd agent (KeepAlive) waits for the port instead of crash-looping on bind.
 // Linux has no guard either. Only a launch inside the nexus.service cgroup stands by (a
@@ -205,10 +205,10 @@ Nexus.Service.Lifecycle.BootTimer.Mark("after ServiceLog.Initialize");
 // When relaunching elevated, retry for up to 10s while the parent shuts down.
 // The Windows SCM instance holds it too, so a user-mode launch while the service
 // runs hands off instead of starting a second service that fails opening the
-// stores the first one holds. Not macOS: a NativeAOT named mutex there is
-// process-local, so it cannot guard against another process.
+// stores the first one holds. macOS and Linux use the port check above instead.
 System.Threading.Mutex? singleInstance = null;
-if (serviceMode && !testHost && OperatingSystem.IsWindows())
+var takesSingleInstanceMutex = ServiceLaunchIntent.TakesSingleInstanceMutex(OperatingSystem.IsWindows(), testHost);
+if (takesSingleInstanceMutex && serviceMode)
 {
     singleInstance = new System.Threading.Mutex(true, "Global\\NexusServiceMutex", out var ownsMutex);
     if (!ownsMutex)
@@ -217,7 +217,7 @@ if (serviceMode && !testHost && OperatingSystem.IsWindows())
         singleInstance = null;
     }
 }
-else if (!serviceMode && !testHost)
+else if (takesSingleInstanceMutex)
 {
     bool isFirst;
     var deadline = DateTime.UtcNow.AddSeconds(isRelaunchElevated ? 10 : 0);
@@ -1098,6 +1098,13 @@ try
 catch (OperationCanceledException) when (stopping.IsCancellationRequested)
 {
     // Stopped (SIGTERM, /service/stop) before the host finished starting: a clean exit, not a crash.
+}
+catch (Exception ex) when (ex is not OperationCanceledException && stopping.IsCancellationRequested)
+{
+    // A BackgroundService that threw from ExecuteAsync rethrows here once the host stops.
+    // The host already logged it and stopped; keep the exit clean instead of raising a crash report.
+    // A failure before any stop was requested (a startup failure) still propagates.
+    Nexus.Service.Platform.ServiceLog.Error($"host stopped after a background service failed: {ex}");
 }
 return 0;
 
