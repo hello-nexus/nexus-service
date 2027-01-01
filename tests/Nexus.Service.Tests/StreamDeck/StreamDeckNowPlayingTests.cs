@@ -202,6 +202,32 @@ public sealed class StreamDeckNowPlayingTests : IDisposable
     }
 
     [Fact]
+    public void ASongPlayedAgain_GetsItsCoverRetryAgain()
+    {
+        Build(Galleon, MediaDial);
+        void PlayFor(string title, TimeSpan time)
+        {
+            _media.Play(title, "A");
+            _media.Raise();
+            for (var i = 0; i <= time.TotalSeconds; i++) { _worker!.Tick(); _clock.Advance(TimeSpan.FromSeconds(1)); }
+        }
+        PlayFor("First", DeckNowPlaying.NoCoverRetry);
+        Assert.Equal(2, _media.ArtReads);
+        using (var art = RenderKit.NewImage(100, 100, SKColors.OrangeRed))
+        {
+            using var enc = new Nexus.Service.Peripherals.JpegPanels.BgraJpegEncoder(100, 100);
+            _media.Art = enc.Encode(art.GetPixelSpan().ToArray()).ToArray();
+        }
+        PlayFor("Second", TimeSpan.Zero);
+        Assert.Equal(3, _media.ArtReads);
+        _media.Art = Array.Empty<byte>();
+
+        PlayFor("First", DeckNowPlaying.NoCoverRetry);
+
+        Assert.Equal(4, _media.ArtReads);
+    }
+
+    [Fact]
     public void ANewSong_ShowsBeforeItsCoverArrives()
     {
         _media.Play("First", "A");

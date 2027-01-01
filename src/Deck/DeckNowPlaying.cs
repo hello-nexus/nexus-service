@@ -66,7 +66,7 @@ public sealed class DeckNowPlaying
         {
             idle = _demandedAt == long.MinValue || _clock.GetElapsedTime(_demandedAt, now) > DemandWindow;
             _demandedAt = now;
-            // No change event need follow a failed cover fetch, so each song gets one timed retry.
+            // No change event need follow a failed cover fetch, so each play of a song gets one timed retry.
             var coverDue = _evented && _track is { Cover: null } && _noCoverKey == _artKey && _retriedKey != _artKey
                 && _clock.GetElapsedTime(_noCoverAt, now) >= NoCoverRetry;
             if (coverDue)
@@ -206,6 +206,10 @@ public sealed class DeckNowPlaying
             {
                 // A replaced cover is left to its finalizer: a render may still be resizing it.
                 _track = next;
+                if (_artKey != artKey)
+                {
+                    _retriedKey = null;
+                }
                 _artKey = artKey;
             }
         }
