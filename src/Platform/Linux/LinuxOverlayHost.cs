@@ -20,8 +20,8 @@ public sealed class LinuxOverlayHost : IOverlayHost
 
     public bool IsRunning => _kiosks.Y70Running;
 
-    /// <summary>Reconcile spawns the Y70 kiosk only while one is attached and
-    /// AutoLaunch is on, so Start() with no Y70 is a no-op.</summary>
+    /// <summary>Reconcile spawns the Y70 kiosk only while one is attached,
+    /// AutoLaunch is on and no focus mode turns the panels off, so Start() is otherwise a no-op.</summary>
     public bool Start()
     {
         _kiosks.Reconcile();

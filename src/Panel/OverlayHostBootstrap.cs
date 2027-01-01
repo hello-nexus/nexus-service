@@ -106,6 +106,9 @@ internal static class OverlayHostBootstrap
                 {
                     if (snapshot.Panel.AutoLaunch) panelKioskLauncher.Launch();
                     else panelKioskLauncher.Close();
+#if LINUX
+                    linuxKiosks?.OnShowPanelChanged();
+#endif
                 }
                 if (assignmentsChanged)
                 {
