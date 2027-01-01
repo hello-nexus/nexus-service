@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Platform;
@@ -51,6 +52,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         public bool ModeTouched { get; set; }
         public bool SoftwareMode { get; set; }
         public long NextReassertStamp { get; set; }
+        public GalleonRetakeBackoff HandBack { get; } = new();
         public bool SavedMode { get; set; }
         /// <summary>Saving is on this toggle cycle and its onboard state was reset, even when the look went live first.</summary>
         public bool SavingCycle { get; set; }
@@ -107,6 +109,8 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     private const double StatsWindowSec = 30;
     private const double ReassertMinGapMs = 30_000;
     internal const double ForeignQuietMs = 5_000;
+    // Long enough that the other app has likely closed, so a grown hand-back gap is not waited out.
+    internal const double QuietRetakeMs = 60_000;
     internal const double Status06WindowMs = 3_000;
     internal const int Status06TriggerCount = 2;
     internal const double LateReplyWindowMs = 2_000;
@@ -134,6 +138,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     private Slot? _slot;
     private GalleonSdAttached? _snapshot;
     private int _version;
+    private readonly TaskCompletionSource _firstConnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _disposed;
     private volatile bool _stopRequested;
     private string? _openFailedPath;
@@ -163,6 +168,9 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     public bool IsConnected => Attached is not null;
 
     public int Version => Volatile.Read(ref _version);
+
+    /// <summary>Completes at the first open of this run; OS watches that only serve a Galleon wait for it.</summary>
+    public Task FirstConnected => _firstConnected.Task;
 
     /// <summary>True while another app (e.g. Corsair Web Hub) has been detected on the command interface and Nexus is stepping aside.</summary>
     public bool IsAnotherAppActive => Volatile.Read(ref _anotherAppActive);
@@ -282,6 +290,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             _stopRequested = false;
             Volatile.Write(ref _snapshot, slot.Info);
             Interlocked.Increment(ref _version);
+            _firstConnected.TrySetResult();
             ServiceLog.Info($"[galleon-sd] connected serial={serial} path={chosen.Path} usage={chosen.UsagePage:X4}/{chosen.Usage:X2} rpt={chosen.InputReportByteLength}/{chosen.OutputReportByteLength}/{chosen.FeatureReportByteLength} layoutConfirmed={GalleonSdProtocol.ReportLayoutConfirmed(chosen.OutputReportByteLength)}");
             ProbeIdentityLocked(slot);
         }
@@ -316,7 +325,10 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                     var now = _clock();
                     if (slot.ForeignSeen)
                     {
-                        if (StampsToMs(now - slot.LastForeignStamp) < ForeignQuietMs || now < slot.NextForeignCheckStamp)
+                        var quietMs = StampsToMs(now - slot.LastForeignStamp);
+                        // A check stamp ahead means a retake was refused.
+                        var early = now < slot.NextForeignCheckStamp && now >= slot.NextReassertStamp && quietMs >= QuietRetakeMs && slot.HandBack.QuietRetakeLeft;
+                        if (!early && (quietMs < ForeignQuietMs || now < slot.NextForeignCheckStamp))
                         {
                             if (!slot.ForeignYielded)
                             {
@@ -326,7 +338,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                             slot.WindowSkipped++;
                             return true;
                         }
-                        notifyRetake = CheckModeAfterForeignLocked(slot, now);
+                        notifyRetake = CheckModeAfterForeignLocked(slot, now, early);
                         if (slot.ForeignSeen)
                         {
                             slot.WindowSkipped++;
@@ -412,7 +424,12 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             if (!saved)
             {
                 // A reassert gap the saved-mode hold set is dropped; another app's evidence is kept so the quiet check still runs.
-                if (slot.SavedMode) slot.NextReassertStamp = 0;
+                if (slot.SavedMode)
+                {
+                    slot.NextReassertStamp = 0;
+                    slot.NextForeignCheckStamp = 0;
+                    slot.HandBack.Reset();
+                }
                 slot.SavedMode = false;
                 slot.SavingCycle = false;
                 SetBlocked(null);
@@ -498,6 +515,8 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             if (slot.SavedMode)
             {
                 slot.NextReassertStamp = 0;
+                slot.NextForeignCheckStamp = 0;
+                slot.HandBack.Reset();
                 _liveFrame = null;
             }
             slot.SavedMode = false;
@@ -513,7 +532,12 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     {
         lock (_io)
         {
-            if (_slot is not null) ReleaseLocked(_slot);
+            var slot = _slot;
+            if (slot is null) return;
+            ReleaseLocked(slot);
+            // No frames follow a release, so no quiet check would ever end another app's episode.
+            EndForeignEpisodeLocked(slot);
+            slot.HandBack.Reset();
         }
     }
 
@@ -1119,7 +1143,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     // Once foreign traffic goes quiet for ForeignQuietMs, read the mode once; only a confirmed hardware-mode
     // readback retakes the board, while software or unanswered readbacks send no mode write.
     // Returns true when the quiet check is retaking from hardware mode.
-    private bool CheckModeAfterForeignLocked(Slot slot, long now)
+    private bool CheckModeAfterForeignLocked(Slot slot, long now, bool early)
     {
         slot.ForeignSeen = false;
         slot.ForeignYielded = false;
@@ -1145,8 +1169,9 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             Volatile.Write(ref _anotherAppActive, false);
             return false;
         }
-        if (RequestReassertLocked(slot, now))
+        if (now >= slot.NextReassertStamp && (early ? slot.HandBack.TryTakeQuiet(now) : slot.HandBack.TryTake(now)))
         {
+            RequestReassertLocked(slot, now);
             slot.HandleSettled = false;
             slot.EpisodeTriggerLogs = 0;
             Volatile.Write(ref _anotherAppActive, false);
@@ -1154,7 +1179,12 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         }
         slot.ForeignSeen = true;
         slot.ForeignYielded = true;
-        slot.NextForeignCheckStamp = slot.NextReassertStamp;
+        slot.NextForeignCheckStamp = Math.Max(slot.NextReassertStamp, slot.HandBack.NextStamp);
+        if (slot.HandBack.TryNoteRefusal())
+        {
+            var sooner = slot.HandBack.QuietRetakeLeft ? $", or after {QuietRetakeMs / 1000:F0} s without the other app" : "";
+            EmitInfo($"[galleon-sd] retake postponed: board back in hardware mode inside the hand-back gap; next attempt in {StampsToMs(slot.NextForeignCheckStamp - now) / 1000:F0} s{sooner}");
+        }
         return false;
     }
 
@@ -1164,12 +1194,17 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         try { DrainInput(slot); }
         catch (Exception) { return; }
         if (!slot.ForeignSeen || StampsToMs(_clock() - slot.LastForeignStamp) < ForeignQuietMs) return;
+        EndForeignEpisodeLocked(slot);
+        EmitInfo($"[galleon-sd] another app quiet for {ForeignQuietMs / 1000:F0}s while saved to device, dials resume");
+    }
+
+    private void EndForeignEpisodeLocked(Slot slot)
+    {
         slot.ForeignSeen = false;
         slot.ForeignYielded = false;
         slot.NextForeignCheckStamp = 0;
         slot.EpisodeTriggerLogs = 0;
         Volatile.Write(ref _anotherAppActive, false);
-        EmitInfo($"[galleon-sd] another app quiet for {ForeignQuietMs / 1000:F0}s while saved to device, dials resume");
     }
 
     private void EmitInfo(string line)
@@ -1197,6 +1232,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             slot.SoftwareMode = false;
             slot.NextReassertStamp = 0;
             slot.NextForeignCheckStamp = 0;
+            slot.HandBack.Reset();
         }
     }
 
