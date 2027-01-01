@@ -28,7 +28,7 @@ public sealed class RgbBridgeCommanderCoreSource : CommanderCoreCoolingProvider.
         var result = new List<CommanderCoreCoolingProvider.Endpoint>();
         foreach (var d in bridge.Devices)
         {
-            // Only Windows routes the Core and Core XT through the daemon.
+            // Core and Core XT cooling uses the daemon only on Windows; Duo cooling uses it on every OS.
             if (CommanderCoreCoolingProvider.IsCommanderCoreName(d.Name, includeCore: OperatingSystem.IsWindows()))
             {
                 result.Add(new CommanderCoreCoolingProvider.Endpoint(d.StableId, d.Name, d.Address));

@@ -26,7 +26,7 @@ public static class OpenRgbZoneSupport
 
     /// <summary>
     /// A non-motherboard controller whose every zone is user-sized (Thermaltake Riing,
-    /// Corsair Lighting Node): each port reports 0 LEDs until it is resized.
+    /// Corsair Lighting Node: each port reports 0 LEDs until it is resized), or a Commander Duo.
     /// </summary>
     public static bool IsPortController(RgbDevice d)
     {
