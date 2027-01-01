@@ -375,7 +375,7 @@ public static class ProfileRoutes
                         new ProfileAssetLibraries(bgLibrary, mediaLibrary, deckImages, slv3Media, corsairMedia), store.Load()).LightingMediaAdded
                     : null;
                 // Read before the import takes the profile lock: a sensor read can wait on hardware.
-                var sources = fans.GetTemperatureSources();
+                var sources = Nexus.Service.Cooling.ImportedCurveInputs.ReadSources(fans);
                 Action<NexusSettings> beforeWrite = data =>
                 {
                     Nexus.Service.Cooling.ImportedCurveInputs.RebindProfile(data, sources);

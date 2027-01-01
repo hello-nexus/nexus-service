@@ -159,7 +159,7 @@ public sealed class CloudProfileLibraryService
         appData = PcSetupBackup.Detach(appData, out var restoredSetup);
         appData = CoolingLayoutBackup.Detach(appData, out var restoredCooling);
         LastImportReplacedActive = false;
-        var sources = _fans?.GetTemperatureSources() ?? [];
+        var sources = Nexus.Service.Cooling.ImportedCurveInputs.ReadSources(_fans);
         Action<NexusSettings> rebind = data => Nexus.Service.Cooling.ImportedCurveInputs.RebindProfile(data, sources);
 
         // Restoring this machine's own backup keeps the original profileId and

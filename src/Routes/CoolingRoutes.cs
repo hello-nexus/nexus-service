@@ -632,7 +632,7 @@ public static class CoolingRoutes
             var capped = false;
             Nexus.Service.Persistence.CoolingPreset? created = null;
             // Read outside the store update: a sensor read can wait on hardware.
-            var sources = f.GetTemperatureSources();
+            var sources = ImportedCurveInputs.ReadSources(f);
             store.Update(s =>
             {
                 if (!CoolingPresetsFit(s.Cooling))

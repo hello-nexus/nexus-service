@@ -113,17 +113,53 @@ public sealed class ImportedCurveInputsTests : IDisposable
         {
             var settings = SettingsWithCurve(IntelId);
             settings.Cooling.HealSnapshot = new List<CurveDocument> { Curve(IntelId) };
-            var body = JsonSerializer.Serialize(
-                new ProfileExport { Name = "From Intel", Settings = settings }, PersistenceJsonContext.Default.ProfileExport);
 
-            var response = await client.PostAsync("/profiles/import", new StringContent(body, Encoding.UTF8, "application/json"));
+            var saved = await ImportFile(factory, client, settings);
 
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            var profileId = result.RootElement.GetProperty("profile").GetProperty("id").GetString()!;
-            var saved = factory.Services.GetRequiredService<ProfileManager>().ExportProfileForSync(profileId)!.Settings!.Cooling;
             Assert.Equal(AmdId, Assert.Single(saved.Curves).Input.Id);
             Assert.Equal(AmdId, Assert.Single(saved.HealSnapshot!).Input.Id);
+        }
+    }
+
+    [Fact]
+    public async Task File_import_rebinds_the_guard_curve()
+    {
+        var (factory, client) = Boot(new SourceFans(AmdTctl));
+        using (factory)
+        {
+            var settings = SettingsWithCurve(IntelId);
+            settings.Cooling.Curves.Add(Curve(IntelId, "guard-cpu"));
+
+            var saved = await ImportFile(factory, client, settings);
+
+            Assert.Equal(AmdId, Assert.Single(saved.Curves, c => c.Id == "guard-cpu").Input.Id);
+        }
+    }
+
+    [Fact]
+    public async Task File_import_that_replaces_a_profile_of_the_same_name_rebinds()
+    {
+        var (factory, client) = Boot(new SourceFans(AmdTctl));
+        using (factory)
+        {
+            await ImportFile(factory, client, new NexusSettings());
+
+            var saved = await ImportFile(factory, client, SettingsWithCurve(IntelId), "?replace=true");
+
+            Assert.Equal(AmdId, Assert.Single(saved.Curves).Input.Id);
+            Assert.Single(factory.Services.GetRequiredService<ProfileManager>().GetManifest().Profiles, p => p.Name == "From Intel");
+        }
+    }
+
+    [Fact]
+    public async Task File_import_survives_a_sensor_read_that_throws()
+    {
+        var (factory, client) = Boot(new SourceFans(AmdTctl) { Throws = true });
+        using (factory)
+        {
+            var saved = await ImportFile(factory, client, SettingsWithCurve(IntelId));
+
+            Assert.Equal(IntelId, Assert.Single(saved.Curves).Input.Id);
         }
     }
 
@@ -179,6 +215,20 @@ public sealed class ImportedCurveInputsTests : IDisposable
 
         Assert.True(result.Success);
         Assert.Equal(IntelId, Assert.Single(pc.Store.Load().Cooling.Curves).Input.Id);
+    }
+
+    private static async Task<CoolingSettings> ImportFile(
+        WebApplicationFactory<Program> factory, HttpClient client, NexusSettings settings, string query = "")
+    {
+        var body = JsonSerializer.Serialize(
+            new ProfileExport { Name = "From Intel", Settings = settings }, PersistenceJsonContext.Default.ProfileExport);
+
+        var response = await client.PostAsync("/profiles/import" + query, new StringContent(body, Encoding.UTF8, "application/json"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var profileId = result.RootElement.GetProperty("profile").GetProperty("id").GetString()!;
+        return factory.Services.GetRequiredService<ProfileManager>().ExportProfileForSync(profileId)!.Settings!.Cooling;
     }
 
     private static (WebApplicationFactory<Program> Factory, HttpClient Client) Boot(IFanControlProvider fans)
@@ -259,7 +309,9 @@ public sealed class ImportedCurveInputsTests : IDisposable
     private sealed class SourceFans(params TemperatureSource[] sources) : IFanControlProvider
     {
         public IReadOnlyList<FanChannel> GetFanChannels() => Array.Empty<FanChannel>();
-        public IReadOnlyList<TemperatureSource> GetTemperatureSources() => sources;
+        public bool Throws { get; init; }
+        public IReadOnlyList<TemperatureSource> GetTemperatureSources() =>
+            Throws ? throw new InvalidOperationException("sensor library unavailable") : sources;
         public float? ReadTemperature(string sensorId) => null;
         public int SetFanSpeed(string channelId, int dutyPercent) => dutyPercent;
         public void DriveFanSpeed(string channelId, int dutyPercent) { }

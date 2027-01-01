@@ -14,12 +14,25 @@ internal static class ImportedCurveInputs
 {
     internal readonly record struct Reassignment(CurveDocument Curve, string PreviousId, TemperatureSource Assigned);
 
+    /// <summary>The sources to rebind against. A failed read gives none, so it rebinds nothing and the import goes on.</summary>
+    internal static IReadOnlyList<TemperatureSource> ReadSources(IFanControlProvider? fans)
+    {
+        try
+        {
+            return fans?.GetTemperatureSources() ?? [];
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[cooling] import: temperature sources unreadable, curve inputs kept: {ex.GetType().Name}: {ex.Message}");
+            return [];
+        }
+    }
+
     /// <summary>Moves each missing input to the CPU temperature; curves are left alone when this PC lists no CPU sensor.</summary>
     internal static List<Reassignment> Rebind(IEnumerable<CurveDocument> curves, IReadOnlyList<TemperatureSource> sources)
     {
         var changed = new List<Reassignment>();
-        var cpu = sources.FirstOrDefault(t => t.Category == "CPU" && t.Name.Contains("Package", StringComparison.OrdinalIgnoreCase))
-            ?? sources.FirstOrDefault(t => t.Category == "CPU");
+        var cpu = FanProfiles.PreferredInput(sources.Where(t => t.Category == "CPU").ToList());
         if (cpu is null)
         {
             return changed;
