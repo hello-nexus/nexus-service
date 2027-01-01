@@ -1238,7 +1238,8 @@ public sealed partial class ProfileManager : IDisposable
     /// pull must not fail the sync loop; the suffixed name pushes back on the
     /// profile's next sync.
     /// </summary>
-    internal ProfileEntry ImportProfileWithId(string id, string name, NexusSettings data, bool absorbPanelLooks = false)
+    internal ProfileEntry ImportProfileWithId(string id, string name, NexusSettings data, bool absorbPanelLooks = false,
+        Action<NexusSettings>? beforeWrite = null)
     {
         Nexus.Service.Lighting.PinMigration.Apply(data);
         Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(data);
@@ -1277,6 +1278,7 @@ public sealed partial class ProfileManager : IDisposable
                 entry = existing;
             }
 
+            beforeWrite?.Invoke(data);
             var importedPanels = absorbPanelLooks ? ShareImportedPanels(data) : null;
             var json = JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings);
             SafeJsonFile.Write(ProfileFilePath(id), json);

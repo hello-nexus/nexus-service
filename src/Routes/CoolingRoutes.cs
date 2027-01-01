@@ -631,6 +631,8 @@ public static class CoolingRoutes
 
             var capped = false;
             Nexus.Service.Persistence.CoolingPreset? created = null;
+            // Read outside the store update: a sensor read can wait on hardware.
+            var sources = f.GetTemperatureSources();
             store.Update(s =>
             {
                 if (!CoolingPresetsFit(s.Cooling))
@@ -649,13 +651,16 @@ public static class CoolingRoutes
                 if (read.Manifest!.CoolingCurves is not null)
                 {
                     var existingIds = new HashSet<string>(s.Cooling.Curves.Select(c => c.Id), StringComparer.Ordinal);
+                    var added = new List<Nexus.Service.Persistence.CurveDocument>();
                     foreach (var curve in read.Manifest.CoolingCurves)
                     {
                         if (!string.IsNullOrWhiteSpace(curve.Id) && existingIds.Add(curve.Id))
                         {
-                            s.Cooling.Curves.Add(curve);
+                            added.Add(curve);
                         }
                     }
+                    Nexus.Service.Cooling.ImportedCurveInputs.RebindAndLog(added, sources);
+                    s.Cooling.Curves.AddRange(added);
                 }
                 var uniqueName = Nexus.Service.Profiles.PresetPackage.DedupeName(
                     read.Manifest.Name,

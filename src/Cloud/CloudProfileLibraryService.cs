@@ -34,11 +34,13 @@ public sealed class CloudProfileLibraryService
     private readonly AppDataStore _appData;
     private readonly PcSetupStore? _pcSetup;
     private readonly Nexus.Service.Cooling.CoolingLayoutStore? _cooling;
+    private readonly Nexus.Service.Cooling.IFanControlProvider? _fans;
 
-    public CloudProfileLibraryService(ICloudApiClient api, CloudAccountService accounts, ProfileManager profiles, IConfigStore store, AppDataStore appData, PcSetupStore? pcSetup = null, Nexus.Service.Cooling.CoolingLayoutStore? cooling = null)
+    public CloudProfileLibraryService(ICloudApiClient api, CloudAccountService accounts, ProfileManager profiles, IConfigStore store, AppDataStore appData, PcSetupStore? pcSetup = null, Nexus.Service.Cooling.CoolingLayoutStore? cooling = null, Nexus.Service.Cooling.IFanControlProvider? fans = null)
     {
         _pcSetup = pcSetup;
         _cooling = cooling;
+        _fans = fans;
         _api = api;
         _accounts = accounts;
         _profiles = profiles;
@@ -157,6 +159,8 @@ public sealed class CloudProfileLibraryService
         appData = PcSetupBackup.Detach(appData, out var restoredSetup);
         appData = CoolingLayoutBackup.Detach(appData, out var restoredCooling);
         LastImportReplacedActive = false;
+        var sources = _fans?.GetTemperatureSources() ?? [];
+        Action<NexusSettings> rebind = data => Nexus.Service.Cooling.ImportedCurveInputs.RebindProfile(data, sources);
 
         // Restoring this machine's own backup keeps the original profileId and
         // name, so the row re-links to its local profile instead of orphaning
@@ -165,7 +169,7 @@ public sealed class CloudProfileLibraryService
         {
             try
             {
-                var restored = _profiles.ImportProfileWithId(request.ProfileId, sourceName, settings, absorbPanelLooks: true);
+                var restored = _profiles.ImportProfileWithId(request.ProfileId, sourceName, settings, absorbPanelLooks: true, beforeWrite: rebind);
                 _appData.ReplaceApps(restored.Id, appData);
                 var setupOutcome = RestoreSetup(restoredSetup, ownMachine: true);
                 if (restoredCooling is not null)
@@ -194,7 +198,7 @@ public sealed class CloudProfileLibraryService
 
         try
         {
-            var entry = _profiles.ImportProfile(name, settings, request.ReplaceExisting);
+            var entry = _profiles.ImportProfile(name, settings, request.ReplaceExisting, rebind);
             _appData.ReplaceApps(entry.Id, appData);
             var setupOutcome = RestoreSetup(restoredSetup, ownMachine: false);
             LastImportReplacedActive = entry.Id == _profiles.ActiveProfileId;
