@@ -552,6 +552,74 @@ public class SpdReadPolicyTests
         Assert.False(lockTried);
     }
 
+    [Fact]
+    public void SpdFinalReset_WaitsForDetectionEvenWhenSpdReadingIsInactive()
+    {
+        var order = new List<string>();
+        var budget = TimeSpan.FromSeconds(30);
+
+        var count = SpdFinalReset.Run(
+            wait =>
+            {
+                Assert.Equal(budget, wait);
+                order.Add("detection stopped");
+                return true;
+            },
+            remaining =>
+            {
+                Assert.InRange(remaining, TimeSpan.Zero, budget);
+                order.Add("reset");
+                return SpdPageResetRunner.Run(active: false, _ => 1, remaining, _ => { });
+            },
+            budget,
+            _ => { });
+
+        Assert.Equal(0, count);
+        Assert.Equal(new[] { "detection stopped", "reset" }, order);
+    }
+
+    [Fact]
+    public void SpdFinalReset_DetectionStillBusy_SkipsTheReset()
+    {
+        var resetCalled = false;
+        var logs = new List<string>();
+
+        var count = SpdFinalReset.Run(
+            _ => false,
+            _ =>
+            {
+                resetCalled = true;
+                return 1;
+            },
+            TimeSpan.FromMilliseconds(100),
+            logs.Add);
+
+        Assert.Equal(0, count);
+        Assert.False(resetCalled);
+        Assert.Contains("RAM detection busy", Assert.Single(logs), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SpdFinalReset_WaitUsedUpTheBudget_PassesZeroNotANegativeBudget()
+    {
+        TimeSpan? seen = null;
+        SpdFinalReset.Run(
+            _ =>
+            {
+                Thread.Sleep(20);
+                return true;
+            },
+            remaining =>
+            {
+                seen = remaining;
+                return 0;
+            },
+            TimeSpan.FromMilliseconds(1),
+            _ => { });
+
+        Assert.Equal(TimeSpan.Zero, seen);
+    }
+
 #if WINDOWS
     [Fact]
     public async Task LhmComputer_FenceWalks_StopsLaterSensorWalks()

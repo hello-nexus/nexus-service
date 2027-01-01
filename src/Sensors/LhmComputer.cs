@@ -199,14 +199,21 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             // boot. Capped in the gate; no-op on unarmed hosts.
             await PawnIoBootGate.WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
 
+            // At boot an SMBus app that is about to be ended goes first; completes at once when none is running.
+            // False when a stop arrived during the hold: opening then would only hold up the shutdown.
+            var openBus = _testHost || await SmbusKillGate.Shared.WaitIfActiveAsync().ConfigureAwait(false);
+
             var sw = Stopwatch.StartNew();
             try
             {
-                if (!_testHost)
+                if (!_testHost && openBus)
                 {
                     // A mutex abandoned by an earlier OpenRGB child would otherwise be adopted by this process for good.
-                    SmbusMutexReclaimer.Reclaim("before sensor open");
-                    _computer.Open();
+                    SmbusMutexReclaimer.Reclaim("before sensor open", wait: SmbusKillGate.Shared.ReclaimWait);
+                    using (SmbusHolderTracker.Shared.Enter("lhm-open"))
+                    {
+                        _computer.Open();
+                    }
                     _opened = true;
                     LogMissingAmdTemperatureSensors();
                     SuperIoDeadChipWatch.Shared.Arm("startup");
@@ -454,8 +461,8 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     /// <inheritdoc />
     public bool SpdActive => _spdActive;
 
-    /// <inheritdoc />
-    public void StopDetection() => LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(TimeSpan.Zero);
+    /// <summary>Stops RAM detection for the rest of the process without waiting for it, so its thread lets go of the SMBus lock well before the process ends. True when detection no longer owns the lock and cannot take it again; false while a pass or a wait for the lock is in progress.</summary>
+    public static bool StopDetection() => LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(TimeSpan.Zero);
 
     /// <inheritdoc />
     public void FenceWalks()
@@ -472,14 +479,11 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     {
         // No sensor walk and no late RAM detection may touch the SMBus after the final reset.
         _shuttingDown = true;
-        var clock = Stopwatch.StartNew();
-        if (!LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(budget))
-        {
-            Console.WriteLine("[lhm] DIMM SPD page reset skipped: RAM detection busy past the shutdown budget");
-            return 0;
-        }
-        var remaining = budget - clock.Elapsed;
-        return ResetSpdPagesCore(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, underBusLock: true);
+        return SpdFinalReset.Run(
+            LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection,
+            remaining => ResetSpdPagesCore(remaining, underBusLock: true),
+            budget,
+            Console.WriteLine);
     }
 
     private int ResetSpdPagesCore(TimeSpan budget, bool underBusLock)
@@ -490,7 +494,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
         }
         var clock = Stopwatch.StartNew();
         // Open() and ApplySpdGate rebuild the DIMM set under these. MemoryGroup's retry thread does not take them:
-        // the final pass stops it first, and before that it rebuilds the bus list only while it has no DIMM.
+        // shutdown stops it before either pass, the final pass waits for it, and it rebuilds the bus list only while it has no DIMM.
         if (!_openTask.Wait(budget) || !Monitor.TryEnter(_updateLock, budget > clock.Elapsed ? budget - clock.Elapsed : TimeSpan.Zero))
         {
             Console.WriteLine("[lhm] DIMM SPD page reset skipped: LHM busy past the shutdown budget");
@@ -798,6 +802,12 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             if (onWalk)
             {
                 _walkWatch.SetItem(item);
+                // Re-check after SetItem so a concurrent PauseSpd + WaitUntilOutsideSmbusItem cannot miss this DIMM read.
+                if (isDimm && _walkWatch.SpdQuiesced)
+                {
+                    _walkWatch.SetItem(null);
+                    return;
+                }
             }
             var itemStart = System.Diagnostics.Stopwatch.GetTimestamp();
             try
@@ -806,6 +816,13 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                 if (hw.HardwareType == HardwareType.Psu)
                 {
                     lock (Nexus.Service.Peripherals.Corsair.Psu.CorsairPsuBus.Gate)
+                    {
+                        hw.Update();
+                    }
+                }
+                else if (isDimm)
+                {
+                    using (SmbusHolderTracker.Shared.Enter($"lhm-dimm:{item}"))
                     {
                         hw.Update();
                     }

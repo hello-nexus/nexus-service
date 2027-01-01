@@ -109,6 +109,40 @@ public class QSeriesShutdownBudgetTests
         Assert.Contains("if (osShutdown)", betweenDeclarationAndCall, StringComparison.Ordinal);
     }
 
+    // FastServiceShutdown is a local function in Program.cs, so its order is checked in the source.
+    [Fact]
+    public void Shutdown_stops_ram_detection_before_any_queued_work()
+    {
+        var body = FastServiceShutdownBody();
+        const string Stop = "\n    try { detectionOffBus = Nexus.Service.Sensors.LhmComputer.StopDetection(); } catch { }";
+        var stop = body.IndexOf(Stop, StringComparison.Ordinal);
+        Assert.True(stop >= 0, "StopDetection not called in FastServiceShutdown");
+
+        foreach (var queued in new[] { "Task.Run(", "Task.Factory.StartNew(", "WaitForMutexRelease(" })
+        {
+            var first = body.IndexOf(queued, StringComparison.Ordinal);
+            Assert.True(first > stop, $"{queued} comes before StopDetection");
+        }
+    }
+
+    // LhmComputer compiles only on Windows, so this too reads the source: with RAM temperatures off the final pass has
+    // nothing to reset and must still wait for detection.
+    [Fact]
+    public void Final_spd_reset_waits_for_detection_before_checking_whether_reading_is_active()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "Sensors", "LhmComputer.cs"));
+        var start = source.IndexOf("public int ResetSpdPagesFinal(", StringComparison.Ordinal);
+        Assert.True(start >= 0, "ResetSpdPagesFinal not found in LhmComputer.cs");
+        var end = source.IndexOf("\n    }", start, StringComparison.Ordinal);
+        Assert.True(end > start, "ResetSpdPagesFinal body not terminated");
+        var body = source[start..end];
+
+        Assert.Contains("return SpdFinalReset.Run(", body, StringComparison.Ordinal);
+        Assert.Contains("SmbusAccessGuard.StopDetection,", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("pdActive", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("if (", body, StringComparison.Ordinal);
+    }
+
     private static string FastServiceShutdownBody()
     {
         var source = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "Program.cs"));

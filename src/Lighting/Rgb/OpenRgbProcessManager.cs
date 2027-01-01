@@ -135,6 +135,12 @@ public sealed class OpenRgbProcessManager : IDisposable
         }
     }
 
+    /// <summary>Holds daemon spawn back while an app that uses the SMBus is being ended; replaceable in tests.</summary>
+    internal SmbusKillGate KillGate { get; set; } = SmbusKillGate.Shared;
+
+    /// <summary>Raised just before each daemon spawn, the supervisor's respawn included, so a new daemon's first detection pass is known. Handlers must not block or lock.</summary>
+    internal event Action? Spawning;
+
     public bool IsRunning
     {
         get
@@ -818,6 +824,10 @@ public sealed class OpenRgbProcessManager : IDisposable
 
             // Reclaim outside _lock so a busy SMBus does not stall Stop/Dispose callers waiting on _lock.
             // _startGate serializes overlapping Start() calls so a second caller cannot sweep a daemon the first just spawned.
+            if (!KillGate.WaitIfActive())
+            {
+                return;
+            }
             if (_testStartStrategy is not null)
             {
                 _testStartStrategy.CleanupOrphans();
@@ -828,7 +838,7 @@ public sealed class OpenRgbProcessManager : IDisposable
                 CleanupOrphans(_exePath, ResolveConfigDir());
                 _ = LogForeignPortHolder();
                 // A child that exited on its own can leave the mutex abandoned too, and no kill path ran for it.
-                SmbusMutexReclaimer.Reclaim("before OpenRGB spawn");
+                SmbusMutexReclaimer.Reclaim("before OpenRGB spawn", wait: KillGate.ReclaimWait);
             }
 
             lock (_lock)
@@ -863,6 +873,7 @@ public sealed class OpenRgbProcessManager : IDisposable
                 {
                     return;
                 }
+                Spawning?.Invoke();
 
                 if (_testStartStrategy is not null)
                 {

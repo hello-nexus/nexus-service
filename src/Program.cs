@@ -581,6 +581,17 @@ if (!testHost)
             .Load().StartupDelaySeconds);
 }
 
+// The sensor open and the OpenRGB spawn wait while the startup sweep ends an app that uses the SMBus. The check runs
+// on its own thread from here, so a PC with no such app has it done before either gets there.
+if (!testHost && OperatingSystem.IsWindows())
+{
+    var conflictStore = app.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+    Nexus.Service.Platform.SmbusKillGate.Shared.ArmStartup(() => Nexus.Service.Conflicts.ConflictStartupShutdown.HasStartupSmbusTarget(
+        conflictStore.Load(),
+        Nexus.Service.Conflicts.ConflictWatcher.BuildProcessNameIndex(),
+        Nexus.Service.Conflicts.ConflictSignerGate.Default));
+}
+
 // One-time default Stream Deck presets; a test host starts from an empty store.
 if (!testHost)
 {
@@ -1119,6 +1130,14 @@ static void FastServiceShutdown(WebApplication app)
     var sp = app.Services;
     var sw = System.Diagnostics.Stopwatch.StartNew();
     var osShutdown = Nexus.Service.Lifecycle.HostShutdown.IsOsShutdown;
+    // A conflict kill still running lets go of the SMBus mutex and a boot held for one does not start on the bus; hosted
+    // services are not stopped on this path.
+    Nexus.Service.Platform.SmbusKillGate.Shared.BeginShutdown();
+    // Called directly, not queued: a busy thread pool, or a hanging light or fan, must not keep RAM detection on the
+    // SMBus lock until the process ends.
+    bool? detectionOffBus = null;
+    try { detectionOffBus = Nexus.Service.Sensors.LhmComputer.StopDetection(); } catch { }
+    var detectionStopMs = sw.ElapsedMilliseconds;
     // Started before any other teardown work and on its own thread: the lights-off
     // is the one item the OS-shutdown race is lost on, so it must not queue behind
     // the synchronous setup below or the thread pool's other teardown tasks. Only
@@ -1130,6 +1149,8 @@ static void FastServiceShutdown(WebApplication app)
             try { sp.GetService<Nexus.Service.Lighting.SleepBlackoutCoordinator>()?.OnHostShutdown(); } catch { }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
         : Task.CompletedTask;
+    var detectionState = detectionOffBus switch { true => "off the bus", false => "reading or waiting for the bus", null => "stop failed" };
+    Console.Error.WriteLine($"[shutdown] RAM detection told to stop at {detectionStopMs}ms ({detectionState})");
     Nexus.Service.Lifecycle.UserHelperBootstrapper.NoteServiceStopping();
     Nexus.Service.Cooling.AdlxInitGuard.Stop(Nexus.Service.Persistence.NexusDataPaths.NexusRoot());
     // Awaited past the cap below (it bounds itself): a refresh token the server
@@ -1246,10 +1267,8 @@ static void FastServiceShutdown(WebApplication app)
                 {
                     try
                     {
-                        var spd = sp.GetService<Nexus.Service.Sensors.ISpdPageReset>();
-                        // At the start, so a hanging light or fan cannot keep RAM detection running until the process ends.
-                        spd?.StopDetection();
-                        spd?.ResetSpdPages(maxSpdBudget);
+                        Nexus.Service.Platform.SmbusKillGate.Shared.WaitForMutexRelease();
+                        sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPages(maxSpdBudget);
                     }
                     catch { }
                 },

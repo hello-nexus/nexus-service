@@ -1,6 +1,7 @@
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Lighting.Rgb;
+using Nexus.Service.Platform;
 using Nexus.Service.Sensors;
 using Nexus.Service.Tests.Common;
 
@@ -570,11 +571,28 @@ public class RgbBridgeWatchdogTests : IDisposable
         _walkMs = 10_000;
         _bridge.WalkWatch = new LhmWalkWatch(() => Volatile.Read(ref _walkMs), _deadlines.Create);
         _bridge.SelfRestartQuiesceWait = TimeSpan.Zero;
+        _bridge.SmbusKillActive = () => false;
         _bridge.SelfRestart = context =>
         {
             _selfRestarts.Add(context);
             return true;
         };
+    }
+
+    [Fact]
+    public async Task Self_restart_is_refused_while_our_own_conflict_kill_holds_the_mutex()
+    {
+        UseFakeClock();
+        await ActivateAndSettleAsync();
+        WireSelfRestart();
+        await ResumeAndWaitForBounceAsync(1);
+
+        _bridge.SmbusKillActive = () => true;
+        Assert.False(_bridge.MaybeSelfRestart("test"));
+        Assert.Empty(_selfRestarts);
+
+        _bridge.SmbusKillActive = () => false;
+        Assert.True(_bridge.MaybeSelfRestart("test"));
     }
 
     [Fact]
@@ -1265,5 +1283,177 @@ public class RgbBridgeWatchdogTests : IDisposable
 
         Assert.Equal(0, _bridge.ExpectedDevices);
         Assert.Empty(_deadlines.Created);
+    }
+
+    [Fact]
+    public async Task Rescan_waits_for_active_smbus_kill_gate_before_calling_controller_rescan()
+    {
+        await ActivateAndSettleAsync();
+        var gate = new SmbusKillGate();
+        var enteredGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _bridge.WaitForSmbusKillGateAsync = () =>
+        {
+            enteredGate.TrySetResult();
+            return gate.WaitIfActiveAsync(TimeSpan.FromSeconds(5));
+        };
+
+        var scope = gate.Enter();
+        _bridge.RecoverAfterConflictExit();
+
+        await enteredGate.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, _controller.Count("rescan"));
+
+        scope.Dispose();
+        Assert.True(await WaitUntilAsync(() => _controller.Count("rescan") == 1, TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task A_rescan_asked_for_during_a_slow_first_pass_waits_for_it_to_finish()
+    {
+        UseFakeClock();
+        _bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => _controller.IsConnected, TimeSpan.FromSeconds(10)));
+
+        // The pass began before we connected, so no STARTED was seen; the next detector then runs past the quiet window.
+        _controller.RaiseProgress();
+        Advance(TimeSpan.FromSeconds(15));
+
+        _bridge.RecoverAfterConflictExit();
+        Assert.True(_bridge.IsRescanning);
+        Assert.Equal(0, _controller.Count("rescan"));
+
+        _controller.CompleteDetection();
+        Assert.True(await WaitUntilAsync(() => _controller.Count("rescan") == 1, TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task A_first_pass_with_no_rescan_asked_for_holds_no_longer_than_the_quiet_window()
+    {
+        UseFakeClock();
+        _bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => _controller.IsConnected, TimeSpan.FromSeconds(10)));
+
+        _controller.RaiseProgress();
+        Advance(TimeSpan.FromSeconds(15));
+
+        Assert.False(_bridge.IsRescanning);
+    }
+
+    [Fact]
+    public async Task Progress_long_after_a_silent_first_pass_does_not_hold_a_rescan()
+    {
+        UseFakeClock();
+        _bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => _controller.IsConnected, TimeSpan.FromSeconds(10)));
+
+        // COMPLETE was missed; a hotplug detector reports progress much later.
+        Advance(TimeSpan.FromSeconds(90));
+        _controller.RaiseProgress();
+        _bridge.RecoverAfterConflictExit();
+
+        Assert.True(await WaitUntilAsync(() => _controller.Count("rescan") == 1, TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task A_rescan_asked_for_during_a_respawned_daemons_first_pass_waits_for_it_to_finish()
+    {
+        var exe = Path.Combine(_tempDir, "openrgb-headless");
+        File.WriteAllText(exe, "");
+        var spawns = 0;
+        using var manager = new OpenRgbProcessManager(exe, store: null, gate: null, giveUpOnLoaderFailures: null,
+            testStartStrategy: new OpenRgbProcessManager.StartStrategy(
+                CleanupOrphans: () => { },
+                ReclaimBeforeSpawn: () => { },
+                Spawn: () => { Interlocked.Increment(ref spawns); return null; }));
+        var controller = new WedgeableController();
+        using var bridge = new RgbBridge(manager, controller, _engine,
+            new TestableConfigStore(Path.Combine(_tempDir, "respawn.json")), new StubUsbEnumerator());
+        var now = DateTime.UtcNow.Ticks;
+        bridge.NowTicks = () => Volatile.Read(ref now);
+        bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => controller.IsConnected, TimeSpan.FromSeconds(10)));
+        controller.CompleteDetection();
+
+        // The supervisor's respawn after the daemon exits calls Start on the manager, past the bridge.
+        var before = Volatile.Read(ref spawns);
+        manager.Start();
+        Assert.Equal(before + 1, Volatile.Read(ref spawns));
+        controller.RaiseProgress();
+        Interlocked.Add(ref now, TimeSpan.FromSeconds(15).Ticks);
+
+        bridge.RecoverAfterConflictExit();
+        Assert.True(bridge.IsRescanning);
+        Assert.Equal(0, controller.Count("rescan"));
+
+        controller.CompleteDetection();
+        Assert.True(await WaitUntilAsync(() => controller.Count("rescan") == 1, TimeSpan.FromSeconds(5)));
+    }
+
+    private (OpenRgbProcessManager Manager, WedgeableController Controller, RgbBridge Bridge) GatedBridge(SmbusKillGate gate)
+    {
+        var exe = Path.Combine(_tempDir, "openrgb-headless");
+        File.WriteAllText(exe, "");
+        var manager = new OpenRgbProcessManager(exe, store: null, gate: null, giveUpOnLoaderFailures: null,
+            testStartStrategy: new OpenRgbProcessManager.StartStrategy(
+                CleanupOrphans: () => { },
+                ReclaimBeforeSpawn: () => { },
+                Spawn: () => null))
+        {
+            KillGate = gate,
+        };
+        var controller = new WedgeableController();
+        var bridge = new RgbBridge(manager, controller, _engine,
+            new TestableConfigStore(Path.Combine(_tempDir, "gated.json")), new StubUsbEnumerator());
+        var now = DateTime.UtcNow.Ticks;
+        bridge.NowTicks = () => now;
+        bridge.SmbusKillActive = () => gate.IsActive;
+        return (manager, controller, bridge);
+    }
+
+    [Fact]
+    public async Task A_spawn_refused_by_a_stop_leaves_no_detection_for_the_lights_off_to_wait_on()
+    {
+        var gate = new SmbusKillGate();
+        var (manager, _, bridge) = GatedBridge(gate);
+        using var disposeManager = manager;
+        using var disposeBridge = bridge;
+        var blocking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gate.Blocking = () => blocking.TrySetResult();
+        using var kill = gate.Enter();
+        bridge.Activate();
+        await blocking.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(bridge.IsRescanning);
+
+        gate.BeginShutdown();
+
+        Assert.True(await WaitUntilAsync(() => !bridge.IsRescanning, TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task A_rescan_released_by_a_stop_is_dropped_with_its_detection_state()
+    {
+        var gate = new SmbusKillGate();
+        var (manager, controller, bridge) = GatedBridge(gate);
+        using var disposeManager = manager;
+        using var disposeBridge = bridge;
+        bridge.Activate();
+        Assert.True(await WaitUntilAsync(() => controller.IsConnected, TimeSpan.FromSeconds(10)));
+        controller.CompleteDetection();
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bridge.WaitForSmbusKillGateAsync = () =>
+        {
+            var wait = gate.WaitIfActiveAsync(TimeSpan.FromSeconds(30));
+            asked.TrySetResult();
+            return wait;
+        };
+        using var kill = gate.Enter();
+        bridge.RecoverAfterConflictExit();
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(bridge.IsRescanning);
+
+        gate.BeginShutdown();
+
+        Assert.True(await WaitUntilAsync(() => !bridge.IsRescanning, TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, controller.Count("rescan"));
     }
 }

@@ -162,6 +162,11 @@ public sealed class RgbBridge : IDisposable
     private long _detectionActivityTicks;
     // 1 between a STARTED seen on this session and its COMPLETE.
     private int _detectionStartedSeen;
+    // 1 from a daemon spawn until a detection pass finishes, or the first pass goes silent past the stall limit.
+    private int _initialDetectionPending;
+    // Spawn or last PROGRESS of that first pass; UtcNow ticks, Interlocked.
+    private long _initialActivityTicks;
+    private int _initialProgressSeen;
     // When the outstanding re-detect was requested; 0 when none or once COMPLETE arrives. UtcNow ticks, Interlocked.
     private long _redetectRequestedTicks;
     // Addresses of the committed list, compared against the cheap poll. Guarded by _lock.
@@ -403,6 +408,7 @@ public sealed class RgbBridge : IDisposable
         }
         _controller.DetectionStateChanged += OnDetectionStateChanged;
         _controller.DetectionProgress += OnDetectionProgress;
+        _proc.Spawning += ArmInitialDetection;
         _controller.WriteRejected += OnWriteRejected;
         LhmWalkWatch.Shared.Stalled += OnLhmWalkStalled;
         _ramBus.Recovered += RescanForRecoveredRamBus;
@@ -587,7 +593,7 @@ public sealed class RgbBridge : IDisposable
             if (Nexus.Service.Lifecycle.PawnIoBootGate.IsArmed)
             {
                 await Nexus.Service.Lifecycle.PawnIoBootGate
-                    .WaitForLhmOpenAsync(LhmEnumerationWait).ConfigureAwait(false);
+                    .WaitForLhmOpenAsync(LhmEnumerationWait + SmbusKillGate.Shared.StartupExtraWait).ConfigureAwait(false);
             }
 
             lock (_lock)
@@ -608,7 +614,7 @@ public sealed class RgbBridge : IDisposable
             MarkDetectionActivity();
 
             _proc.ResetLoaderFailures();
-            _proc.Start();
+            StartDaemon();
 
             _ = Task.Run(EnsureConnectedAsync);
             _ = Task.Run(() => DeviceRefreshLoopAsync(refreshToken));
@@ -1390,6 +1396,7 @@ public sealed class RgbBridge : IDisposable
             BounceSubprocess(reason, release);
             return;
         }
+        HoldUnfinishedFirstPass();
         if (DetectionInProgress())
         {
             // The daemon skips a rescan while a pass runs, and that pass may have
@@ -1419,6 +1426,25 @@ public sealed class RgbBridge : IDisposable
         {
             try
             {
+                // Read before the wait: a kill that ends meanwhile must still count as having held this rescan.
+                var held = SmbusKillActive();
+                var gate = WaitForSmbusKillGateAsync();
+                if (held || !gate.IsCompleted)
+                {
+                    await gate.ConfigureAwait(false);
+                    // The OS shutdown check comes first: it also drops the state the lights-off would wait on.
+                    if (!IsActive || RefuseRestartDuringShutdown(reason))
+                    {
+                        return;
+                    }
+                    if (_proc.KillGate.IsStopping)
+                    {
+                        DropPendingDetection();
+                        return;
+                    }
+                    MarkDetectionActivity();
+                    Interlocked.Exchange(ref _redetectRequestedTicks, DateTime.UtcNow.Ticks);
+                }
                 if (detectorsChanged)
                 {
                     var detectors = _proc.RefreshDetectorOverrides(out var launch);
@@ -1508,13 +1534,81 @@ public sealed class RgbBridge : IDisposable
             return false;
         }
         ServiceLog.Info($"[rgb-bridge] {reason} skipped: OS shutting down");
-        // A rescan already requested cannot be retried by the bounce it falls back to,
-        // and no COMPLETE will clear these, so the lights-off must not wait on them.
+        DropPendingDetection();
+        return true;
+    }
+
+    // A rescan or spawn that will not happen gets no COMPLETE to clear these, so the lights-off must not wait on them.
+    // A rescan already requested cannot be retried by the bounce it falls back to either.
+    private void DropPendingDetection()
+    {
         Interlocked.Exchange(ref _redetectRequestedTicks, 0);
         Interlocked.Exchange(ref _detectionActivityTicks, 0);
         Volatile.Write(ref _detectionStartedSeen, 0);
         OpenRgbDetectorMap.EndHold();
-        return true;
+    }
+
+    internal Func<bool> SmbusKillActive { get; set; } = () => SmbusKillGate.Shared.IsActive;
+
+    /// <summary>Waits for an SMBus app's kill to release the mutex before a rescan; replaceable in tests.</summary>
+    internal Func<Task> WaitForSmbusKillGateAsync { get; set; } = () => SmbusKillGate.Shared.WaitIfActiveAsync();
+
+    private void StartDaemon()
+    {
+        var held = SmbusKillActive();
+        // Also armed by the spawn itself; a missing daemon binary spawns nothing.
+        ArmInitialDetection();
+        _proc.Start();
+        if (!held)
+        {
+            return;
+        }
+        // A stop that ended the hold also refused the spawn.
+        if (_proc.KillGate.IsStopping)
+        {
+            DropPendingDetection();
+        }
+        else
+        {
+            // Time spent held back by a kill must not use up the detection quiet window.
+            MarkDetectionActivity();
+        }
+    }
+
+    private void ArmInitialDetection()
+    {
+        Interlocked.Exchange(ref _initialActivityTicks, NowTicks());
+        Volatile.Write(ref _initialProgressSeen, 0);
+        Volatile.Write(ref _initialDetectionPending, 1);
+    }
+
+    // A missed COMPLETE must not leave the first pass open for a later hotplug's PROGRESS to extend.
+    private bool FirstPassStillRunning()
+    {
+        if (Volatile.Read(ref _initialDetectionPending) == 0)
+        {
+            return false;
+        }
+        if (NowTicks() - Interlocked.Read(ref _initialActivityTicks) < DetectionStallLimit.Ticks)
+        {
+            return true;
+        }
+        Volatile.Write(ref _initialDetectionPending, 0);
+        return false;
+    }
+
+    /// <summary>
+    /// A daemon's first pass can start before we connect, so no STARTED is seen and a slow detector outlasts the quiet
+    /// window. A rescan asked for then would be skipped by the daemon, so progress seen within the stall limit holds it
+    /// until COMPLETE. Only a rescan request does this; the device list commits as before.
+    /// </summary>
+    private void HoldUnfinishedFirstPass()
+    {
+        if (FirstPassStillRunning() && Volatile.Read(ref _initialProgressSeen) != 0)
+        {
+            Volatile.Write(ref _detectionStartedSeen, 1);
+            MarkDetectionActivity();
+        }
     }
 
     private void MarkDetectionActivity()
@@ -1548,6 +1642,11 @@ public sealed class RgbBridge : IDisposable
     /// </summary>
     private void OnDetectionProgress()
     {
+        if (FirstPassStillRunning())
+        {
+            Interlocked.Exchange(ref _initialActivityTicks, NowTicks());
+            Volatile.Write(ref _initialProgressSeen, 1);
+        }
         if (DetectionInProgress())
         {
             MarkDetectionActivity();
@@ -1563,6 +1662,7 @@ public sealed class RgbBridge : IDisposable
             return;
         }
         Volatile.Write(ref _detectionStartedSeen, 0);
+        Volatile.Write(ref _initialDetectionPending, 0);
         RaiseDaemonStateReset();
         OpenRgbDetectorMap.EndHold();
         Interlocked.Exchange(ref _detectionActivityTicks, 0);
@@ -1690,7 +1790,7 @@ public sealed class RgbBridge : IDisposable
             catch { }
             await Task.Delay(500).ConfigureAwait(false);
             _proc.ResetLoaderFailures();
-            _proc.Start();
+            StartDaemon();
             // The one deadline that notices a daemon which never lists its devices; the commit or a finished pass disarms it.
             if (Volatile.Read(ref _expectedDevices) > 0)
             {
@@ -1893,7 +1993,8 @@ public sealed class RgbBridge : IDisposable
         // One wait: a released mutex goes to its first waiter, so a holder with gaps would let the daemon's detection in. A timeout means a continuous hold.
         var state = SmbusMutexWait(SelfRestartMutexWindow);
         var walkAtEnd = LhmWalkSummary(WalkWatch);
-        var held = state == "held";
+        // Our own conflict kill holds the mutex for as long as the app takes to die.
+        var held = state == "held" && !SmbusKillActive();
         MutexWaitSummary = $"smbus mutex wait {SelfRestartMutexWindow.TotalSeconds:F1}s: {state} (restart={held}); walk at start: {walkAtStart}; at end: {walkAtEnd}";
         if (Interlocked.Exchange(ref _heldDiagResume, resume) != resume)
         {
@@ -4145,6 +4246,7 @@ public sealed class RgbBridge : IDisposable
         _store.OnChanged -= OnStoreChangedRestoreOff;
         _controller.DetectionStateChanged -= OnDetectionStateChanged;
         _controller.DetectionProgress -= OnDetectionProgress;
+        _proc.Spawning -= ArmInitialDetection;
         _controller.WriteRejected -= OnWriteRejected;
         LhmWalkWatch.Shared.Stalled -= OnLhmWalkStalled;
         _ramBus.Recovered -= RescanForRecoveredRamBus;
