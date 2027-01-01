@@ -277,7 +277,8 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         Nexus.Service.Deck.RecentAppsState? recentAppsState = null,
         Nexus.Service.Deck.RecentAppsActivator? recentAppsActivator = null,
         IDeckDialValues? dialValues = null,
-        DeckNowPlaying? nowPlaying = null)
+        DeckNowPlaying? nowPlaying = null,
+        Nexus.Service.Peripherals.Corsair.Galleon.GalleonRingLighting? galleonRing = null)
     {
         _hid = hid;
         _presence = presence;
@@ -297,6 +298,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         _recentAppsActivator = recentAppsActivator;
         _dialValues = dialValues;
         _nowPlaying = nowPlaying;
+        _galleonRing = galleonRing;
         _strip = new DeckStripRenderer(keyRenderer);
         _hub.OnTopicFirstSubscriber += OnStreamDeckTilesFirstSubscriber;
         _sessionLock?.LockChanged += OnSessionLockChanged;
@@ -623,6 +625,11 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
             {
                 Console.Error.WriteLine($"[streamdeck-conn] dial feedback exception: {ex.GetType().Name}: {ex.Message}");
             }
+            try { if (_anyGalleonRingMeter) { AnimateGalleonRings(); } }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[streamdeck-conn] galleon ring exception: {ex.GetType().Name}: {ex.Message}");
+            }
             try { if (_anyRampActive) { AnimateBrightnessRamps(); } }
             catch (Exception ex)
             {
@@ -663,6 +670,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
             RefreshMonitoringKeys();
             RefreshWeatherKeys();
             RefreshDialSegments();
+            PublishGalleonRingModeLocked();
             wantFps = _monitoringFpsDemandThisTick;
         }
 

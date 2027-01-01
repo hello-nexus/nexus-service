@@ -451,6 +451,15 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
         }
     }
 
+    /// <summary>Makes the next <see cref="WriteFrame"/> send even an unchanged frame.</summary>
+    public void Resend()
+    {
+        lock (_io)
+        {
+            _slot?.HasLast = false;
+        }
+    }
+
     public void Dispose()
     {
         if (_keyboard is { } kb) kb.RetakeAfterForeignQuiet -= OnKeyboardForeignRetake;

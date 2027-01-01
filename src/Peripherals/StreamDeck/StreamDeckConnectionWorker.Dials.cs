@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Deck;
 using Nexus.Service.Models.Sensors;
+using Nexus.Service.Peripherals.Corsair.Galleon;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 using Nexus.Service.Rendering;
@@ -36,6 +37,12 @@ public sealed partial class StreamDeckConnectionWorker
     /// <summary>deckBrightness never turns the deck fully dark.</summary>
     private const int MinDialDeckBrightness = 5;
     private const int FeedbackMs = 250;
+    /// <summary>How long a Galleon ring keeps the level meter after the last change of its level dial, before handing back to its ring mode.</summary>
+    internal const int GalleonRingMeterHoldMs = 1500;
+    /// <summary>Lighting mode repaints a ring's engine color through 0x24 at most this often.</summary>
+    internal const int GalleonRingFollowMs = 1000;
+    /// <summary>Re-writes a new meter even without a LampArray writer tick (writer stopped), so the reassert cannot stay armed.</summary>
+    internal const int GalleonRingMeterReassertFallbackMs = 1000;
     private const int FeedbackSteps = 5;
     /// <summary>A flick shorter than this (in strip pixels) is not a page swipe.</summary>
     private const int SwipeMinPixels = 20;
@@ -47,6 +54,7 @@ public sealed partial class StreamDeckConnectionWorker
 
     private readonly IDeckDialValues? _dialValues;
     private readonly DeckNowPlaying? _nowPlaying;
+    private readonly GalleonRingLighting? _galleonRing;
     private readonly DeckStripRenderer _strip;
 
     /// <summary>Custom-turn ticks waiting for one queued drain; mutated under the owning dial's TurnGate.</summary>
@@ -75,6 +83,11 @@ public sealed partial class StreamDeckConnectionWorker
         public DateTimeOffset FeedbackStartedAt;
         public bool FeedbackActive;
         public int FeedbackStep;
+        /// <summary>Galleon: the ring shows the level meter until then.</summary>
+        public DateTimeOffset RingMeterUntil;
+        /// <summary>Galleon: the meter is written once more, over a LampArray frame in flight when it began, once the writer's tick count passes <see cref="RingReassertTicks"/> (or at this fallback).</summary>
+        public DateTimeOffset RingReassertAt;
+        public long RingReassertTicks;
     }
 
     private sealed class DialDeckState
@@ -85,6 +98,10 @@ public sealed partial class StreamDeckConnectionWorker
         public string?[] SegmentKeys = Array.Empty<string?>();
         public string? InfoKey;
         public string?[] RingKeys = Array.Empty<string?>();
+        /// <summary>Galleon Lighting mode: each ring's engine color as last sampled, null when there is none.</summary>
+        public (byte R, byte G, byte B)?[] RingFollow = Array.Empty<(byte, byte, byte)?>();
+        public DateTimeOffset RingFollowSampledAt = DateTimeOffset.MinValue;
+        public int RingFollowEpoch = -1;
         public string?[] TouchKeyLights = Array.Empty<string?>();
         /// <summary>Consecutive refused writes of the light content last attempted, per slot.</summary>
         public int[] RingFailures = Array.Empty<int>();
@@ -99,6 +116,7 @@ public sealed partial class StreamDeckConnectionWorker
 
     private readonly Dictionary<string, DialDeckState> _dialStates = new(StringComparer.OrdinalIgnoreCase);
     private volatile bool _anyDialFeedback;
+    private volatile bool _anyGalleonRingMeter;
 
     private DialDeckState DialStateLocked(IStreamDeckSurface surface)
     {
@@ -114,6 +132,7 @@ public sealed partial class StreamDeckConnectionWorker
             LastTouchKeys = new bool[model.TouchKeys],
             SegmentKeys = new string?[model.Encoders],
             RingKeys = new string?[model.Encoders],
+            RingFollow = new (byte, byte, byte)?[model.Encoders],
             TouchKeyLights = new string?[model.TouchKeys],
             RingFailures = new int[model.Encoders],
             RingFailureKeys = new string?[model.Encoders],
@@ -990,6 +1009,7 @@ public sealed partial class StreamDeckConnectionWorker
         _anyDialFeedback = true;
         var frames = BuildDialFramesLocked(surface, sampleHistory: false);
         PushDialSegmentLocked(surface, dialIndex, frames[dialIndex].Input, FeedbackSteps / (float)FeedbackSteps);
+        StartGalleonRingMeter(surface, dialIndex, runtime, frames[dialIndex]);
         SyncAuxLightsLocked(surface, frames);
     }
 
@@ -1496,12 +1516,41 @@ public sealed partial class StreamDeckConnectionWorker
 
         if (model.RingKind != StreamDeckRingKind.None && frames is not null)
         {
+            var galleon = model.RingKind == StreamDeckRingKind.GalleonFeature;
+            var drives = galleon && DrivesGalleonRing(surface);
+            var now = _clock.GetUtcNow();
+            var mode = galleon ? GalleonRingModeLocked(surface) : null;
+            if (galleon)
+            {
+                if (drives)
+                {
+                    _galleonRing!.DeckAsleep = asleep;
+                }
+                if (asleep || mode == GalleonRingLighting.Off)
+                {
+                    ClearGalleonMeters(state, drives);
+                }
+                SampleGalleonRingFollow(state, model.Encoders, now);
+            }
             for (var i = 0; i < model.Encoders && i < frames.Count; i++)
             {
-                var ring = asleep ? new byte[model.EncoderRingLeds * 3] : BuildRing(model, frames[i]);
-                var key = Convert.ToHexString(ring) + (asleep || !frames[i].Bound ? "-" : "c");
+                var phase = "";
+                var ring = asleep
+                    ? new byte[model.EncoderRingLeds * 3]
+                    : galleon ? BuildGalleonRing(model, frames[i], state, i, mode!, now, out phase) : BuildRing(model, frames[i]);
+                var key = (ring is null ? "none" : Convert.ToHexString(ring)) + (asleep || !frames[i].Bound ? "-" : "c");
+                if (galleon)
+                {
+                    // Mode, meter/idle phase and LampArray epoch are in the key so every such transition re-sends the ring.
+                    key += $"|{mode}{phase}{state.RingFollowEpoch}";
+                }
                 if (key == state.RingKeys[i])
                 {
+                    continue;
+                }
+                if (ring is null)
+                {
+                    state.RingKeys[i] = key;
                     continue;
                 }
                 if (surface.ConsecutiveWriteFailures >= LightWriteFailureBudget)
@@ -1519,6 +1568,11 @@ public sealed partial class StreamDeckConnectionWorker
                 if (LightSettled(written, ready, key, ref state.RingFailures[i], ref state.RingFailureKeys[i]))
                 {
                     state.RingKeys[i] = key;
+                }
+                if (written && drives && phase != "h")
+                {
+                    // The 0x24 idle content is one color per ring; the LampArray repaints its per-lamp frame over it.
+                    _galleonRing!.RequestResend();
                 }
             }
         }
@@ -1601,6 +1655,204 @@ public sealed partial class StreamDeckConnectionWorker
             ring[i * 3] = r;
             ring[i * 3 + 1] = g;
             ring[i * 3 + 2] = b;
+        }
+        return ring;
+    }
+
+    // ── Galleon ring modes ──
+
+    /// <summary>Test seam: a simulated Galleon drives the shared ring state as a real one does.</summary>
+    internal bool SimulatedDrivesGalleonRingForTests { get; set; }
+
+    /// <summary>Only a real Galleon surface drives the shared ring state; a dev-tools simulated deck must not steer the real dial LampArray.</summary>
+    private bool DrivesGalleonRing(IStreamDeckSurface surface) =>
+        _galleonRing is not null && surface.Model.RingKind == StreamDeckRingKind.GalleonFeature
+        && (surface is not SimulatedStreamDeckSurface || SimulatedDrivesGalleonRingForTests);
+
+    /// <summary>The persisted ring mode of a Galleon deck, published for the dial LampArray writer and its connection worker.</summary>
+    private string GalleonRingModeLocked(IStreamDeckSurface surface)
+    {
+        var mode = GalleonRingLighting.Normalize(
+            _store.Load().StreamDeck.Decks.TryGetValue(surface.Serial, out var deck) ? deck.RingLighting : null);
+        if (DrivesGalleonRing(surface))
+        {
+            _galleonRing!.DeckMode = mode;
+        }
+        return mode;
+    }
+
+    /// <summary>Once per tick: the shared ring state is cleared once no Galleon deck is open, so the dial LampArray yields to the driver again.</summary>
+    private void PublishGalleonRingModeLocked()
+    {
+        if (_galleonRing is null)
+        {
+            return;
+        }
+        var galleon = _surfaces.Values.FirstOrDefault(s => s.IsConnected && DrivesGalleonRing(s));
+        if (galleon is null)
+        {
+            _galleonRing.DeckMode = null;
+            _galleonRing.DeckAsleep = false;
+            _galleonRing.MeterShowing = false;
+            return;
+        }
+        GalleonRingModeLocked(galleon);
+        _galleonRing.DeckAsleep = _asleep.TryGetValue(galleon.Serial, out var asleep) && asleep;
+    }
+
+    /// <summary>A change of a level dial shows the meter on its ring for <see cref="GalleonRingMeterHoldMs"/>: always in Adjusting, in Lighting only with Show level on, never in Off.</summary>
+    private void StartGalleonRingMeter(IStreamDeckSurface surface, int dialIndex, DialRuntime runtime, DialFrame frame)
+    {
+        if (surface.Model.RingKind != StreamDeckRingKind.GalleonFeature || !frame.Bound || frame.RingFraction is null)
+        {
+            return;
+        }
+        var mode = GalleonRingModeLocked(surface);
+        var showLevel = mode == GalleonRingLighting.Adjusting
+            || (mode == GalleonRingLighting.Lighting && _store.Load().StreamDeck.Decks.TryGetValue(surface.Serial, out var deck) && deck.RingShowLevel);
+        if (!showLevel)
+        {
+            return;
+        }
+        var now = _clock.GetUtcNow();
+        var fresh = now >= runtime.RingMeterUntil;
+        runtime.RingMeterUntil = now.AddMilliseconds(GalleonRingMeterHoldMs);
+        _anyGalleonRingMeter = true;
+        if (DrivesGalleonRing(surface))
+        {
+            _galleonRing!.MeterShowing = true;
+            if (fresh)
+            {
+                runtime.RingReassertTicks = _galleonRing.WriterTicksSawMeter;
+                runtime.RingReassertAt = now.AddMilliseconds(GalleonRingMeterReassertFallbackMs);
+            }
+        }
+    }
+
+    /// <summary>Ends every meter on the deck at once (sleep, Off), so the rings go dark without waiting for the hold.</summary>
+    private void ClearGalleonMeters(DialDeckState state, bool drives)
+    {
+        foreach (var runtime in state.Dials)
+        {
+            runtime.RingMeterUntil = default;
+            runtime.RingReassertAt = default;
+        }
+        if (drives)
+        {
+            _galleonRing!.MeterShowing = false;
+        }
+    }
+
+    /// <summary>
+    /// Re-writes each new meter once after a LampArray writer tick saw it, and ends expired holds: the ring
+    /// gets its idle content through 0x24 and the LampArray writer re-sends its frame, so the hand-back holds whether
+    /// or not a 0x24 write outlasts the LampArray color.
+    /// </summary>
+    public void AnimateGalleonRings()
+    {
+        lock (_lock)
+        {
+            var now = _clock.GetUtcNow();
+            var any = false;
+            foreach (var (serial, state) in _dialStates.ToList())
+            {
+                var surface = FindBySerialLocked(serial);
+                if (surface is null || surface.Model.RingKind != StreamDeckRingKind.GalleonFeature)
+                {
+                    continue;
+                }
+                var drives = DrivesGalleonRing(surface);
+                var expired = false;
+                var reassert = false;
+                var held = false;
+                for (var i = 0; i < state.Dials.Length; i++)
+                {
+                    var runtime = state.Dials[i];
+                    if (runtime.RingMeterUntil == default)
+                    {
+                        continue;
+                    }
+                    if (now < runtime.RingMeterUntil)
+                    {
+                        held = true;
+                        if (runtime.RingReassertAt != default && (now >= runtime.RingReassertAt || _galleonRing!.WriterTicksSawMeter != runtime.RingReassertTicks))
+                        {
+                            runtime.RingReassertAt = default;
+                            state.RingKeys[i] = null;
+                            reassert = true;
+                        }
+                        continue;
+                    }
+                    runtime.RingMeterUntil = default;
+                    runtime.RingReassertAt = default;
+                    expired = true;
+                }
+                any |= held;
+                if (drives)
+                {
+                    _galleonRing!.MeterShowing = held;
+                }
+                if (!(expired || reassert) || !surface.IsConnected)
+                {
+                    continue;
+                }
+                if (expired)
+                {
+                    state.RingFollowSampledAt = DateTimeOffset.MinValue;
+                    if (drives)
+                    {
+                        _galleonRing!.RequestResend();
+                    }
+                }
+                SyncAuxLightsLocked(surface);
+            }
+            _anyGalleonRingMeter = any;
+        }
+    }
+
+    /// <summary>Lighting mode reads each ring's engine color at most every <see cref="GalleonRingFollowMs"/>, and at once after a LampArray open, close or release.</summary>
+    private void SampleGalleonRingFollow(DialDeckState state, int rings, DateTimeOffset now)
+    {
+        var epoch = _galleonRing?.Epoch ?? 0;
+        if (epoch == state.RingFollowEpoch && now - state.RingFollowSampledAt < TimeSpan.FromMilliseconds(GalleonRingFollowMs))
+        {
+            return;
+        }
+        state.RingFollowEpoch = epoch;
+        state.RingFollowSampledAt = now;
+        for (var i = 0; i < state.RingFollow.Length; i++)
+        {
+            state.RingFollow[i] = _galleonRing is not null && _galleonRing.TryGetRingColor(i, rings, out var c) ? (c.R, c.G, c.B) : null;
+        }
+    }
+
+    /// <summary>
+    /// Galleon ring content: the level meter while held (<paramref name="phase"/> "h"), otherwise ("i") the sampled
+    /// engine color in Lighting and dark in Adjusting and Off. Null (no write) in Lighting with no engine color: the
+    /// LampArray writer has handed its lamps to the firmware then, so the ring is left to the firmware here too.
+    /// </summary>
+    private static byte[]? BuildGalleonRing(StreamDeckModel model, DialFrame frame, DialDeckState state, int dial, string mode, DateTimeOffset now, out string phase)
+    {
+        if (mode != GalleonRingLighting.Off && now < state.Dials[dial].RingMeterUntil && frame.Bound && frame.RingFraction is not null)
+        {
+            phase = "h";
+            return BuildRing(model, frame);
+        }
+        phase = "i";
+        var ring = new byte[model.EncoderRingLeds * 3];
+        if (mode != GalleonRingLighting.Lighting)
+        {
+            return ring;
+        }
+        if (dial >= state.RingFollow.Length || state.RingFollow[dial] is not { } color)
+        {
+            return null;
+        }
+        for (var i = 0; i < model.EncoderRingLeds; i++)
+        {
+            ring[i * 3] = color.R;
+            ring[i * 3 + 1] = color.G;
+            ring[i * 3 + 2] = color.B;
         }
         return ring;
     }

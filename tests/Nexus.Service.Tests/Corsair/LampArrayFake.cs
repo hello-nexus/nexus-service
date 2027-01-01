@@ -20,6 +20,7 @@ internal sealed class FakeLampArrayDevice : IHidDevice, IHidFeatureCaps
     public int CtrlGets { get; private set; }
     public Func<int, int>? LampIdOverride { get; set; }
     public List<byte[]> Sets { get; } = new();
+    public Action<byte[]>? OnSet { get; set; }
     public bool Disposed { get; private set; }
     private int _requested;
 
@@ -49,6 +50,7 @@ internal sealed class FakeLampArrayDevice : IHidDevice, IHidFeatureCaps
     {
         if (FailSets) return false;
         Sets.Add(report.ToArray());
+        OnSet?.Invoke(Sets[^1]);
         if (report[0] == Req) _requested = report[1] | (report[2] << 8);
         if (report[0] == Ctrl && report.Length >= 2) Autonomous = report[1] != 0;
         return true;

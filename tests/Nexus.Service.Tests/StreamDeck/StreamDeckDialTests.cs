@@ -8,6 +8,8 @@ using System.Threading.Tasks;
 using Nexus.Service.Deck;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
+using Nexus.Service.Peripherals.Corsair.Galleon;
+using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Peripherals.StreamDeck;
 using Nexus.Service.Persistence;
 using Nexus.Service.Rendering;
@@ -67,6 +69,8 @@ public sealed class StreamDeckDialTests : IDisposable
     private readonly FakeDialValues _values = new();
     private readonly ManualTimeProvider _clock = new(new DateTimeOffset(2026, 10, 8, 9, 30, 0, TimeSpan.Zero));
     private readonly MultiplexHub _hub = new();
+    private readonly GalleonRingLighting _ring = new();
+    private bool SimulatedDrivesRing { get; set; } = true;
     private StreamDeckConnectionWorker? _worker;
     private SimulatedStreamDeckSurface? _sim;
 
@@ -79,7 +83,8 @@ public sealed class StreamDeckDialTests : IDisposable
         gate.SetEnabled("streamdeck", true);
         _worker = new StreamDeckConnectionWorker(
             new FakeWorkerHidEnumerator(), new HardwarePresence(new FixedUsbEnumerator()), gate, _store, _executor,
-            NewTestKeyRenderer(), _hub, _sensors, _sim, _clock, dialValues: _values);
+            NewTestKeyRenderer(), _hub, _sensors, _sim, _clock, dialValues: _values, galleonRing: _ring);
+        _worker.SimulatedDrivesGalleonRingForTests = SimulatedDrivesRing;
         var config = JsonSerializer.Deserialize(configJson, AppJsonContext.Default.DeckConfig)!;
         _store.Update(s => s.StreamDeck.Decks[Serial] = new PhysicalDeckSettings { LegacyDeck = config });
         _store.Update(s => ActivateLegacyDeck(s, Serial, model.Columns, model.Rows));
@@ -1455,15 +1460,18 @@ public sealed class StreamDeckDialTests : IDisposable
     }
 
     [Theory]
-    [InlineData(100, 4)]
-    [InlineData(51, 3)]
-    [InlineData(25, 1)]
-    [InlineData(0, 0)]
-    public void Galleon_RingLightsFourLedsFromTheValue(int percent, int expectedLit)
+    [InlineData(100, 1, 4)]
+    [InlineData(50, 1, 3)]
+    [InlineData(24, 1, 1)]
+    [InlineData(1, -1, 0)]
+    public void Galleon_RingLightsFourLedsFromTheValue_WhileTheDialIsTurned(int percent, int ticks, int expectedLit)
     {
-        Build(Galleon, Dials(Volume("out")));
+        Build(Galleon, Dials(Volume("out", 1)));
+        SetRingMode(GalleonRingLighting.Adjusting);
         _values.Set("volume:out", percent);
         _worker!.Tick();
+        _sim!.PokeRotate(0, ticks);
+        Drain();
 
         var ring = _sim!.PeekRing(0)!;
         Assert.Equal(4 * 3, ring.Length);
@@ -1491,5 +1499,388 @@ public sealed class StreamDeckDialTests : IDisposable
         Drain();
 
         Assert.Empty(_sim.ScreenRegions);
+    }
+
+    // ── Galleon ring modes ──
+
+    private static readonly RgbColor EngineLeft = new(200, 10, 30);
+    private static readonly RgbColor EngineRight = new(10, 200, 30);
+
+    private static byte[] Solid(RgbColor c) => Enumerable.Range(0, 4).SelectMany(_ => new[] { c.R, c.G, c.B }).ToArray();
+
+    private static int LitLeds(byte[] ring) => Enumerable.Range(0, ring.Length / 3).Count(i => ring[i * 3] > 40 || ring[i * 3 + 1] > 40 || ring[i * 3 + 2] > 40);
+
+    private void SetRingMode(string mode) => _store.Update(s => s.StreamDeck.Decks[Serial].RingLighting = mode);
+
+    private void SetShowLevel(bool on) => _store.Update(s => s.StreamDeck.Decks[Serial].RingShowLevel = on);
+
+    private void EndMeterHold()
+    {
+        _clock.Advance(TimeSpan.FromMilliseconds(StreamDeckConnectionWorker.GalleonRingMeterHoldMs));
+        _worker!.AnimateGalleonRings();
+    }
+
+    [Fact]
+    public void Galleon_DefaultsToLighting_RingsShowTheEngineColors_AndNoMeterWhileTurning()
+    {
+        Build(Galleon, Dials(Volume("a", 10), Volume("b", 10)));
+        Assert.Equal(GalleonRingLighting.Lighting, _ring.DeckMode);
+        _values.Set("volume:a", 50);
+        _ring.PublishColors(new[] { EngineLeft, EngineRight });
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _worker!.Tick();
+        Assert.Equal(Solid(EngineLeft), _sim!.PeekRing(0));
+        var writes = _sim.RingWrites;
+
+        _sim.PokeRotate(0, 1);
+        Drain();
+        _sim.PokeRotate(0, -1);
+        Drain();
+
+        Assert.Equal(writes, _sim.RingWrites);
+        Assert.Equal(Solid(EngineLeft), _sim.PeekRing(0));
+        Assert.False(_ring.MeterShowing);
+    }
+
+    [Fact]
+    public void Galleon_LightingWithShowLevel_ShowsTheMeterWhileTurning_ThenHandsBackToTheEngineColor()
+    {
+        Build(Galleon, Dials(Volume("a", 10), Volume("b", 10)));
+        SetShowLevel(true);
+        _values.Set("volume:a", 50);
+        _ring.PublishColors(new[] { EngineLeft, EngineRight });
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _worker!.Tick();
+        Assert.Equal(Solid(EngineLeft), _sim!.PeekRing(0));
+        Assert.Equal(Solid(EngineRight), _sim.PeekRing(1));
+
+        _sim.PokeRotate(0, 1);
+        Drain();
+        Assert.Equal(3, LitLeds(_sim.PeekRing(0)!));
+        Assert.Equal(Solid(EngineRight), _sim.PeekRing(1));
+        Assert.True(_ring.MeterShowing);
+
+        _clock.Advance(TimeSpan.FromMilliseconds(StreamDeckConnectionWorker.GalleonRingMeterHoldMs - 100));
+        _worker.AnimateGalleonRings();
+        Assert.Equal(3, LitLeds(_sim.PeekRing(0)!));
+
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
+        _worker.AnimateGalleonRings();
+        Assert.Equal(Solid(EngineLeft), _sim.PeekRing(0));
+        Assert.False(_ring.MeterShowing);
+        Assert.True(_ring.TakeResendRequest());
+    }
+
+    [Fact]
+    public void Galleon_LightingWithNoEngineColor_LeavesTheRingToTheFirmware_ButStillShowsTheLevel()
+    {
+        Build(Galleon, Dials(Volume("a", 10)));
+        SetShowLevel(true);
+        _values.Set("volume:a", 90);
+        _worker!.Tick();
+        Assert.Null(_sim!.PeekRing(0));
+        Assert.Equal(0, _sim.RingWrites);
+
+        _sim.PokeRotate(0, 1);
+        Drain();
+        Assert.Equal(4, LitLeds(_sim.PeekRing(0)!));
+        var writes = _sim.RingWrites;
+        EndMeterHold();
+        _worker.Tick();
+        Assert.Equal(writes, _sim.RingWrites);
+    }
+
+    [Fact]
+    public void Galleon_LightingRepaintsAChangedEngineColorAtMostOncePerFollowPeriod()
+    {
+        Build(Galleon, Dials(Volume("a", 10)));
+        _ring.PublishColors(new[] { EngineLeft, EngineRight });
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _worker!.Tick();
+        Assert.Equal(Solid(EngineLeft), _sim!.PeekRing(0));
+
+        _ring.PublishColors(new[] { EngineRight, EngineLeft });
+        _clock.Advance(TimeSpan.FromMilliseconds(StreamDeckConnectionWorker.GalleonRingFollowMs / 2));
+        _worker.Tick();
+        Assert.Equal(Solid(EngineLeft), _sim.PeekRing(0));
+
+        _clock.Advance(TimeSpan.FromMilliseconds(StreamDeckConnectionWorker.GalleonRingFollowMs / 2));
+        _worker.Tick();
+        Assert.Equal(Solid(EngineRight), _sim.PeekRing(0));
+    }
+
+    [Fact]
+    public void Galleon_Adjusting_IsDarkAtIdle_AndShowsTheMeterOnlyWhileTurning()
+    {
+        Build(Galleon, Dials(Volume("a", 10)));
+        SetRingMode(GalleonRingLighting.Adjusting);
+        _ring.PublishColors(new[] { EngineLeft, EngineRight });
+        _values.Set("volume:a", 50);
+        _worker!.Tick();
+        Assert.Equal(GalleonRingLighting.Adjusting, _ring.DeckMode);
+        Assert.All(_sim!.PeekRing(0)!, b => Assert.Equal(0, b));
+
+        _sim.PokeRotate(0, 1);
+        Drain();
+        Assert.Equal(3, LitLeds(_sim.PeekRing(0)!));
+
+        EndMeterHold();
+        Assert.All(_sim.PeekRing(0)!, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public void Galleon_Off_StaysDarkWhileTurning()
+    {
+        Build(Galleon, Dials(Volume("a", 10)));
+        SetRingMode(GalleonRingLighting.Off);
+        SetShowLevel(true);
+        _ring.PublishColors(new[] { EngineLeft, EngineRight });
+        _values.Set("volume:a", 50);
+        _worker!.Tick();
+
+        _sim!.PokeRotate(0, 1);
+        Drain();
+
+        Assert.Equal(GalleonRingLighting.Off, _ring.DeckMode);
+        Assert.All(_sim.PeekRing(0)!, b => Assert.Equal(0, b));
+        Assert.False(_ring.MeterShowing);
+    }
+
+    [Fact]
+    public void Galleon_ModeChange_LampArrayEpoch_AndWake_ResendTheRingEvenWhenItsColorsAreUnchanged()
+    {
+        Build(Galleon, Dials(Volume("a", 10), Volume("b", 10)));
+        SetRingMode(GalleonRingLighting.Adjusting);
+        _worker!.Tick();
+        var writes = _sim!.RingWrites;
+        _worker.Tick();
+        Assert.Equal(writes, _sim.RingWrites);
+
+        SetRingMode(GalleonRingLighting.Off);
+        _worker.Tick();
+        Assert.Equal(writes + 2, _sim.RingWrites);
+
+        _ring.BumpEpoch();
+        _worker.Tick();
+        Assert.Equal(writes + 4, _sim.RingWrites);
+
+        _worker.PutAsleep(Serial);
+        var asleep = _sim.RingWrites;
+        _sim.PokeDialPress(0, true);
+        Drain();
+        Assert.True(_sim.RingWrites >= asleep + 2);
+        Assert.All(_sim.PeekRing(0)!, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public void Galleon_MeterHoldExpiry_RewritesTheRingOnce()
+    {
+        Build(Galleon, Dials(Volume("a", 10)));
+        SetRingMode(GalleonRingLighting.Adjusting);
+        _values.Set("volume:a", 50);
+        _worker!.Tick();
+        _sim!.PokeRotate(0, 1);
+        Drain();
+        var writes = _sim.RingWrites;
+
+        EndMeterHold();
+        _worker.Tick();
+
+        Assert.Equal(writes + 1, _sim.RingWrites);
+    }
+
+    // What BuildRing produced before Galleon ring modes existed: half the LEDs in the default accent over the dim track, more after a turn, held past the Galleon meter hold.
+    [Theory]
+    [InlineData(null)]
+    [InlineData(GalleonRingLighting.Lighting)]
+    [InlineData(GalleonRingLighting.Adjusting)]
+    [InlineData(GalleonRingLighting.Off)]
+    public void Studio_RingOutputIsUnchangedByGalleonRingModes(string? mode)
+    {
+        Build(Studio, Dials(Volume("a", 10)));
+        if (mode is not null)
+        {
+            SetRingMode(mode);
+            SetShowLevel(true);
+        }
+        _ring.PublishColors(new[] { EngineLeft, EngineRight });
+        _values.Set("volume:a", 50);
+        _worker!.Tick();
+        static byte[] Expected(int lit) => Enumerable.Range(0, 24).SelectMany(i => i < lit ? new byte[] { 77, 163, 255 } : new byte[] { 6, 13, 20 }).ToArray();
+        Assert.Equal(Expected(12), _sim!.PeekRing(0));
+        var writes = _sim.RingWrites;
+
+        _sim.PokeRotate(0, 1);
+        Drain();
+        Assert.Equal(Expected(14), _sim.PeekRing(0));
+        Assert.Equal(writes + 1, _sim.RingWrites);
+
+        EndMeterHold();
+        _worker.Tick();
+        Assert.Equal(Expected(14), _sim.PeekRing(0));
+        Assert.Equal(writes + 1, _sim.RingWrites);
+        Assert.Null(_ring.DeckMode);
+    }
+
+    [Fact]
+    public void Galleon_AMeterIsWrittenOnceMoreAfterALampArrayWriterTickSawIt_ThenNotAgain()
+    {
+        Build(Galleon, Dials(Volume("a", 10), Volume("b", 10)));
+        SetShowLevel(true);
+        _values.Set("volume:b", 50);
+        _worker!.Tick();
+
+        _sim!.PokeRotate(1, 1);
+        Drain();
+        Assert.True(_ring.MeterShowing);
+        var writes = _sim.RingWrites;
+        var meter = _sim.PeekRing(1);
+
+        _worker.AnimateGalleonRings();
+        Assert.Equal(writes, _sim.RingWrites);
+
+        _ring.NoteWriterTickSawMeter();
+        _worker.AnimateGalleonRings();
+        Assert.Equal(writes + 1, _sim.RingWrites);
+        Assert.Equal(meter, _sim.PeekRing(1));
+
+        _ring.NoteWriterTickSawMeter();
+        _worker.AnimateGalleonRings();
+        Assert.Equal(writes + 1, _sim.RingWrites);
+        Assert.True(_ring.MeterShowing);
+
+        EndMeterHold();
+        Assert.False(_ring.MeterShowing);
+    }
+
+    [Fact]
+    public void Galleon_WithNoLampArrayWriterTick_TheMeterIsReassertedOnlyAtTheFallback()
+    {
+        Build(Galleon, Dials(Volume("a", 10)));
+        SetRingMode(GalleonRingLighting.Adjusting);
+        _values.Set("volume:a", 50);
+        _worker!.Tick();
+        _sim!.PokeRotate(0, 1);
+        Drain();
+        var writes = _sim.RingWrites;
+
+        _clock.Advance(TimeSpan.FromMilliseconds(StreamDeckConnectionWorker.GalleonRingMeterReassertFallbackMs - 1));
+        _worker.AnimateGalleonRings();
+        Assert.Equal(writes, _sim.RingWrites);
+
+        _clock.Advance(TimeSpan.FromMilliseconds(1));
+        _worker.AnimateGalleonRings();
+        Assert.Equal(writes + 1, _sim.RingWrites);
+
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
+        _worker.AnimateGalleonRings();
+        Assert.Equal(writes + 1, _sim.RingWrites);
+    }
+
+    [Fact]
+    public void Galleon_SleepDuringAMeter_ClearsTheHoldAndBlanksTheRingAtOnce()
+    {
+        Build(Galleon, Dials(Volume("a", 10)));
+        SetRingMode(GalleonRingLighting.Adjusting);
+        _values.Set("volume:a", 50);
+        _worker!.Tick();
+        _sim!.PokeRotate(0, 1);
+        Drain();
+        Assert.True(_ring.MeterShowing);
+
+        _worker.PutAsleep(Serial);
+
+        Assert.False(_ring.MeterShowing);
+        Assert.All(_sim.PeekRing(0)!, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public void Galleon_SwitchingToOffDuringAMeter_ClearsTheHoldAndBlanksTheRingAtOnce()
+    {
+        Build(Galleon, Dials(Volume("a", 10)));
+        SetRingMode(GalleonRingLighting.Adjusting);
+        _values.Set("volume:a", 50);
+        _worker!.Tick();
+        _sim!.PokeRotate(0, 1);
+        Drain();
+        Assert.True(_ring.MeterShowing);
+
+        SetRingMode(GalleonRingLighting.Off);
+        _worker.Tick();
+
+        Assert.False(_ring.MeterShowing);
+        Assert.All(_sim.PeekRing(0)!, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public void Galleon_EveryIdleRepaintAsksTheLampArrayToResend_AMeterWriteDoesNot()
+    {
+        Build(Galleon, Dials(Volume("a", 10)));
+        SetShowLevel(true);
+        _values.Set("volume:a", 50);
+        _ring.PublishColors(new[] { EngineLeft, EngineRight });
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _worker!.Tick();
+        Assert.True(_ring.TakeResendRequest());
+
+        _ring.BumpEpoch();
+        _worker.Tick();
+        Assert.True(_ring.TakeResendRequest());
+
+        _ring.PublishColors(new[] { EngineRight, EngineLeft });
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _worker.Tick();
+        Assert.True(_ring.TakeResendRequest());
+
+        SetRingMode(GalleonRingLighting.Off);
+        _worker.Tick();
+        Assert.True(_ring.TakeResendRequest());
+
+        SetRingMode(GalleonRingLighting.Lighting);
+        _worker.Tick();
+        _ring.TakeResendRequest();
+        _sim!.PokeRotate(0, 1);
+        Drain();
+        Assert.False(_ring.TakeResendRequest());
+
+        _worker.PutAsleep(Serial);
+        _ring.TakeResendRequest();
+        _sim.PokeDialPress(0, true);
+        Drain();
+        Assert.True(_ring.TakeResendRequest());
+    }
+
+    [Fact]
+    public void Galleon_SleepIsPublishedForTheLampArray_AndWakeClearsIt()
+    {
+        Build(Galleon, Dials(Volume("a", 10)));
+        _worker!.Tick();
+        Assert.False(_ring.DeckAsleep);
+
+        _worker.PutAsleep(Serial);
+        Assert.True(_ring.DeckAsleep);
+        Assert.All(_sim!.PeekRing(0)!, b => Assert.Equal(0, b));
+
+        _sim.PokeDialPress(0, true);
+        Drain();
+        Assert.False(_ring.DeckAsleep);
+    }
+
+    [Fact]
+    public void Galleon_ASimulatedDeckDoesNotDriveTheSharedRingState()
+    {
+        SimulatedDrivesRing = false;
+        Build(Galleon, Dials(Volume("a", 10)));
+        SetRingMode(GalleonRingLighting.Adjusting);
+        _values.Set("volume:a", 50);
+        _worker!.Tick();
+        _sim!.PokeRotate(0, 1);
+        Drain();
+        _worker.PutAsleep(Serial);
+
+        Assert.Null(_ring.DeckMode);
+        Assert.False(_ring.MeterShowing);
+        Assert.False(_ring.DeckAsleep);
+        Assert.False(_ring.TakeResendRequest());
     }
 }

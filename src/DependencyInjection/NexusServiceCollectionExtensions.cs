@@ -1133,6 +1133,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Lighting.Zones.IDeviceStructureSource>(
             sp => sp.GetRequiredService<Nexus.Service.Lighting.GalleonSdLightingDeviceProvider>());
         services.AddSingleton<Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdDialsHub>();
+        services.AddSingleton<Nexus.Service.Peripherals.Corsair.Galleon.GalleonRingLighting>();
         services.AddSingleton<Nexus.Service.Lighting.GalleonSdLightingFrameWriter>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Lighting.GalleonSdLightingFrameWriter>());
         services.AddSingleton<Nexus.Service.Lighting.GalleonSdDialsFrameWriter>();
@@ -1147,14 +1148,15 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<Nexus.Service.Devices.Detection.HardwarePresence>(),
             sp.GetRequiredService<Nexus.Service.Devices.DeviceControlGate>(),
             sp.GetRequiredService<Nexus.Service.Lighting.GalleonSdLightingDeviceProvider>()));
-        // The dial lamps yield to the Stream Deck driver, which lights the same rings. Registered directly: AddHostedService de-duplicates by implementation type and would drop this second worker.
+        // The dial lamps yield to the Stream Deck driver, which lights the same rings, unless the deck's ring mode wants them. Registered directly: AddHostedService de-duplicates by implementation type and would drop this second worker.
         services.AddSingleton<Microsoft.Extensions.Hosting.IHostedService, Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdConnectionWorker>(sp => new Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdConnectionWorker(
             sp.GetRequiredService<Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdDialsHub>(),
             sp.GetRequiredService<Nexus.Service.Devices.Detection.HardwarePresence>(),
             sp.GetRequiredService<Nexus.Service.Devices.DeviceControlGate>(),
             sp.GetRequiredService<Nexus.Service.Lighting.GalleonSdLightingDeviceProvider>(),
             productId: Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdProtocol.StreamDeckProductId,
-            yieldToHandlerId: Nexus.Service.Devices.Handlers.StreamDeckHandler.HandlerId));
+            yieldToHandlerId: Nexus.Service.Devices.Handlers.StreamDeckHandler.HandlerId,
+            ring: sp.GetRequiredService<Nexus.Service.Peripherals.Corsair.Galleon.GalleonRingLighting>()));
 
         // Stream Deck: gen1-protocol button decks (Mini bench-verified
         // 2026-07-10). Peripheral, not lighting - no frame contributor, no
@@ -1252,7 +1254,8 @@ public static class NexusServiceCollectionExtensions
                 recentAppsState: sp.GetRequiredService<Nexus.Service.Deck.RecentAppsState>(),
                 recentAppsActivator: sp.GetRequiredService<Nexus.Service.Deck.RecentAppsActivator>(),
                 dialValues: sp.GetRequiredService<Nexus.Service.Deck.IDeckDialValues>(),
-                nowPlaying: sp.GetRequiredService<Nexus.Service.Deck.DeckNowPlaying>());
+                nowPlaying: sp.GetRequiredService<Nexus.Service.Deck.DeckNowPlaying>(),
+                galleonRing: sp.GetRequiredService<Nexus.Service.Peripherals.Corsair.Galleon.GalleonRingLighting>());
 #if WINDOWS
             // App icons come from the user-session helper; keys painted and
             // Deck widget icons fetched before it connects carry the generic
