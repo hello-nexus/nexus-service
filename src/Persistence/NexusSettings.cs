@@ -2714,6 +2714,10 @@ public sealed class PhysicalDeckSettings
     public const string PageKeysOff = "off";
     /// <summary>auto | off. Off drops the automatic page keys on a page that can turn without them (StreamDeckModel.PageKeysOffFor); any other value reads as auto.</summary>
     public string PageKeys { get; set; } = PageKeysAuto;
+    /// <summary>Galleon dial rings: lighting | adjusting | off (GalleonRingLighting). Any other value reads as lighting.</summary>
+    public string RingLighting { get; set; } = "lighting";
+    /// <summary>Galleon, ring lighting "lighting" only: show the level meter on a ring while its level dial turns.</summary>
+    public bool RingShowLevel { get; set; }
     /// <summary>Last-known StreamDeckModel.ProductId, so a disconnected deck can still report its layout via StreamDeckModels.ByProductId.</summary>
     public int ProductId { get; set; }
 

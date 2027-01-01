@@ -50,6 +50,10 @@ public sealed class StreamDeckSummaryDto
     public bool? DialScreenSplit { get; set; }
     /// <summary>"Page keys": auto | off, as persisted; whether Off applies on a page is the fit's call.</summary>
     public string PageKeys { get; set; } = "auto";
+    /// <summary>Dial rings: lighting | adjusting | off; null on a model without Galleon rings.</summary>
+    public string? RingLighting { get; set; }
+    /// <summary>Level meter while turning, in the lighting ring mode; null on a model without Galleon rings.</summary>
+    public bool? RingShowLevel { get; set; }
     /// <summary>Persisted value, 0-100.</summary>
     public int Brightness { get; set; }
     /// <summary>User rotation, in quarter-turn degree steps.</summary>
@@ -102,6 +106,9 @@ public sealed class UpdateStreamDeckBody
     public bool? DialScreenSplit { get; set; }
     /// <summary>"Page keys": auto | off. Other values are ignored.</summary>
     public string? PageKeys { get; set; }
+    /// <summary>Galleon dial rings: lighting | adjusting | off. Other values are ignored.</summary>
+    public string? RingLighting { get; set; }
+    public bool? RingShowLevel { get; set; }
 }
 
 /// <summary>Multiplex frame for the "streamdeck" topic.</summary>

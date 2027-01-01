@@ -734,6 +734,40 @@ public sealed class StreamDeckRoutesTests : IClassFixture<StreamDeckRouteHostFac
     }
 
     [Fact]
+    public async Task Galleon_RingLightingDefaultsToLighting_PostNormalizesAndPersistsIt_OtherModelsReportNone()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var summary = await Simulate(client, 0x2b18);
+            var serial = summary.GetProperty("serial").GetString()!;
+            Assert.Equal("lighting", summary.GetProperty("ringLighting").GetString());
+            Assert.False(summary.GetProperty("ringShowLevel").GetBoolean());
+
+            var set = await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"ringLighting\":\"adjusting\"}"));
+            Assert.True(set.IsSuccessStatusCode);
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            Assert.Equal("adjusting", store.Load().StreamDeck.Decks[serial].RingLighting);
+
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"ringLighting\":\"bogus\"}"));
+            Assert.Equal("adjusting", store.Load().StreamDeck.Decks[serial].RingLighting);
+
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"ringLighting\":\"off\"}"));
+            var list = await client.GetStringAsync("/streamdeck/decks");
+            using var doc = JsonDocument.Parse(list);
+            var entry = doc.RootElement.GetProperty("decks").EnumerateArray().Single(d => d.GetProperty("serial").GetString() == serial);
+            Assert.Equal("off", entry.GetProperty("ringLighting").GetString());
+
+            await client.PostAsync($"/streamdeck/decks/{serial}", Json("{\"ringShowLevel\":true}"));
+            Assert.True(store.Load().StreamDeck.Decks[serial].RingShowLevel);
+            Assert.Equal("off", store.Load().StreamDeck.Decks[serial].RingLighting);
+
+            var studio = await Simulate(client, 0x00aa);
+            Assert.True(!studio.TryGetProperty("ringLighting", out var ring) || ring.ValueKind == JsonValueKind.Null);
+        }
+    }
+
+    [Fact]
     public async Task Galleon_DialScreenBackgroundIsUnsetByDefault_PostSetsValidatesAndResetsIt()
     {
         var (factory, client) = Boot();

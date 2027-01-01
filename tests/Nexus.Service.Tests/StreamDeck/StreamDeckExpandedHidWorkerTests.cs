@@ -46,7 +46,7 @@ public sealed class StreamDeckExpandedHidWorkerTests : IDisposable
     public void Dispose() => _worker?.Dispose();
 
     private (StreamDeckConnectionWorker Worker, RecordingWorkerHidEnumerator Hid) Build(
-        StreamDeckModel model, string path, string serial, MockStreamDeckHidDevice device, UsbDeviceEntry usb, string? configJson = null)
+        StreamDeckModel model, string path, string serial, MockStreamDeckHidDevice device, UsbDeviceEntry usb, string? configJson = null, Nexus.Service.Peripherals.Corsair.Galleon.GalleonRingLighting? ring = null)
     {
         var hid = new RecordingWorkerHidEnumerator();
         hid.Infos.Add(new HidDeviceInfo
@@ -59,7 +59,7 @@ public sealed class StreamDeckExpandedHidWorkerTests : IDisposable
         gate.SetEnabled("streamdeck", true);
         _worker = new StreamDeckConnectionWorker(
             hid, new HardwarePresence(new FixedUsbEnumerator(usb)), gate, _store, _executor, NewTestKeyRenderer(),
-            new MultiplexHub(), new FakeSensorProvider(), dialValues: _values);
+            new MultiplexHub(), new FakeSensorProvider(), dialValues: _values, galleonRing: ring);
         if (configJson is not null)
         {
             var config = JsonSerializer.Deserialize(configJson, AppJsonContext.Default.DeckConfig)!;
@@ -163,8 +163,10 @@ public sealed class StreamDeckExpandedHidWorkerTests : IDisposable
     {
         var galleon = StreamDeckModels.ByProductId(0x2b18)!;
         var device = new MockStreamDeckHidDevice { ProductId = galleon.ProductId, VendorId = galleon.VendorId };
+        var ring = new Nexus.Service.Peripherals.Corsair.Galleon.GalleonRingLighting();
+        ring.PublishColors(new[] { new Nexus.Service.Peripherals.Hyte.Np50.RgbColor(200, 200, 200) });
         var (worker, _) = Build(galleon, "gal-path", "GAL1", device, Usb(galleon),
-            "{\"pages\":[{\"slots\":[],\"dials\":[{\"action\":{\"type\":\"volume\",\"deviceId\":\"out\"}}]}]}");
+            "{\"pages\":[{\"slots\":[],\"dials\":[{\"action\":{\"type\":\"volume\",\"deviceId\":\"out\"}}]}]}", ring);
         _values.Set("volume:out", 100);
 
         worker.Tick();

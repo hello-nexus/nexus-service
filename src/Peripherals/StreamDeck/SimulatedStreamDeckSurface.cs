@@ -289,6 +289,7 @@ public sealed class SimulatedStreamDeckSurface : IStreamDeckSurface
                 return false;
             }
             _rings[dial] = rgbTriplets[..(Model.EncoderRingLeds * 3)].ToArray();
+            RingWrites++;
             return true;
         }
     }
@@ -305,6 +306,9 @@ public sealed class SimulatedStreamDeckSurface : IStreamDeckSurface
             return true;
         }
     }
+
+    /// <summary>Test hook: accepted ring writes across all dials.</summary>
+    public int RingWrites { get; private set; }
 
     /// <summary>Test hook: the last ring colours pushed for a dial (visual order), or null.</summary>
     public byte[]? PeekRing(int dial) => dial >= 0 && dial < _rings.Length ? _rings[dial] : null;

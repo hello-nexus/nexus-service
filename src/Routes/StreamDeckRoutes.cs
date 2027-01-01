@@ -12,6 +12,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Models.Peripherals.StreamDeck;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
+using Nexus.Service.Peripherals.Corsair.Galleon;
 using Nexus.Service.Peripherals.StreamDeck;
 using Nexus.Service.Peripherals.StreamDeck.ElgatoImport;
 using Nexus.Service.Serialization;
@@ -94,7 +95,8 @@ public static class StreamDeckRoutes
             }
             var screenChanged = NormalizeInfoScreen(body.InfoScreen) is not null || NormalizeDialScreenBackground(body.DialScreenBackground) is not null
                 || backgroundImage is not null || body.DialScreenSplit is not null
-                || body.PageKeys is PhysicalDeckSettings.PageKeysAuto or PhysicalDeckSettings.PageKeysOff;
+                || body.PageKeys is PhysicalDeckSettings.PageKeysAuto or PhysicalDeckSettings.PageKeysOff
+                || GalleonRingLighting.Parse(body.RingLighting) is not null || body.RingShowLevel is not null;
             store.Update(s =>
             {
                 if (!s.StreamDeck.Decks.TryGetValue(serial, out var deck))
@@ -141,6 +143,14 @@ public static class StreamDeckRoutes
                 if (body.PageKeys is PhysicalDeckSettings.PageKeysAuto or PhysicalDeckSettings.PageKeysOff)
                 {
                     deck.PageKeys = body.PageKeys;
+                }
+                if (GalleonRingLighting.Parse(body.RingLighting) is { } ringLighting)
+                {
+                    deck.RingLighting = ringLighting;
+                }
+                if (body.RingShowLevel is { } showLevel)
+                {
+                    deck.RingShowLevel = showLevel;
                 }
             });
             if (screenChanged)
@@ -418,6 +428,8 @@ public static class StreamDeckRoutes
         DialScreenBackgroundImage = DialScreenBackgroundImageFor(model, deck),
         DialScreenSplit = DialScreenSplitFor(model, deck),
         PageKeys = PageKeysName(deck),
+        RingLighting = RingLightingFor(model, deck),
+        RingShowLevel = RingShowLevelFor(model, deck),
         Brightness = deck.Brightness,
         Orientation = deck.Orientation,
         SleepAfterSeconds = deck.SleepAfterSeconds,
@@ -491,6 +503,8 @@ public static class StreamDeckRoutes
         DialScreenBackgroundImage = DialScreenBackgroundImageFor(surface.Model, deck),
         DialScreenSplit = DialScreenSplitFor(surface.Model, deck),
         PageKeys = PageKeysName(deck),
+        RingLighting = RingLightingFor(surface.Model, deck),
+        RingShowLevel = RingShowLevelFor(surface.Model, deck),
         Brightness = deck?.Brightness ?? PhysicalDeckSettings.DefaultBrightness,
         Orientation = deck?.Orientation ?? 0,
         SleepAfterSeconds = deck?.SleepAfterSeconds ?? 0,
@@ -530,6 +544,12 @@ public static class StreamDeckRoutes
 
     private static string PageKeysName(PhysicalDeckSettings? deck) =>
         deck?.PageKeys == PhysicalDeckSettings.PageKeysOff ? PhysicalDeckSettings.PageKeysOff : PhysicalDeckSettings.PageKeysAuto;
+
+    private static string? RingLightingFor(StreamDeckModel model, PhysicalDeckSettings? deck) =>
+        model.RingKind == StreamDeckRingKind.GalleonFeature ? GalleonRingLighting.Normalize(deck?.RingLighting) : null;
+
+    private static bool? RingShowLevelFor(StreamDeckModel model, PhysicalDeckSettings? deck) =>
+        model.RingKind == StreamDeckRingKind.GalleonFeature ? deck?.RingShowLevel ?? false : null;
 
     private static string? NormalizeInfoScreen(string? mode) => mode is "clock" or "page" or "off" ? mode : null;
 

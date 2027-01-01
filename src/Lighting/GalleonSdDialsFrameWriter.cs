@@ -12,7 +12,7 @@ using Nexus.Service.Platform;
 
 namespace Nexus.Service.Lighting;
 
-/// <summary>Pushes engine output to the Galleon 100 SD dial lamps on a timer while a software effect runs; with no effect (or the unit uncontrolled) the lamps are returned to autonomous mode once.</summary>
+/// <summary>Pushes engine output to the Galleon 100 SD dial lamps on a timer while a software effect runs; with no effect (or the unit uncontrolled) the lamps are returned to autonomous mode once. With the deck's ring mode Off the lamps are held black instead, and while a level meter shows on a ring in Lighting mode frames are held so the meter is not painted over.</summary>
 public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
 {
     private const int TickPeriodMs = 33;
@@ -22,18 +22,22 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
     private readonly IConfigStore _store;
     private readonly Np50IdentifyTracker _identify;
     private readonly FeatureGates _gates;
+    private readonly GalleonRingLighting? _ring;
+    private int _lastHubVersion;
+    private RgbColor[] _black = Array.Empty<RgbColor>();
     private CancellationTokenSource? _cts;
     private Task? _loop;
     private bool _wasStreaming;
     private RgbColor[][] _buffers = Array.Empty<RgbColor[]>();
 
-    public GalleonSdDialsFrameWriter(LightingEngine engine, GalleonSdDialsHub hub, IConfigStore store, Np50IdentifyTracker identify, FeatureGates? gates = null)
+    public GalleonSdDialsFrameWriter(LightingEngine engine, GalleonSdDialsHub hub, IConfigStore store, Np50IdentifyTracker identify, FeatureGates? gates = null, GalleonRingLighting? ring = null)
     {
         _engine = engine;
         _hub = hub;
         _store = store;
         _identify = identify;
         _gates = gates ?? FeatureGates.AllEnabled;
+        _ring = ring;
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -76,21 +80,34 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
 
     internal void Tick()
     {
+        var version = _hub.Version;
+        if (version != _lastHubVersion)
+        {
+            _lastHubVersion = version;
+            _ring?.BumpEpoch();
+        }
         if (!_gates.Lighting) return;
         var unit = _hub.Attached;
         if (unit is null)
         {
             _wasStreaming = false;
+            _ring?.ClearColors();
+            return;
+        }
+
+        if (_ring?.DeckMode == GalleonRingLighting.Off)
+        {
+            _ring.ClearColors();
+            _wasStreaming = true;
+            if (_black.Length != unit.LampCount) _black = new RgbColor[unit.LampCount];
+            if (_ring.TakeResendRequest()) _hub.Resend();
+            _hub.WriteFrame(_black);
             return;
         }
 
         if (_engine.CurrentEffectName == "none")
         {
-            if (_wasStreaming)
-            {
-                _wasStreaming = false;
-                _hub.ReleaseToHardware();
-            }
+            ReleaseIfStreaming();
             return;
         }
 
@@ -103,7 +120,7 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
         var uncontrolled = settings.Devices.UncontrolledLightingDevices;
         if (ZoneResolution.IsFullyUncontrolled(zones, uncontrolled))
         {
-            _wasStreaming = false;
+            ReleaseIfStreaming();
             _hub.ReleaseToHardware();
             return;
         }
@@ -114,9 +131,27 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
             structure, zones, devices, settings.Devices.DisabledLightingDevices, uncontrolled,
             settings.Devices.LightingDevicePrefs, MasterBrightness.Resolve(settings), 1.0,
             DateTime.UtcNow.Ticks, _identify, _buffers, _engine.Live);
-        if (touched[GalleonSdLightingDeviceProvider.DialsSegment])
+        if (!touched[GalleonSdLightingDeviceProvider.DialsSegment])
         {
-            _hub.WriteFrame(_buffers[GalleonSdLightingDeviceProvider.DialsSegment]);
+            _ring?.ClearColors();
+            return;
         }
+        var frame = _buffers[GalleonSdLightingDeviceProvider.DialsSegment];
+        if (_ring is { } ring)
+        {
+            ring.PublishColors(frame);
+            if (ring.DeckMode == GalleonRingLighting.Lighting && ring.MeterShowing) return;
+            if (ring.TakeResendRequest()) _hub.Resend();
+        }
+        _hub.WriteFrame(frame);
+    }
+
+    private void ReleaseIfStreaming()
+    {
+        _ring?.ClearColors();
+        if (!_wasStreaming) return;
+        _wasStreaming = false;
+        _hub.ReleaseToHardware();
+        _ring?.BumpEpoch();
     }
 }

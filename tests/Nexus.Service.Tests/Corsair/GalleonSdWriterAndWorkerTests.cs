@@ -231,14 +231,19 @@ public class GalleonSdWriterAndWorkerTests
         public GalleonSdLightingDeviceProvider Provider { get; }
         public GalleonSdDialsFrameWriter Writer { get; }
 
+        /// <summary>Hub clock in Stopwatch ticks; null follows the real Stopwatch.</summary>
+        public long? Stamp { get; set; }
+
         public DialsRig()
         {
-            Hub = new GalleonSdDialsHub(Hid);
+            Hub = new GalleonSdDialsHub(Hid, () => Stamp ?? System.Diagnostics.Stopwatch.GetTimestamp());
             Hub.Reconcile(true);
             Provider = new GalleonSdLightingDeviceProvider(new GalleonSdHub(new KeyboardHid()), Store, new Np50IdentifyTracker(), Hub);
             Light(Engine, Provider);
-            Writer = new GalleonSdDialsFrameWriter(Engine, Hub, Store, new Np50IdentifyTracker());
+            Writer = new GalleonSdDialsFrameWriter(Engine, Hub, Store, new Np50IdentifyTracker(), ring: Ring);
         }
+
+        public GalleonRingLighting Ring { get; } = new();
     }
 
     [Fact]
@@ -314,8 +319,10 @@ public class GalleonSdWriterAndWorkerTests
             Hub = new GalleonSdDialsHub(Hid);
             Provider = new GalleonSdLightingDeviceProvider(new GalleonSdHub(new KeyboardHid()), Store, new Np50IdentifyTracker(), Hub);
             Provider.DevicesChanged += () => Changes++;
-            Worker = new GalleonSdConnectionWorker(Hub, new HardwarePresence(Usb), new DeviceControlGate(Store), Provider, () => Now, GalleonSdProtocol.StreamDeckProductId, "streamdeck");
+            Worker = new GalleonSdConnectionWorker(Hub, new HardwarePresence(Usb), new DeviceControlGate(Store), Provider, () => Now, GalleonSdProtocol.StreamDeckProductId, "streamdeck", Ring);
         }
+
+        public GalleonRingLighting Ring { get; } = new();
 
         public void Plug() => Usb.Bus.Add(new UsbDeviceEntry { VendorId = 0x1B1C, ProductId = GalleonSdProtocol.StreamDeckProductId });
     }
@@ -404,5 +411,102 @@ public class GalleonSdWriterAndWorkerTests
         rig.Plug();
         rig.Worker.Tick();
         Assert.True(rig.Hub.IsConnected);
+    }
+
+    private static int ColorSends(FakeLampArrayDevice device) =>
+        device.Sets.Count(s => s[0] == FakeLampArrayDevice.Multi || s[0] == FakeLampArrayDevice.Range);
+
+    [Theory]
+    [InlineData(GalleonRingLighting.Lighting, true)]
+    [InlineData(GalleonRingLighting.Off, true)]
+    [InlineData(GalleonRingLighting.Adjusting, false)]
+    [InlineData(null, false)]
+    public void Dials_open_under_the_nexus_stream_deck_driver_only_when_the_galleon_ring_mode_wants_them(string? mode, bool open)
+    {
+        var rig = new WorkerRig();
+        rig.Store.Update(s => s.Devices.NexusControlEnabled = new List<string> { GalleonSdProtocol.HandlerId, "streamdeck" });
+        rig.Plug();
+        rig.Ring.DeckMode = mode;
+
+        rig.Worker.Tick();
+
+        Assert.Equal(open, rig.Hub.IsConnected);
+    }
+
+    [Fact]
+    public void Dials_stand_down_again_when_the_ring_mode_turns_to_adjusting()
+    {
+        var rig = new WorkerRig();
+        rig.Store.Update(s => s.Devices.NexusControlEnabled = new List<string> { GalleonSdProtocol.HandlerId, "streamdeck" });
+        rig.Plug();
+        rig.Ring.DeckMode = GalleonRingLighting.Lighting;
+        rig.Worker.Tick();
+        Assert.True(rig.Hub.IsConnected);
+
+        rig.Ring.DeckMode = GalleonRingLighting.Adjusting;
+        rig.Worker.Tick();
+
+        Assert.False(rig.Hub.IsConnected);
+    }
+
+    [Fact]
+    public void Dials_writer_in_off_mode_holds_the_lamps_black_even_with_no_effect()
+    {
+        var rig = new DialsRig();
+        rig.Ring.DeckMode = GalleonRingLighting.Off;
+        rig.Hid.Device.Sets.Clear();
+
+        rig.Writer.Tick();
+
+        Assert.Equal(new byte[] { FakeLampArrayDevice.Ctrl, 0 }, rig.Hid.Device.Sets[0]);
+        Assert.Equal(1, ColorSends(rig.Hid.Device));
+        Assert.False(rig.Ring.TryGetRingColor(0, 2, out _));
+    }
+
+    [Fact]
+    public void Dials_writer_holds_frames_while_a_level_meter_shows_and_resends_the_unchanged_frame_on_hand_back()
+    {
+        var rig = new DialsRig();
+        rig.Ring.DeckMode = GalleonRingLighting.Lighting;
+        rig.Engine.SetEffect(new PaintEffect());
+        rig.Stamp = 1_000_000_000;
+        rig.Writer.Tick();
+        Assert.True(rig.Ring.TryGetRingColor(0, 2, out _));
+        rig.Hid.Device.Sets.Clear();
+        rig.Stamp += System.Diagnostics.Stopwatch.Frequency;
+
+        rig.Ring.MeterShowing = true;
+        rig.Writer.Tick();
+        Assert.Equal(0, ColorSends(rig.Hid.Device));
+
+        rig.Ring.MeterShowing = false;
+        rig.Writer.Tick();
+        Assert.Equal(0, ColorSends(rig.Hid.Device));
+
+        rig.Ring.RequestResend();
+        rig.Writer.Tick();
+        Assert.Equal(1, ColorSends(rig.Hid.Device));
+    }
+
+    [Fact]
+    public void Dials_writer_bumps_the_ring_epoch_on_open_close_and_release_and_clears_the_colors()
+    {
+        var rig = new DialsRig();
+        var start = rig.Ring.Epoch;
+        rig.Writer.Tick();
+        Assert.Equal(start + 1, rig.Ring.Epoch);
+
+        rig.Engine.SetEffect(new PaintEffect());
+        rig.Writer.Tick();
+        Assert.True(rig.Ring.TryGetRingColor(1, 2, out _));
+
+        rig.Engine.Stop();
+        rig.Writer.Tick();
+        Assert.Equal(start + 2, rig.Ring.Epoch);
+        Assert.False(rig.Ring.TryGetRingColor(1, 2, out _));
+
+        rig.Hub.Disconnect();
+        rig.Writer.Tick();
+        Assert.Equal(start + 3, rig.Ring.Epoch);
     }
 }
