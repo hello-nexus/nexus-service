@@ -107,6 +107,11 @@
   <PropertyGroup Condition="$(RuntimeIdentifier.StartsWith('linux')) OR ('$(RuntimeIdentifier)' == '' AND $([MSBuild]::IsOSPlatform('Linux')))">
     <DefineConstants>$(DefineConstants);LINUX</DefineConstants>
   </PropertyGroup>
+  <!-- LINUX_SOURCES: the Linux-only files are compiled (the inverse of their Compile Remove
+       group below). A RID-less Mac or Windows dev/test build has them but not LINUX. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == '' OR $(RuntimeIdentifier.StartsWith('linux'))">
+    <DefineConstants>$(DefineConstants);LINUX_SOURCES</DefineConstants>
+  </PropertyGroup>
 
   <!-- OFFICIAL_BUILD: derived, never set by hand. The build credential is the
        single input - CI mints a signed token into $(NEXUS_CLIENT_TOKEN); a lab

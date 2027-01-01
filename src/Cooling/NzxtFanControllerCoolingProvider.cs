@@ -53,11 +53,16 @@ public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoo
 
     // Re-read at most this often: every monitoring tick asks once per fan channel.
     internal const int HwmonCheckMs = 10_000;
+#if LINUX_SOURCES
     private sealed record HwmonCheck(long AtMs, bool Listed);
     private HwmonCheck? _hwmon;
+#endif
 
     internal bool ListedByHwmon(string sysRoot = "/sys")
     {
+#if !LINUX_SOURCES
+        return false;
+#else
         var now = NowMs();
         if (_hwmon is { } c && now - c.AtMs < HwmonCheckMs)
         {
@@ -68,6 +73,7 @@ public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoo
             NzxtFanControllerProtocol.VendorId, NzxtFanControllerProtocol.ProductIds);
         _hwmon = new HwmonCheck(now, listed);
         return listed;
+#endif
     }
 
     public static bool IsNzxtFanControllerId(string id) =>
