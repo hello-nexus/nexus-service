@@ -461,8 +461,8 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     /// <inheritdoc />
     public bool SpdActive => _spdActive;
 
-    /// <inheritdoc />
-    public void StopDetection() => LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(TimeSpan.Zero);
+    /// <summary>Stops RAM detection for the rest of the process without waiting for it, so its thread lets go of the SMBus lock well before the process ends.</summary>
+    public static void StopDetection() => LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(TimeSpan.Zero);
 
     /// <inheritdoc />
     public void FenceWalks()
@@ -479,14 +479,11 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     {
         // No sensor walk and no late RAM detection may touch the SMBus after the final reset.
         _shuttingDown = true;
-        var clock = Stopwatch.StartNew();
-        if (!LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection(budget))
-        {
-            Console.WriteLine("[lhm] DIMM SPD page reset skipped: RAM detection busy past the shutdown budget");
-            return 0;
-        }
-        var remaining = budget - clock.Elapsed;
-        return ResetSpdPagesCore(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, underBusLock: true);
+        return SpdFinalReset.Run(
+            LibreHardwareMonitor.Hardware.Memory.SmbusAccessGuard.StopDetection,
+            remaining => ResetSpdPagesCore(remaining, underBusLock: true),
+            budget,
+            Console.WriteLine);
     }
 
     private int ResetSpdPagesCore(TimeSpan budget, bool underBusLock)
@@ -497,7 +494,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
         }
         var clock = Stopwatch.StartNew();
         // Open() and ApplySpdGate rebuild the DIMM set under these. MemoryGroup's retry thread does not take them:
-        // the final pass stops it first, and before that it rebuilds the bus list only while it has no DIMM.
+        // shutdown stops it before either pass, the final pass waits for it, and it rebuilds the bus list only while it has no DIMM.
         if (!_openTask.Wait(budget) || !Monitor.TryEnter(_updateLock, budget > clock.Elapsed ? budget - clock.Elapsed : TimeSpan.Zero))
         {
             Console.WriteLine("[lhm] DIMM SPD page reset skipped: LHM busy past the shutdown budget");

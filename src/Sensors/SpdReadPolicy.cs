@@ -15,9 +15,6 @@ public interface ISpdPageReset
     /// <summary>The shutdown pass after the daemon stop: fences sensor walks, then resets inside one hold of the SMBus lock, skipping if the lock stays busy. Same contract as <see cref="ResetSpdPages"/>.</summary>
     int ResetSpdPagesFinal(TimeSpan budget);
 
-    /// <summary>Stops RAM detection for the rest of the process without waiting for it, so its thread lets go of the SMBus lock well before the process ends.</summary>
-    void StopDetection();
-
     /// <summary>Stops further sensor walks and RAM detection for the rest of the process, so a walk in progress drains before <see cref="ResetSpdPagesFinal"/> needs the update lock.</summary>
     void FenceWalks();
 
@@ -127,6 +124,25 @@ public static class SpdResetUnderLock
         }
         log("[lhm] DIMM SPD page reset skipped: SMBus lock busy");
         return 0;
+    }
+}
+
+/// <summary>
+/// The final reset waits for RAM detection to let go of the SMBus before anything else, also when RAM temperatures are
+/// off and the reset itself has nothing to do. Detection still busy past the budget skips the reset.
+/// </summary>
+public static class SpdFinalReset
+{
+    public static int Run(Func<TimeSpan, bool> stopDetection, Func<TimeSpan, int> reset, TimeSpan budget, Action<string> log)
+    {
+        var clock = Stopwatch.StartNew();
+        if (!stopDetection(budget))
+        {
+            log("[lhm] DIMM SPD page reset skipped: RAM detection busy past the shutdown budget");
+            return 0;
+        }
+        var remaining = budget - clock.Elapsed;
+        return reset(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
     }
 }
 
