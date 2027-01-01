@@ -8,7 +8,7 @@ namespace Nexus.Service.Peripherals.Corsair.Galleon;
 /// Galleon 100 SD dial ring state shared by the two writers of the same ring
 /// LEDs: the Stream Deck worker (0x24 ring pixels) and the dial LampArray
 /// frame writer. The deck worker publishes the connected Galleon deck's mode,
-/// sleep and per-ring level meter holds; the frame writer publishes the engine
+/// sleep and level meter holds; the frame writer publishes the engine
 /// color of each ring and the LampArray open/close epoch.
 /// </summary>
 public sealed class GalleonRingLighting
@@ -21,7 +21,7 @@ public sealed class GalleonRingLighting
     private RgbColor[] _colors = Array.Empty<RgbColor>();
     private bool _hasColors;
     private string? _mode;
-    private bool[] _held = Array.Empty<bool>();
+    private volatile bool _meterShowing;
     private volatile bool _deckAsleep;
     private int _resendRequested;
     private int _epoch;
@@ -49,39 +49,11 @@ public sealed class GalleonRingLighting
         set => _deckAsleep = value;
     }
 
-    /// <summary>
-    /// Serialises a meter hold against a LampArray write: the writer applies the holds and writes under it, and
-    /// <see cref="SetRingHeld"/> takes it, so a frame read before a hold began lands before the 0x24 meter.
-    /// </summary>
-    public object WriteGate { get; } = new();
-
-    /// <summary>A level meter is on this ring through 0x24; the LampArray writer keeps that ring's lamps at their last written value meanwhile.</summary>
-    public void SetRingHeld(int ring, int rings, bool held)
+    /// <summary>A level meter is on a ring through 0x24; the LampArray writer sends nothing meanwhile.</summary>
+    public bool MeterShowing
     {
-        lock (WriteGate)
-        {
-            if (_held.Length != rings) _held = new bool[Math.Max(rings, 0)];
-            if (ring >= 0 && ring < _held.Length) _held[ring] = held;
-        }
-    }
-
-    public void ClearHolds()
-    {
-        lock (WriteGate) Array.Clear(_held);
-    }
-
-    public bool AnyRingHeld
-    {
-        get { lock (WriteGate) return Array.IndexOf(_held, true) >= 0; }
-    }
-
-    /// <summary>Whether a lamp belongs to a held ring (same split as <see cref="TryGetRingColor"/>; a lamp that maps to no ring is held while any ring is). Caller holds <see cref="WriteGate"/>.</summary>
-    public bool IsLampHeldLocked(int lamp, int lamps)
-    {
-        var rings = _held.Length;
-        if (rings == 0) return false;
-        if (lamps >= rings && lamps % rings == 0) return _held[lamp / (lamps / rings)];
-        return Array.IndexOf(_held, true) >= 0;
+        get => _meterShowing;
+        set => _meterShowing = value;
     }
 
     /// <summary>Bumped on every LampArray open, close and release to hardware; part of the 0x24 ring cache key so those transitions re-send the ring.</summary>
@@ -89,7 +61,7 @@ public sealed class GalleonRingLighting
 
     public void BumpEpoch() => Interlocked.Increment(ref _epoch);
 
-    /// <summary>Asks the LampArray writer to re-send its frame even though it is unchanged (after every 0x24 repaint of a ring's idle content).</summary>
+    /// <summary>Asks the LampArray writer to re-send its frame even though it is unchanged (after every 0x24 repaint of a ring's idle content); taken once no meter shows.</summary>
     public void RequestResend() => Volatile.Write(ref _resendRequested, 1);
 
     public bool TakeResendRequest() => Interlocked.Exchange(ref _resendRequested, 0) == 1;

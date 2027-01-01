@@ -1539,7 +1539,7 @@ public sealed class StreamDeckDialTests : IDisposable
 
         Assert.Equal(writes, _sim.RingWrites);
         Assert.Equal(Solid(EngineLeft), _sim.PeekRing(0));
-        Assert.False(_ring.AnyRingHeld);
+        Assert.False(_ring.MeterShowing);
     }
 
     [Fact]
@@ -1558,7 +1558,7 @@ public sealed class StreamDeckDialTests : IDisposable
         Drain();
         Assert.Equal(3, LitLeds(_sim.PeekRing(0)!));
         Assert.Equal(Solid(EngineRight), _sim.PeekRing(1));
-        Assert.True(_ring.AnyRingHeld);
+        Assert.True(_ring.MeterShowing);
 
         _clock.Advance(TimeSpan.FromMilliseconds(StreamDeckConnectionWorker.GalleonRingMeterHoldMs - 100));
         _worker.AnimateGalleonRings();
@@ -1567,7 +1567,7 @@ public sealed class StreamDeckDialTests : IDisposable
         _clock.Advance(TimeSpan.FromMilliseconds(100));
         _worker.AnimateGalleonRings();
         Assert.Equal(Solid(EngineLeft), _sim.PeekRing(0));
-        Assert.False(_ring.AnyRingHeld);
+        Assert.False(_ring.MeterShowing);
         Assert.True(_ring.TakeResendRequest());
     }
 
@@ -1643,7 +1643,7 @@ public sealed class StreamDeckDialTests : IDisposable
 
         Assert.Equal(GalleonRingLighting.Off, _ring.DeckMode);
         Assert.All(_sim.PeekRing(0)!, b => Assert.Equal(0, b));
-        Assert.False(_ring.AnyRingHeld);
+        Assert.False(_ring.MeterShowing);
     }
 
     [Fact]
@@ -1723,7 +1723,7 @@ public sealed class StreamDeckDialTests : IDisposable
     }
 
     [Fact]
-    public void Galleon_MeterHoldIsPerRing()
+    public void Galleon_AMeterIsWrittenOnceMoreAfterTheReassertDelay_ThenNotAgain()
     {
         Build(Galleon, Dials(Volume("a", 10), Volume("b", 10)));
         SetShowLevel(true);
@@ -1732,14 +1732,57 @@ public sealed class StreamDeckDialTests : IDisposable
 
         _sim!.PokeRotate(1, 1);
         Drain();
+        Assert.True(_ring.MeterShowing);
+        var writes = _sim.RingWrites;
+        var meter = _sim.PeekRing(1);
 
-        lock (_ring.WriteGate)
-        {
-            Assert.False(_ring.IsLampHeldLocked(0, 2));
-            Assert.True(_ring.IsLampHeldLocked(1, 2));
-        }
+        _clock.Advance(TimeSpan.FromMilliseconds(StreamDeckConnectionWorker.GalleonRingMeterReassertMs));
+        _worker.AnimateGalleonRings();
+        Assert.Equal(writes + 1, _sim.RingWrites);
+        Assert.Equal(meter, _sim.PeekRing(1));
+
+        _clock.Advance(TimeSpan.FromMilliseconds(StreamDeckConnectionWorker.GalleonRingMeterReassertMs));
+        _worker.AnimateGalleonRings();
+        Assert.Equal(writes + 1, _sim.RingWrites);
+        Assert.True(_ring.MeterShowing);
+
         EndMeterHold();
-        Assert.False(_ring.AnyRingHeld);
+        Assert.False(_ring.MeterShowing);
+    }
+
+    [Fact]
+    public void Galleon_SleepDuringAMeter_ClearsTheHoldAndBlanksTheRingAtOnce()
+    {
+        Build(Galleon, Dials(Volume("a", 10)));
+        SetRingMode(GalleonRingLighting.Adjusting);
+        _values.Set("volume:a", 50);
+        _worker!.Tick();
+        _sim!.PokeRotate(0, 1);
+        Drain();
+        Assert.True(_ring.MeterShowing);
+
+        _worker.PutAsleep(Serial);
+
+        Assert.False(_ring.MeterShowing);
+        Assert.All(_sim.PeekRing(0)!, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public void Galleon_SwitchingToOffDuringAMeter_ClearsTheHoldAndBlanksTheRingAtOnce()
+    {
+        Build(Galleon, Dials(Volume("a", 10)));
+        SetRingMode(GalleonRingLighting.Adjusting);
+        _values.Set("volume:a", 50);
+        _worker!.Tick();
+        _sim!.PokeRotate(0, 1);
+        Drain();
+        Assert.True(_ring.MeterShowing);
+
+        SetRingMode(GalleonRingLighting.Off);
+        _worker.Tick();
+
+        Assert.False(_ring.MeterShowing);
+        Assert.All(_sim.PeekRing(0)!, b => Assert.Equal(0, b));
     }
 
     [Fact]
@@ -1809,7 +1852,7 @@ public sealed class StreamDeckDialTests : IDisposable
         _worker.PutAsleep(Serial);
 
         Assert.Null(_ring.DeckMode);
-        Assert.False(_ring.AnyRingHeld);
+        Assert.False(_ring.MeterShowing);
         Assert.False(_ring.DeckAsleep);
         Assert.False(_ring.TakeResendRequest());
     }

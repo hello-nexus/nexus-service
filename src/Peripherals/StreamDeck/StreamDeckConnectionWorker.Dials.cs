@@ -41,6 +41,8 @@ public sealed partial class StreamDeckConnectionWorker
     internal const int GalleonRingMeterHoldMs = 1500;
     /// <summary>Lighting mode repaints a ring's engine color through 0x24 at most this often.</summary>
     internal const int GalleonRingFollowMs = 1000;
+    /// <summary>Longer than one dial LampArray writer tick, so a frame it read before the meter began has landed.</summary>
+    internal const int GalleonRingMeterReassertMs = 100;
     private const int FeedbackSteps = 5;
     /// <summary>A flick shorter than this (in strip pixels) is not a page swipe.</summary>
     private const int SwipeMinPixels = 20;
@@ -82,6 +84,8 @@ public sealed partial class StreamDeckConnectionWorker
         public int FeedbackStep;
         /// <summary>Galleon: the ring shows the level meter until then.</summary>
         public DateTimeOffset RingMeterUntil;
+        /// <summary>Galleon: the meter is written once more then, over a LampArray frame that was in flight when the meter began.</summary>
+        public DateTimeOffset RingReassertAt;
     }
 
     private sealed class DialDeckState
@@ -1502,6 +1506,10 @@ public sealed partial class StreamDeckConnectionWorker
                 {
                     _galleonRing!.DeckAsleep = asleep;
                 }
+                if (asleep || mode == GalleonRingLighting.Off)
+                {
+                    ClearGalleonMeters(state, drives);
+                }
                 SampleGalleonRingFollow(state, model.Encoders, now);
             }
             for (var i = 0; i < model.Encoders && i < frames.Count; i++)
@@ -1665,7 +1673,7 @@ public sealed partial class StreamDeckConnectionWorker
         {
             _galleonRing.DeckMode = null;
             _galleonRing.DeckAsleep = false;
-            _galleonRing.ClearHolds();
+            _galleonRing.MeterShowing = false;
             return;
         }
         GalleonRingModeLocked(galleon);
@@ -1686,18 +1694,37 @@ public sealed partial class StreamDeckConnectionWorker
         {
             return;
         }
-        runtime.RingMeterUntil = _clock.GetUtcNow().AddMilliseconds(GalleonRingMeterHoldMs);
+        var now = _clock.GetUtcNow();
+        if (now >= runtime.RingMeterUntil)
+        {
+            runtime.RingReassertAt = now.AddMilliseconds(GalleonRingMeterReassertMs);
+        }
+        runtime.RingMeterUntil = now.AddMilliseconds(GalleonRingMeterHoldMs);
         _anyGalleonRingMeter = true;
         if (DrivesGalleonRing(surface))
         {
-            // Under the writer's gate: a LampArray frame already in flight lands before the 0x24 meter written after this.
-            _galleonRing!.SetRingHeld(dialIndex, surface.Model.Encoders, true);
+            _galleonRing!.MeterShowing = true;
+        }
+    }
+
+    /// <summary>Ends every meter on the deck at once (sleep, Off), so the rings go dark without waiting for the hold.</summary>
+    private void ClearGalleonMeters(DialDeckState state, bool drives)
+    {
+        foreach (var runtime in state.Dials)
+        {
+            runtime.RingMeterUntil = default;
+            runtime.RingReassertAt = default;
+        }
+        if (drives)
+        {
+            _galleonRing!.MeterShowing = false;
         }
     }
 
     /// <summary>
-    /// Ends expired Galleon meter holds: the ring gets its idle content through 0x24 and the LampArray
-    /// writer re-sends its frame, so the hand-back holds whether or not a 0x24 write outlasts the LampArray color.
+    /// Re-writes each new meter once after <see cref="GalleonRingMeterReassertMs"/>, and ends expired holds: the ring
+    /// gets its idle content through 0x24 and the LampArray writer re-sends its frame, so the hand-back holds whether
+    /// or not a 0x24 write outlasts the LampArray color.
     /// </summary>
     public void AnimateGalleonRings()
     {
@@ -1714,6 +1741,8 @@ public sealed partial class StreamDeckConnectionWorker
                 }
                 var drives = DrivesGalleonRing(surface);
                 var expired = false;
+                var reassert = false;
+                var held = false;
                 for (var i = 0; i < state.Dials.Length; i++)
                 {
                     var runtime = state.Dials[i];
@@ -1723,24 +1752,35 @@ public sealed partial class StreamDeckConnectionWorker
                     }
                     if (now < runtime.RingMeterUntil)
                     {
-                        any = true;
+                        held = true;
+                        if (runtime.RingReassertAt != default && now >= runtime.RingReassertAt)
+                        {
+                            runtime.RingReassertAt = default;
+                            state.RingKeys[i] = null;
+                            reassert = true;
+                        }
                         continue;
                     }
                     runtime.RingMeterUntil = default;
+                    runtime.RingReassertAt = default;
                     expired = true;
-                    if (drives)
-                    {
-                        _galleonRing!.SetRingHeld(i, state.Dials.Length, false);
-                    }
                 }
-                if (!expired || !surface.IsConnected)
+                any |= held;
+                if (drives)
+                {
+                    _galleonRing!.MeterShowing = held;
+                }
+                if (!(expired || reassert) || !surface.IsConnected)
                 {
                     continue;
                 }
-                state.RingFollowSampledAt = DateTimeOffset.MinValue;
-                if (drives)
+                if (expired)
                 {
-                    _galleonRing!.RequestResend();
+                    state.RingFollowSampledAt = DateTimeOffset.MinValue;
+                    if (drives)
+                    {
+                        _galleonRing!.RequestResend();
+                    }
                 }
                 SyncAuxLightsLocked(surface);
             }
@@ -1766,8 +1806,8 @@ public sealed partial class StreamDeckConnectionWorker
 
     /// <summary>
     /// Galleon ring content: the level meter while held (<paramref name="phase"/> "h"), otherwise ("i") the sampled
-    /// engine color in Lighting and dark in Adjusting and Off. Null (no write) in Lighting with no engine color,
-    /// where the LampArray is also handed to the firmware.
+    /// engine color in Lighting and dark in Adjusting and Off. Null (no write) in Lighting with no engine color: the
+    /// LampArray writer has handed its lamps to the firmware then, so the ring is left to the firmware here too.
     /// </summary>
     private static byte[]? BuildGalleonRing(StreamDeckModel model, DialFrame frame, DialDeckState state, int dial, string mode, DateTimeOffset now, out string phase)
     {

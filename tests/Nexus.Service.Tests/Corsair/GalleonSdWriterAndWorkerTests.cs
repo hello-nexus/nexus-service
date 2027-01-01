@@ -466,7 +466,7 @@ public class GalleonSdWriterAndWorkerTests
     }
 
     [Fact]
-    public void Dials_writer_defers_a_resend_while_a_ring_is_held_and_takes_it_once_released()
+    public void Dials_writer_sends_nothing_while_a_meter_shows_and_takes_the_resend_once_it_ends()
     {
         var rig = new DialsRig();
         rig.Ring.DeckMode = GalleonRingLighting.Adjusting;
@@ -476,54 +476,73 @@ public class GalleonSdWriterAndWorkerTests
         rig.Hid.Device.Sets.Clear();
         rig.Stamp += System.Diagnostics.Stopwatch.Frequency;
 
-        rig.Ring.SetRingHeld(0, 2, true);
+        rig.Ring.MeterShowing = true;
         rig.Ring.RequestResend();
         rig.Writer.Tick();
-        Assert.Equal(0, ColorSends(rig.Hid.Device));
+        Assert.Empty(rig.Hid.Device.Sets);
 
-        rig.Ring.SetRingHeld(0, 2, false);
+        rig.Ring.MeterShowing = false;
         rig.Writer.Tick();
         Assert.Equal(1, ColorSends(rig.Hid.Device));
         Assert.False(rig.Ring.TakeResendRequest());
     }
 
     [Fact]
-    public void A_held_ring_keeps_its_lamps_at_the_last_sent_value_while_the_other_ring_follows_the_frame()
+    public void Dials_writer_in_lighting_mode_sends_no_frame_at_all_while_a_meter_shows()
     {
-        var ring = new GalleonRingLighting();
-        ring.SetRingHeld(0, 2, true);
-        var last = new[] { new RgbColor(1, 1, 1), new RgbColor(2, 2, 2), new RgbColor(3, 3, 3), new RgbColor(4, 4, 4) };
-        var frame = Enumerable.Repeat(new RgbColor(9, 9, 9), 4).ToArray();
-        var outgoing = new RgbColor[4];
+        var rig = new DialsRig();
+        rig.Ring.DeckMode = GalleonRingLighting.Lighting;
+        rig.Engine.SetEffect(new PaintEffect());
+        rig.Writer.Tick();
+        rig.Hid.Device.Sets.Clear();
 
-        bool held;
-        lock (ring.WriteGate) held = GalleonSdDialsFrameWriter.ApplyHoldsLocked(ring, frame, last, hasLast: true, outgoing);
+        rig.Ring.MeterShowing = true;
+        for (var i = 0; i < 5; i++)
+        {
+            rig.Stamp = (rig.Stamp ?? 1_000_000_000) + System.Diagnostics.Stopwatch.Frequency;
+            rig.Writer.Tick();
+        }
 
-        Assert.True(held);
-        Assert.Equal(new[] { last[0], last[1], frame[2], frame[3] }, outgoing);
-
-        ring.SetRingHeld(0, 2, false);
-        ring.SetRingHeld(1, 2, true);
-        lock (ring.WriteGate) GalleonSdDialsFrameWriter.ApplyHoldsLocked(ring, frame, last, hasLast: true, outgoing);
-        Assert.Equal(new[] { frame[0], frame[1], last[2], last[3] }, outgoing);
-
-        lock (ring.WriteGate) held = GalleonSdDialsFrameWriter.ApplyHoldsLocked(ring, frame, last, hasLast: false, outgoing);
-        Assert.False(held);
-        Assert.Equal(frame, outgoing);
+        Assert.Empty(rig.Hid.Device.Sets);
+        rig.Engine.Stop();
     }
 
     [Fact]
-    public void A_meter_hold_waits_for_a_lamparray_write_in_flight()
+    public void Dials_writer_hands_the_lamps_to_the_firmware_when_the_engine_loses_its_devices()
     {
-        var ring = new GalleonRingLighting();
-        System.Threading.Tasks.Task holding;
-        lock (ring.WriteGate)
-        {
-            holding = System.Threading.Tasks.Task.Run(() => ring.SetRingHeld(1, 2, true));
-            Assert.False(holding.Wait(100));
-        }
-        Assert.True(holding.Wait(TimeSpan.FromSeconds(5)));
-        Assert.True(ring.AnyRingHeld);
+        var rig = new DialsRig();
+        rig.Ring.DeckMode = GalleonRingLighting.Lighting;
+        rig.Engine.SetEffect(new PaintEffect());
+        rig.Writer.Tick();
+        Assert.True(rig.Ring.TryGetRingColor(0, 2, out _));
+        var epoch = rig.Ring.Epoch;
+
+        rig.Engine.UpdateDevices(Array.Empty<DeviceFrame>());
+        rig.Writer.Tick();
+
+        Assert.Equal(new byte[] { FakeLampArrayDevice.Ctrl, 1 }, rig.Hid.Device.Sets[^1]);
+        Assert.False(rig.Ring.TryGetRingColor(0, 2, out _));
+        Assert.Equal(epoch + 1, rig.Ring.Epoch);
+        rig.Engine.Stop();
+    }
+
+    [Fact]
+    public void Dials_writer_hands_the_lamps_to_the_firmware_when_no_engine_device_covers_the_dials()
+    {
+        var rig = new DialsRig();
+        rig.Ring.DeckMode = GalleonRingLighting.Lighting;
+        rig.Engine.SetEffect(new PaintEffect());
+        rig.Writer.Tick();
+        Assert.True(rig.Ring.TryGetRingColor(0, 2, out _));
+
+        var other = new DeviceFrame(0, "some-other-device", 4);
+        other.Publish();
+        rig.Engine.UpdateDevices(new[] { other });
+        rig.Writer.Tick();
+
+        Assert.Equal(new byte[] { FakeLampArrayDevice.Ctrl, 1 }, rig.Hid.Device.Sets[^1]);
+        Assert.False(rig.Ring.TryGetRingColor(0, 2, out _));
+        rig.Engine.Stop();
     }
 
     [Fact]
