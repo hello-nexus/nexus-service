@@ -778,4 +778,159 @@ public class Slv3FlexLcdTests
         Assert.Equal((3, 4), (fan.Theme, fan.Source));
         Assert.Equal(new[] { "#112233", "#445566", "#778899", "#AABBCC" }, fan.Colors);
     }
+
+    // ---- theme bits set outside Nexus ----
+
+    // The switch value byte of each RfSwitchWirelessTheme sent.
+    private static List<byte> SwitchValues(Slv3TestHub.FakeTxTransport tx) =>
+        tx.SentFrames.Where(f => f.Length > 24 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfSwitchWirelessTheme)
+            .Select(f => f[24]).ToList();
+
+    private static int SaveFrames(Slv3TestHub.FakeTxTransport tx) =>
+        tx.SentFrames.Count(f => f.Length > 5 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfSaveCfg);
+
+    // A TL LCD Flex chain (fans_type 52, three fans) that has settled with no theme enabled in Nexus.
+    private static (Slv3Hub Hub, Slv3TestHub.FakeTxTransport Tx, Slv3TestHub.SimulatedFan Fan) SettledTlLcd(Func<Slv3FlexLcdFrame?> settings, int fansType = 52)
+    {
+        var (hub, _, tx, fan) = Rig(fansType, fans: 3);
+        hub.FlexLcd = settings;
+        Ticks(hub, 20);
+        tx.SentFrames.Clear();
+        return (hub, tx, fan);
+    }
+
+    [Fact]
+    public void Theme_bits_set_outside_nexus_on_an_lcd_chain_with_no_theme_enabled_are_cleared_once_and_saved()
+    {
+        var (hub, tx, fan) = SettledTlLcd(() => null);
+        fan.ThemeSwitch = 3;
+        Ticks(hub, 20);
+        Assert.Equal(0, fan.ThemeSwitch);
+        Assert.Equal(new byte[] { 0 }, SwitchValues(tx));
+        Assert.True(SaveFrames(tx) >= 1, "the cleared switch was not saved");
+        Assert.Empty(Frames(tx, Slv3Protocol.RfSendColors));
+        Assert.All(Frames(tx, Slv3Protocol.RfClockSync), f => Assert.Equal(0x14, f[14]));
+        var saves = SaveFrames(tx);
+        Ticks(hub, 40);
+        Assert.Single(SwitchValues(tx));
+        Assert.Equal(saves, SaveFrames(tx));
+    }
+
+    [Fact]
+    public void Theme_bits_on_a_chain_whose_themes_are_all_switched_off_in_settings_are_cleared()
+    {
+        var off = new Slv3FlexLcdFrame(
+            new Dictionary<string, Slv3FlexLcdChain> { [Convert.ToHexString(TlMac)] = new(Convert.ToHexString(TlMac), false, 60, 3, Array.Empty<Slv3FlexLcdFan>()) },
+            default);
+        var (hub, tx, fan) = SettledTlLcd(() => off);
+        fan.ThemeSwitch = 3;
+        Ticks(hub, 10);
+        Assert.Equal(0, fan.ThemeSwitch);
+        Assert.Equal(new byte[] { 0 }, SwitchValues(tx));
+    }
+
+    [Fact]
+    public void Theme_bits_that_an_outside_app_sets_again_are_cleared_again_once()
+    {
+        var (hub, tx, fan) = SettledTlLcd(() => null);
+        fan.ThemeSwitch = 3;
+        Ticks(hub, 10);
+        Assert.Equal(0, fan.ThemeSwitch);
+        fan.ThemeSwitch = 1;
+        Ticks(hub, 10);
+        Assert.Equal(0, fan.ThemeSwitch);
+        Assert.Equal(new byte[] { 0, 0 }, SwitchValues(tx));
+        Ticks(hub, 20);
+        Assert.Equal(2, SwitchValues(tx).Count);
+    }
+
+    [Fact]
+    public void A_chain_that_never_takes_the_clear_is_asked_a_bounded_number_of_times()
+    {
+        var (hub, tx, fan) = SettledTlLcd(() => null);
+        fan.ThemeSwitch = 3;
+        fan.IgnoreCommands = true;
+        Ticks(hub, 400);
+        int Sent() => tx.SentFrames.Count(f => f.Length > 24 && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfSwitchWirelessTheme);
+        var asked = tx.SentFrames.Where(f => f.Length > 24 && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfSwitchWirelessTheme).Select(f => f[21]).Distinct().Count();
+        Assert.InRange(asked, 1, Slv3Hub.FlexLcdSwitchAttempts);
+        var sent = Sent();
+        Ticks(hub, 100);
+        Assert.Equal(sent, Sent());
+        Assert.Equal(3, fan.ThemeSwitch);
+    }
+
+    [Fact]
+    public void A_chain_with_its_theme_enabled_in_nexus_keeps_its_bits()
+    {
+        var (hub, tx, fan) = SettledTlLcd(() => Frame(true, 3));
+        Assert.Equal(7, fan.ThemeSwitch);
+        Ticks(hub, 40);
+        Assert.Equal(7, fan.ThemeSwitch);
+        Assert.Empty(SwitchValues(tx));
+        // A fan knocked off by an outside app is switched back on, never cleared.
+        fan.ThemeSwitch = 3;
+        Ticks(hub, 20);
+        Assert.Equal(7, fan.ThemeSwitch);
+        Assert.All(SwitchValues(tx), v => Assert.Equal(7, v));
+    }
+
+    [Fact]
+    public void An_lcd_chain_reporting_no_theme_bits_gets_no_switch()
+    {
+        var (hub, tx, fan) = SettledTlLcd(() => null);
+        Ticks(hub, 40);
+        Assert.Equal(0, fan.ThemeSwitch);
+        Assert.Empty(SwitchValues(tx));
+    }
+
+    [Fact]
+    public void A_chain_that_is_not_an_lcd_flex_keeps_its_bits_and_gets_no_switch()
+    {
+        var (hub, tx, fan) = SettledTlLcd(() => null, fansType: 53);
+        fan.ThemeSwitch = 3;
+        Ticks(hub, 40);
+        Assert.Equal(3, fan.ThemeSwitch);
+        Assert.Empty(SwitchValues(tx));
+    }
+
+    [Fact]
+    public void Theme_bits_are_left_alone_until_the_settings_have_been_read()
+    {
+        var (hub, _, tx, fan) = Rig(52, fans: 3);
+        fan.ThemeSwitch = 3;
+        hub.FlexLcd = () => throw new InvalidOperationException("collection was modified");
+        Ticks(hub, 20);
+        hub.FlexLcd = null;
+        Ticks(hub, 20);
+        Assert.Equal(3, fan.ThemeSwitch);
+        Assert.Empty(SwitchValues(tx));
+    }
+
+    [Fact]
+    public void A_forced_dark_hydroshift_screen_delays_only_the_save_of_a_foreign_theme_clear()
+    {
+        var (hub, net, tx, fan) = Rig(52, fans: 3);
+        var aioMac = Convert.FromHexString("223344556677");
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = aioMac, MasterMac = net.MasterMac, RxType = 2, DevType = 10, FanCount = 0 });
+        hub.AioScreens = () => new Dictionary<string, Slv3AioScreen>
+        {
+            [Convert.ToHexString(aioMac)] = Slv3Protocol.AioScreenFrom(30, 4, "#FF0000", "#00FF00", "#0000FF", true, true, true, true, false, sleepWhenLocked: false, nexusWidgets: true),
+        };
+        var dark = true;
+        hub.UsbAioMac = () => Convert.ToHexString(aioMac);
+        hub.UsbAioLockDark = () => dark;
+        hub.FlexLcd = () => null;
+        Ticks(hub, 20);
+        tx.SentFrames.Clear();
+        fan.ThemeSwitch = 3;
+        Ticks(hub, 40);
+        Assert.Equal(0, fan.ThemeSwitch);
+        Assert.Single(SwitchValues(tx));
+        Assert.Equal(0, SaveFrames(tx));
+        dark = false;
+        Ticks(hub, 20);
+        Assert.True(SaveFrames(tx) >= 1, "the held save never went out");
+        Assert.Single(SwitchValues(tx));
+    }
 }
