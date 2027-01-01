@@ -9,6 +9,15 @@ public sealed class DeckHotkeyFaceTests
     private static string Word(string name) => "<" + name + ">";
 
     [Theory]
+    [InlineData("numlock", true)]
+    [InlineData("NumLock", true)]
+    [InlineData("shift+numlock", false)]
+    [InlineData("numpad0", false)]
+    [InlineData(null, false)]
+    public void Only_a_lone_num_lock_shows_the_live_state(string? combo, bool expected) =>
+        Assert.Equal(expected, DeckHotkeyFace.IsNumLock(combo));
+
+    [Theory]
     [InlineData("numpad0", "0")]
     [InlineData("f13", "F13")]
     [InlineData("numpadadd", "+")]

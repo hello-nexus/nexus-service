@@ -218,6 +218,68 @@ public class StreamDeckConnectionWorkerTests
         Assert.True(simulated.SetKeyImageCallCount > before);
     }
 
+    private static Fixtures WithNumLockKey(Fixtures f, NumLockState state, string keys)
+    {
+        f.Store.Update(s => s.StreamDeck.Decks["sim-0001"] = new PhysicalDeckSettings
+        {
+            LegacyDeck = new DeckConfig
+            {
+                Pages = { new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "hotkey", Keys = keys } } } } },
+            },
+        });
+        f.Store.Update(s => ActivateLegacyDeck(s, "sim-0001"));
+        return f with
+        {
+            KeyRenderer = new Nexus.Service.Rendering.DeckKeyRenderer(
+                new DeckImageStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nexus-deck-images-test-" + Guid.NewGuid().ToString("N"))),
+                new FakeShortcutsProvider(), new FakeProcessIconProvider(), state),
+        };
+    }
+
+    [Fact]
+    public void NumLockChange_RepaintsTheShownNumLockKey()
+    {
+        var state = new NumLockState(null);
+        var f = WithNumLockKey(NewFixtures(devicePresent: false), state, "numlock");
+        var simulated = new SimulatedStreamDeckSurface(Mini, "sim-0001");
+        using var worker = NewWorker(f, simulated);
+        worker.Tick();
+        var text = simulated.PeekKeyImage(0);
+
+        state.Publish(true);
+        var locked = simulated.PeekKeyImage(0);
+        state.Publish(false);
+        var unlocked = simulated.PeekKeyImage(0);
+
+        Assert.NotEqual(text, locked);
+        Assert.NotEqual(locked, unlocked);
+        Assert.NotEqual(text, unlocked);
+    }
+
+    [Fact]
+    public async Task NumLock_IsReadOnlyWhileANumLockKeyIsShown()
+    {
+        var reads = 0;
+        var state = new NumLockState(_ => { Interlocked.Increment(ref reads); return Task.FromResult<bool?>(true); });
+        var f = WithNumLockKey(NewFixtures(devicePresent: false), state, "numpad0");
+        var simulated = new SimulatedStreamDeckSurface(Mini, "sim-0001");
+        using (var worker = NewWorker(f, simulated))
+        {
+            worker.Tick();
+            await Task.Delay(NumLockState.PollMs * 2);
+        }
+        Assert.Equal(0, Volatile.Read(ref reads));
+
+        var shown = WithNumLockKey(NewFixtures(devicePresent: false), state, "numlock");
+        var painted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        state.Changed += () => painted.TrySetResult();
+        using var numLockWorker = NewWorker(shown, new SimulatedStreamDeckSurface(Mini, "sim-0001"));
+        numLockWorker.Tick();
+        await painted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(Volatile.Read(ref reads) > 0);
+        state.SetDemand(false);
+    }
+
     /// <summary>A key showing the fallback face for a video icon must repaint when that video's poster frame lands.</summary>
     [Fact]
     public async Task PosterReady_RepaintsTheDeckThatShowedTheFallbackFace()

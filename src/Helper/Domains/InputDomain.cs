@@ -8,6 +8,8 @@ using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Helper.Domains;
 
+public sealed class NumLockRequest { }
+
 /// <summary>
 /// Service-to-helper keystroke injection. The service runs LocalSystem in
 /// Session 0, where SendInput has no interactive desktop to inject into, so
@@ -20,6 +22,35 @@ public static class InputCommands
 {
     public const string SendKeysType = "input.sendKeys";
     public const string InjectTouchType = "input.touch";
+    public const string NumLockType = "input.numLock";
+
+    /// <summary>The console session's Num Lock toggle; null when no helper answers (none connected, or one older than this command).</summary>
+    public static async Task<bool?> ReadNumLockAsync(HelperRegistry registry, CancellationToken ct = default)
+    {
+        var conn = registry.GetForConsoleOrAny();
+        if (conn is null)
+        {
+            return null;
+        }
+        var result = await conn.SendCommandAsync(
+            NumLockType,
+            new NumLockRequest(),
+            AppJsonContext.Default.NumLockRequest,
+            timeoutMs: 1000,
+            ct: ct).ConfigureAwait(false);
+        if (!result.Ok || result.Payload is null)
+        {
+            return null;
+        }
+        try
+        {
+            return JsonSerializer.Deserialize(result.Payload.Value, AppJsonContext.Default.BoolResult)?.Value;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Blocks until the helper has injected, so contacts reach Windows in order. Goes to the
@@ -81,6 +112,12 @@ public sealed class InputHandler
             }
             return Task.FromResult(ok ? env.Ok() : HelperResult.Fail(env.Id, "send keys failed"));
         });
+        registry.Register(InputCommands.NumLockType, (env, _) => Task.FromResult(new HelperResult
+        {
+            Id = env.Id ?? "",
+            Ok = true,
+            Payload = JsonSerializer.SerializeToElement(new BoolResult { Value = Nexus.Service.Platform.Windows.NumLockKey.IsOn() }, AppJsonContext.Default.BoolResult),
+        }));
         registry.Register(InputCommands.InjectTouchType, (env, _) =>
         {
             var body = env.Payload is null

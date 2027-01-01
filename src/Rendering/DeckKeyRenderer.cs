@@ -49,14 +49,19 @@ public sealed class DeckKeyRenderer
     private readonly DeckImageStore _imageStore;
     private readonly IShortcutsProvider _shortcuts;
     private readonly IProcessIconProvider _processIcons;
+    private readonly NumLockState? _numLock;
 
-    public DeckKeyRenderer(DeckImageStore imageStore, IShortcutsProvider shortcuts, IProcessIconProvider processIcons)
+    public DeckKeyRenderer(DeckImageStore imageStore, IShortcutsProvider shortcuts, IProcessIconProvider processIcons, NumLockState? numLock = null)
     {
         _imageStore = imageStore;
         _shortcuts = shortcuts;
         _processIcons = processIcons;
+        _numLock = numLock;
         _imageStore.PosterReady += id => PosterReady?.Invoke(id);
     }
+
+    /// <summary>The live Num Lock reading Num Lock keys show; null on a host without one.</summary>
+    public NumLockState? NumLock => _numLock;
 
     /// <summary>A video icon's poster frame was published; keys that showed the fallback face for it can repaint.</summary>
     public event Action<string>? PosterReady;
@@ -93,7 +98,8 @@ public sealed class DeckKeyRenderer
     {
         // The hotkey face is drawn in the UI language, which the slot JSON does not carry.
         var faceLanguage = slot.Icon is null && slot.Action is { Type: "hotkey" } ? ServiceText.Current() : "";
-        var cacheKey = $"{ComputeContentHash(slot, isToggleOn)}|{model.ProductId}|{orientation}|{selected}|{faceLanguage}";
+        var numLock = NumLockFor(slot);
+        var cacheKey = $"{ComputeContentHash(slot, isToggleOn)}|{model.ProductId}|{orientation}|{selected}|{faceLanguage}|{numLock}";
         lock (_cacheLock)
         {
             if (_cache.TryGetValue(cacheKey, out var cached))
@@ -105,7 +111,7 @@ public sealed class DeckKeyRenderer
 
         var display = ResolveDisplay(slot, isToggleOn);
         var transient = false;
-        using var image = RenderImage(display, model.KeyPixelSize, ref transient, selected);
+        using var image = RenderImage(display, model.KeyPixelSize, ref transient, selected, numLock);
         var bytes = DeckWireImageEncoder.Encode(image, model, orientation);
         var render = new DeckKeyRender(bytes, bytes is null ? null : RenderKit.EncodeJpeg(image));
         if (bytes is not null && !transient)
@@ -237,6 +243,15 @@ public sealed class DeckKeyRenderer
         }
     }
 
+    /// <summary>The live Num Lock state a slot's face shows: set only for an icon-less, untitled key bound to Num Lock alone, on a host that reads it.</summary>
+    public bool? NumLockFor(DeckSlot slot) =>
+        _numLock is not null && IsNumLockFace(slot) ? _numLock.Current : null;
+
+    /// <summary>A key whose default face is the Num Lock face (PaintIcon's hotkey-face branch for a lone Num Lock).</summary>
+    public static bool IsNumLockFace(DeckSlot slot) =>
+        slot.Icon is null && slot.Action is { Type: "hotkey" } action && DeckHotkeyFace.IsNumLock(action.Keys)
+        && !(!string.IsNullOrEmpty(slot.Label) && ResolveTitleStyle(slot.Title).Show);
+
     /// <summary>Content identity of a slot's rendered face (independent of model/orientation), for a caller that needs its own cache keyed alongside Render's output - e.g. the worker's pressed-key-variant cache.</summary>
     public static string ComputeContentHash(DeckSlot slot, bool isToggleOn)
     {
@@ -277,7 +292,7 @@ public sealed class DeckKeyRenderer
         return new DisplaySlot(icon, slot.Label, isBlankOff ? "#000000" : colorHex!, explicitColor, slot.Title, isFolder, isBlankOff, effectiveAction);
     }
 
-    private SKBitmap RenderImage(DisplaySlot display, int size, ref bool transient, bool selected = false)
+    private SKBitmap RenderImage(DisplaySlot display, int size, ref bool transient, bool selected = false, bool? numLock = null)
     {
         var image = RenderKit.NewImage(size, size);
         var shouldPaintIcon = !display.IsBlankOff && (display.EffectiveAction is not null || display.IsFolder || display.Icon is not null);
@@ -345,7 +360,7 @@ public sealed class DeckKeyRenderer
         }
         else if (shouldPaintIcon)
         {
-            PaintIcon(image, display, size);
+            PaintIcon(image, display, size, numLock);
         }
 
         if (!string.IsNullOrEmpty(display.Label))
@@ -375,7 +390,7 @@ public sealed class DeckKeyRenderer
         return new SKColor(Lerp(color.Red), Lerp(color.Green), Lerp(color.Blue), color.Alpha);
     }
 
-    private void PaintIcon(SKBitmap image, DisplaySlot display, int size)
+    private void PaintIcon(SKBitmap image, DisplaySlot display, int size, bool? numLock)
     {
         var target = (int)MathF.Round(size * IconFraction);
         if (target <= 0)
@@ -396,6 +411,11 @@ public sealed class DeckKeyRenderer
         if (icon is null && action is { Type: "hotkey" } && !(!string.IsNullOrEmpty(display.Label) && ResolveTitleStyle(display.Title).Show)
             && DeckHotkeyFace.For(action.Keys, DeckHotkeyFace.HostPlatform, KeyWord) is { } face)
         {
+            if (numLock is { } on && LoadLucide(on ? "Lock" : "LockOpen", target) is { } lockGlyph)
+            {
+                DrawGlyph(image, lockGlyph, cx, cy);
+                return;
+            }
             PaintHotkeyFace(image, face, size);
             return;
         }
