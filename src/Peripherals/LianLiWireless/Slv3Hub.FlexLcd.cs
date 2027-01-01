@@ -16,6 +16,8 @@ public sealed partial class Slv3Hub
     internal const long FlexLcdStepSpacingMs = 1200;
     internal const long FlexLcdSwitchBackoffMs = 2000;
     internal const int FlexLcdSwitchAttempts = 5;
+    /// <summary>Clears of theme bits set outside Nexus per chain per service run; each ends in a SaveCfg to the fan's flash.</summary>
+    internal const int FlexLcdForeignClearEpisodes = 3;
 
     private sealed class FlexLcdChainState
     {
@@ -42,6 +44,7 @@ public sealed partial class Slv3Hub
     private Slv3FlexLcdFrame? _lastFlexLcdFrame;
     /// <summary>True once the settings were read; until then a null frame does not mean every chain is off.</summary>
     private bool _flexLcdRead;
+    private readonly Dictionary<string, int> _flexLcdForeignClears = new(StringComparer.Ordinal);
 
     // A failed read keeps the previous settings: a chain is never released because a read threw.
     private Slv3FlexLcdFrame? ReadFlexLcd()
@@ -120,7 +123,8 @@ public sealed partial class Slv3Hub
 
     // Theme bits set outside Nexus (L-Connect, older flash state) on a chain with no theme enabled here hide the USB
     // stream behind a theme drawn from the ClockSync filler; the release path clears and saves them. An adopted chain
-    // stays tracked until it reports the bits cleared, so each time they appear is one bounded clear, never a resend loop.
+    // stays tracked until it reports the bits cleared, so each time they appear is one bounded clear, and the episodes per
+    // run are capped so something that keeps setting them cannot keep writing the fan's flash.
     private void AdoptForeignFlexThemesLocked(HashSet<string> active, long nowMs)
     {
         foreach (var record in _lastFanRecords)
@@ -131,6 +135,16 @@ public sealed partial class Slv3Hub
                 || (record.WirelessThemeSwitch & FlexLcdMask(record)) == 0
                 || (_knownChains.TryGetValue(key, out var known) && nowMs - known.LastSeenMs > ChainStaleMs))
             {
+                continue;
+            }
+            var episodes = _flexLcdForeignClears.GetValueOrDefault(key);
+            _flexLcdForeignClears[key] = Math.Min(episodes + 1, FlexLcdForeignClearEpisodes + 1);
+            if (episodes >= FlexLcdForeignClearEpisodes)
+            {
+                if (episodes == FlexLcdForeignClearEpisodes)
+                {
+                    ServiceLog.Info($"[lianli-wireless] {key} keeps getting wireless theme bits set outside Nexus; leaving them until the service restarts");
+                }
                 continue;
             }
             _flexLcdStates[key] = new FlexLcdChainState { FanMask = FlexLcdMask(record) };
@@ -249,6 +263,7 @@ public sealed partial class Slv3Hub
             state.SwitchWantMask = wantMask;
             state.SwitchAttempts = 0;
             state.SwitchGaveUp = false;
+            state.SwitchNextMs = 0;
         }
         if ((record.WirelessThemeSwitch & wantMask) == wantMask)
         {
@@ -304,7 +319,16 @@ public sealed partial class Slv3Hub
             NoteConfigChangedLocked();
             return;
         }
-        if (state.SwitchGaveUp || nowMs < state.SwitchNextMs || _pendingCommands.ContainsKey(key) || _tx is null)
+        // As in the drive path, an unheard chain spends no attempts and starts over once heard again.
+        var stale = _knownChains.TryGetValue(key, out var known) && nowMs - known.LastSeenMs > ChainStaleMs;
+        if (!stale && state.WasStale)
+        {
+            state.SwitchAttempts = 0;
+            state.SwitchGaveUp = false;
+            state.SwitchNextMs = 0;
+        }
+        state.WasStale = stale;
+        if (stale || state.SwitchGaveUp || nowMs < state.SwitchNextMs || _pendingCommands.ContainsKey(key) || _tx is null)
         {
             return;
         }
