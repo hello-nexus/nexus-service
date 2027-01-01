@@ -11,9 +11,9 @@ namespace Nexus.Service.Monitoring;
 /// Projects first-party cooling-hub temperature probes (NP50 cable + per-FP12, Q-series coolant,
 /// iCUE LINK liquid-loop and pump probes) and USB AIO pump speeds into the monitoring "extras"
 /// shape so they appear in the widget sensor picker's Cooler category, and probes built into fans
-/// (iCUE LINK QX) into its Fan sensors category. The cooling providers own these; the
-/// platform sensor providers only ever see coolers LibreHardwareMonitor recognises, so without
-/// this the two lists disagree. <see cref="Merge"/> is the one place readers of the central list
+/// (iCUE LINK QX) and device fan speeds into its Fan sensors category. The cooling providers own
+/// these; the platform sensor providers only ever see coolers LibreHardwareMonitor recognises, so
+/// without this the two lists disagree. <see cref="Merge"/> is the one place readers of the central list
 /// apply it.
 /// </summary>
 internal static class HubCoolerSensors
@@ -24,7 +24,7 @@ internal static class HubCoolerSensors
     /// Ids match the curve-source ids, so a probe is the same sensor in both pickers.
     /// </summary>
     public static List<HardwareComponent> Build(IReadOnlyList<TemperatureSource> sources, IReadOnlyList<FanChannel>? pumps = null)
-        => Build(sources, pumps, fanProbes: false);
+        => Build(sources, pumps, fanProbes: false, fans: null, fanNames: null);
 
     /// <summary>The categories whose sensors the hub merge supplies, so a reader merges only when it needs to.</summary>
     public static bool UsesHubSensors(string category) => category is "cooler" or "fanSensors";
@@ -45,9 +45,16 @@ internal static class HubCoolerSensors
         return new SensorSnapshotSources(extras, null, null, fanNames);
     }
 
-    /// <summary>Probes built into fans (iCUE LINK QX), grouped per device, for the "Fan sensors" category.</summary>
-    public static List<HardwareComponent> BuildFanSensors(IReadOnlyList<TemperatureSource> sources)
-        => Build(sources, null, fanProbes: true);
+    /// <summary>
+    /// Probes built into fans (iCUE LINK QX) and device fan speeds, grouped per device, for the
+    /// "Fan sensors" category. A fan's id is its channel id; <paramref name="fanNames"/> are the
+    /// Cooling-page renames keyed by channel or device id.
+    /// </summary>
+    public static List<HardwareComponent> BuildFanSensors(
+        IReadOnlyList<TemperatureSource> sources,
+        IReadOnlyList<FanChannel>? fans = null,
+        IReadOnlyDictionary<string, string>? fanNames = null)
+        => Build(sources, null, fanProbes: true, fans, fanNames);
 
     /// <summary>
     /// Adds the first-party hub sensors to a platform extras snapshot so every reader of the central
@@ -65,8 +72,9 @@ internal static class HubCoolerSensors
             var fans = fansSource();
             if (fans is null) return;
             var sources = fans.GetDeviceTemperatureSources();
-            extras.Coolers.AddRange(Build(sources, fans.GetDevicePumpChannels()));
-            extras.FanSensors.AddRange(BuildFanSensors(sources));
+            var channels = fans.GetDeviceCoolingChannels();
+            extras.Coolers.AddRange(Build(sources, channels.Pumps));
+            extras.FanSensors.AddRange(BuildFanSensors(sources, channels.Fans, channels.FanNames));
         }
         catch (Exception ex)
         {
@@ -74,7 +82,12 @@ internal static class HubCoolerSensors
         }
     }
 
-    private static List<HardwareComponent> Build(IReadOnlyList<TemperatureSource> sources, IReadOnlyList<FanChannel>? pumps, bool fanProbes)
+    private static List<HardwareComponent> Build(
+        IReadOnlyList<TemperatureSource> sources,
+        IReadOnlyList<FanChannel>? pumps,
+        bool fanProbes,
+        IReadOnlyList<FanChannel>? fans,
+        IReadOnlyDictionary<string, string>? fanNames)
     {
         var byDevice = new Dictionary<string, HardwareComponent>();
         var ordered = new List<HardwareComponent>();
@@ -135,6 +148,48 @@ internal static class HubCoolerSensors
             }
         }
 
+        if (fans is not null)
+        {
+            foreach (var f in fans)
+            {
+                if (string.IsNullOrEmpty(f.DeviceId) || f.RpmUnavailable) continue;
+                var renamed = Rename(fanNames, f.DeviceId);
+                var product = string.IsNullOrEmpty(f.DeviceName) ? f.DeviceId : f.DeviceName;
+                var token = InstanceToken(f.DeviceId);
+                var device = renamed ?? (token is null ? product : $"{product} #{token}");
+                var component = ComponentFor(f.DeviceId, device);
+                component.Sensors.Add(new HardwareSensor
+                {
+                    Id = f.Id,
+                    Name = Rename(fanNames, f.Id)
+                        ?? (renamed is null && f.Name.StartsWith(product, StringComparison.OrdinalIgnoreCase)
+                            ? (token is null ? f.Name : $"{f.Name} #{token}")
+                            : $"{f.Name} ({device})"),
+                    Type = "Fan",
+                    Value = f.Rpm,
+                    Units = "RPM",
+                    Formatted = $"{f.Rpm} RPM",
+                    Parent = new SensorParent { Id = component.Id, Name = device },
+                });
+            }
+        }
+
         return ordered;
+    }
+
+    private static string? Rename(IReadOnlyDictionary<string, string>? fanNames, string id) =>
+        fanNames is not null && fanNames.TryGetValue(id, out var custom) && !string.IsNullOrWhiteSpace(custom) ? custom.Trim() : null;
+
+    /// <summary>
+    /// The tail of a per-unit device id ("lianli-wireless:&lt;mac&gt;", "np50:&lt;serial&gt;"), so two units of
+    /// one product read apart in the flat picker whichever other devices are attached; null for an
+    /// id with no unit part.
+    /// </summary>
+    internal static string? InstanceToken(string deviceId)
+    {
+        var colon = deviceId.LastIndexOf(':');
+        if (colon < 0 || colon == deviceId.Length - 1) return null;
+        var tail = deviceId[(colon + 1)..];
+        return tail.Length <= 4 ? tail : tail[^4..];
     }
 }

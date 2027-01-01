@@ -7,6 +7,7 @@ using Nexus.Service.Cooling;
 using Nexus.Service.Models.Cooling;
 using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Nexus.Service.Peripherals.Hyte.Np50;
+using Nexus.Service.Persistence;
 using Nexus.Service.Plugins;
 using Xunit;
 
@@ -351,6 +352,95 @@ public class CompositeFanControlProviderTests
         public Task<IReadOnlyList<FanCalibration>> CalibrateAsync(
             IReadOnlyList<string> fanIds, IProgress<FanCalibrationProgress> progress, CancellationToken ct)
             => Task.FromResult<IReadOnlyList<FanCalibration>>(Array.Empty<FanCalibration>());
+    }
+
+    [Fact]
+    public void Device_cooling_channels_split_pumps_and_fans_and_leave_out_fans_the_platform_lists()
+    {
+        var noPorts = new NoPorts();
+        var store = new MemoryStore();
+        store.Load().Cooling.FanNames["ext:a:fan0"] = "Front intake";
+        var composite = new CompositeFanControlProvider(
+            new DeviceFans(new FanChannel { Id = "mb:fan0", Name = "Fan #1", DeviceId = "should-not-be-read" }),
+            new Np50CoolingProvider(new Np50Hub(noPorts, _ => null!)),
+            new MiniHubCoolingProvider(new MiniHubHub(noPorts, _ => null!)),
+            new PluginProviderRegistry(),
+            store,
+            new CompositeFanControlProvider.FanSource(id => id.StartsWith("ext:", StringComparison.Ordinal), new DeviceFans(
+                new FanChannel { Id = "ext:a:fan0", Name = "Fan 1", DeviceId = "ext:a" },
+                new FanChannel { Id = "ext:a:pumpfan", Name = "AIO Pump", DeviceId = "ext:a" },
+                new FanChannel { Id = "ext:gpu:0", Name = "GPU fan", DeviceId = "ext:gpu", IsGpu = true },
+                new FanChannel { Id = "ext:nodev", Name = "Fan 9" })),
+            new CompositeFanControlProvider.FanSource(id => id.StartsWith("listed:", StringComparison.Ordinal), new ListedFans(
+                new FanChannel { Id = "listed:fan", Name = "Kraken Fans", DeviceId = "listed" },
+                new FanChannel { Id = "listed:pump", Name = "Kraken Pump", Kind = FanKinds.Pump, DeviceId = "listed" })));
+
+        var channels = composite.GetDeviceCoolingChannels();
+
+        // A pump named only by its hardware name is inferred.
+        Assert.Equal(new[] { "ext:a:pumpfan", "listed:pump" }, channels.Pumps.Select(c => c.Id));
+        Assert.Equal(new[] { "ext:a:fan0" }, channels.Fans.Select(c => c.Id));
+        Assert.Equal("Front intake", channels.FanNames!["ext:a:fan0"]);
+        Assert.Equal(channels.Pumps.Select(c => c.Id), composite.GetDevicePumpChannels().Select(c => c.Id));
+    }
+
+    private class DeviceFans : IFanControlProvider
+    {
+        private readonly FanChannel[] _channels;
+        public DeviceFans(params FanChannel[] channels) => _channels = channels;
+        public IReadOnlyList<FanChannel> GetFanChannels() => _channels;
+        public IReadOnlyList<TemperatureSource> GetTemperatureSources() => Array.Empty<TemperatureSource>();
+        public float? ReadTemperature(string sensorId) => null;
+        public int SetFanSpeed(string channelId, int dutyPercent) => dutyPercent;
+        public void DriveFanSpeed(string channelId, int dutyPercent) { }
+        public void ReleaseFan(string channelId) { }
+        public void ReleaseAll() { }
+        public Task<IReadOnlyList<FanCalibration>> CalibrateAsync(
+            IReadOnlyList<string> fanIds, IProgress<FanCalibrationProgress> progress, CancellationToken ct)
+            => Task.FromResult<IReadOnlyList<FanCalibration>>(Array.Empty<FanCalibration>());
+    }
+
+    private sealed class ListedFans : DeviceFans, IFanSensorOmissions
+    {
+        public ListedFans(params FanChannel[] channels) : base(channels) { }
+        public bool OmitsFanSensor(FanChannel channel) => true;
+    }
+
+    [Fact]
+    public void Device_cooling_channels_hand_out_a_copy_of_the_renames()
+    {
+        var noPorts = new NoPorts();
+        var store = new MemoryStore();
+        var live = store.Load().Cooling.FanNames;
+        live["ext:a:fan0"] = "Front intake";
+        var composite = new CompositeFanControlProvider(
+            new DeviceFans(),
+            new Np50CoolingProvider(new Np50Hub(noPorts, _ => null!)),
+            new MiniHubCoolingProvider(new MiniHubHub(noPorts, _ => null!)),
+            new PluginProviderRegistry(),
+            store,
+            new CompositeFanControlProvider.FanSource(id => id.StartsWith("ext:", StringComparison.Ordinal), new DeviceFans(
+                new FanChannel { Id = "ext:a:fan0", Name = "Fan 1", DeviceId = "ext:a" })));
+
+        var names = composite.GetDeviceCoolingChannels().FanNames!;
+        // A rename route edits the live map while a monitoring tick reads the one it was handed.
+        live["ext:a:fan0"] = "Rear exhaust";
+        live["ext:a"] = "Top chain";
+
+        Assert.NotSame(live, names);
+        Assert.Equal("Front intake", names["ext:a:fan0"]);
+        Assert.False(names.ContainsKey("ext:a"));
+    }
+
+    private sealed class MemoryStore : IConfigStore
+    {
+        private readonly NexusSettings _settings = new();
+        public string SettingsPath => ":memory:";
+        public NexusSettings Load() => _settings;
+        public void Update(Action<NexusSettings> mutator) { mutator(_settings); OnChanged?.Invoke(); }
+        public void Reload() { }
+        public void FlushNow() { }
+        public event Action? OnChanged;
     }
 
     private sealed class FakeFans : IFanControlProvider

@@ -87,7 +87,11 @@ public class CorsairLinkTemperatureSourcesTests
         HubCoolerSensors.Merge(extras, (IFanControlProvider?)null);
         Assert.Empty(extras.FanSensors);
         HubCoolerSensors.Merge(extras, provider);
-        Assert.Single(Assert.Single(extras.FanSensors).Sensors);
+        // The QX fan's built-in probe, then its speed under the fan's channel id.
+        var hub = Assert.Single(extras.FanSensors);
+        Assert.Collection(hub.Sensors,
+            probe => Assert.Equal(("corsair:ch1:temp", "Temperature"), (probe.Id, probe.Type)),
+            speed => Assert.Equal((provider.GetFanChannels()[0].Id, "Fan"), (speed.Id, speed.Type)));
         Assert.Empty(extras.Coolers);
     }
 

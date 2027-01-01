@@ -267,6 +267,21 @@ public class KrakenCamSessionTests
         Assert.True(rig.Hub.StatusFresh);
     }
 
+    [Theory]
+    [InlineData(0x300E)]
+    [InlineData(0x2007)]
+    public void The_fan_channel_stays_in_cooling_and_leaves_the_sensor_list_only_where_LHM_shows_it_or_no_fan_is_behind_it(int productId)
+    {
+        var rig = new Rig(productId);
+        var cooling = new KrakenCoolingProvider(rig.Hub);
+        var fan = cooling.GetFanChannels().Single(c => c.Id == "nzxt-kraken:fan");
+
+        var omitted = OperatingSystem.IsWindows() || productId == 0x2007;
+        Assert.Equal(omitted, ((IFanSensorOmissions)cooling).OmitsFanSensor(fan));
+        Assert.Equal(omitted, ((IFanControlProvider)cooling).GetDeviceCoolingChannels().Fans.Count == 0);
+        Assert.Single(((IFanControlProvider)cooling).GetDeviceCoolingChannels().Pumps);
+    }
+
     [Fact]
     public void Temperature_is_withheld_from_cooling_once_reports_stop_for_too_long()
     {

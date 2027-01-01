@@ -44,6 +44,18 @@ public interface IFanControlProvider
         return result;
     }
 
+    /// <summary>
+    /// Pump heads and fans on an external device from one channel read. GPU fans and the fans
+    /// <see cref="IFanSensorOmissions"/> names are left out of the fans.
+    /// </summary>
+    DeviceCoolingChannels GetDeviceCoolingChannels()
+    {
+        var pumps = new List<FanChannel>();
+        var fans = new List<FanChannel>();
+        DeviceCoolingChannels.Split(GetFanChannels(), this as IFanSensorOmissions, pumps, fans);
+        return new DeviceCoolingChannels(pumps, fans);
+    }
+
     /// <summary>Read current temperature by sensor ID. Returns null if sensor not found.</summary>
     float? ReadTemperature(string sensorId);
 
@@ -130,4 +142,31 @@ public interface IFanControlProvider
         IReadOnlyList<string> fanIds,
         IProgress<FanCalibrationProgress> progress,
         CancellationToken ct);
+}
+
+/// <summary>Device-owned pumps and fans for the monitoring bridge.</summary>
+/// <param name="FanNames">A copy of the Cooling-page renames keyed by channel or device id; null when none apply.</param>
+public readonly record struct DeviceCoolingChannels(
+    IReadOnlyList<FanChannel> Pumps,
+    IReadOnlyList<FanChannel> Fans,
+    IReadOnlyDictionary<string, string>? FanNames = null)
+{
+    internal static void Split(IReadOnlyList<FanChannel> channels, IFanSensorOmissions? omissions, List<FanChannel> pumps, List<FanChannel> fans)
+    {
+        foreach (var c in channels)
+        {
+            if (string.IsNullOrEmpty(c.DeviceId)) continue;
+            if (c.Kind == FanKinds.Pump) pumps.Add(c);
+            else if (c.Kind == FanKinds.Fan && !c.IsGpu && omissions?.OmitsFanSensor(c) != true) fans.Add(c);
+        }
+    }
+}
+
+/// <summary>
+/// A fan source with fans the monitoring sensor list must not show: the platform list already
+/// shows them, or no fan stands behind the channel. Their Cooling channels are unaffected.
+/// </summary>
+public interface IFanSensorOmissions
+{
+    bool OmitsFanSensor(FanChannel channel);
 }

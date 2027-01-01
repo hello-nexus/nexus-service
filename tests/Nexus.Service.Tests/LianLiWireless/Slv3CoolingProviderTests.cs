@@ -473,4 +473,26 @@ public class Slv3CoolingProviderTests
         Assert.Null(hub.GetPumpDuty(Mac));
         Assert.Empty(tx.SentFrames);
     }
+    [Fact]
+    public void Two_wireless_chains_reach_the_fan_sensors_as_distinct_rpm_rows_keyed_by_port_id()
+    {
+        var (hub, _, _) = Slv3TestHub.CreateConnected();
+        hub.State.Fans = new[]
+        {
+            new Slv3FanInfo { Mac = "BBBBBBBBBBBB", BoundToUs = true, FanCount = 2, Pwm = new[] { 40, 40, 0, 0 }, Rpm = new[] { 1100, 1110, 0, 0 } },
+            new Slv3FanInfo { Mac = Mac, BoundToUs = true, FanCount = 1, Pwm = new[] { 40, 0, 0, 0 }, Rpm = new[] { 1200, 0, 0, 0 } },
+            // A controller that does not enumerate its fans has no RPM to show.
+            new Slv3FanInfo { Mac = "CCCCCCCCCCCC", BoundToUs = true, FanCount = 0, Pwm = new[] { 40, 40, 40, 40 }, Rpm = new[] { 0, 0, 0, 0 } },
+        };
+        var channels = new Slv3CoolingProvider(hub).GetFanChannels();
+
+        var rows = Nexus.Service.Monitoring.HubCoolerSensors.BuildFanSensors(Array.Empty<TemperatureSource>(), channels)
+            .SelectMany(c => c.Sensors).ToDictionary(s => s.Id, s => s.Name);
+
+        Assert.Equal(3, rows.Count);
+        Assert.Equal("Wireless Fan 1 (Lian Li Wireless Fan #5566)", rows[$"lianli-wireless:{Mac}:port0"]);
+        Assert.Equal("Wireless Fan 1 (Lian Li Wireless Fan #BBBB)", rows["lianli-wireless:BBBBBBBBBBBB:port0"]);
+        Assert.Equal("Wireless Fan 2 (Lian Li Wireless Fan #BBBB)", rows["lianli-wireless:BBBBBBBBBBBB:port1"]);
+        Assert.All(rows.Keys, id => Assert.Contains(channels, c => c.Id == id));
+    }
 }
