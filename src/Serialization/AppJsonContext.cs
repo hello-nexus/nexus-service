@@ -1134,6 +1134,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.DisplayOrientationResult))]
 // Input
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.NumLockRequest))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.NumLockResult))]
 // Monitors
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.MonitorEnumerateRequest))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.MonitorListResult))]
