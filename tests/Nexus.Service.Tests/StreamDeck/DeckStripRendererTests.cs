@@ -443,4 +443,84 @@ public sealed class DeckStripRendererTests
         Assert.True(right.GetPixel(10, 10).Blue > 150 && right.GetPixel(10, 10).Red < 80);
         Assert.Equal(new SKColor(0x58, 0x1c, 0x87), missing.GetPixel(10, 10));
     }
+
+    private static DialSegmentInput Song(string title, string artist = "Queen") => new()
+    {
+        Kind = DialSegmentKind.NowPlaying,
+        Title = "Media",
+        IconName = "Music",
+        Song = title,
+        ValueText = artist,
+        Playing = true,
+        TrackKey = title,
+    };
+
+    [Theory]
+    [InlineData("Heroes", 1, false)]
+    [InlineData("Bohemian Rhapsody - Remastered 2011", 2, false)]
+    [InlineData("Bohemian Rhapsody - Remastered 2011 (Live at Wembley Stadium, July 1986, Deluxe Edition)", 2, true)]
+    [InlineData("\u5922\u306e\u4e2d\u3078\u3001\u541b\u3068\u6b69\u3044\u305f\u3042\u306e\u590f\u306e\u65e5\u306e\u3053\u3068\u3092\u4eca\u3082\u899a\u3048\u3066\u3044\u308b", 2, false)]
+    public void NowPlayingTitle_WrapsToTwoLines_AndCutsOnlyWhatStillDoesNotFit(string title, int lines, bool cut)
+    {
+        // Galleon, one action per dial: a 360 px wide cell at design scale 1.8.
+        var scale = 1.8f;
+        var face = DeckKeyRenderer.FaceTypeface(title);
+        var (font, wrapped) = DeckStripRenderer.FitTitle(title, face, 316f, scale);
+        using (font)
+        {
+            Assert.Equal(lines, wrapped.Count);
+            Assert.Equal(cut, wrapped[^1].EndsWith("\u2026", StringComparison.Ordinal));
+            Assert.All(wrapped, line => Assert.True(RenderKit.MeasureWidth(line, font) <= 316f, line));
+            Assert.True(font.Size >= 12f * scale - 0.01f);
+            if (!cut)
+            {
+                Assert.Equal(title.Replace(" ", ""), string.Concat(wrapped).Replace(" ", ""));
+            }
+            Assert.DoesNotContain(wrapped, line => line.Length > 0 && char.IsHighSurrogate(line[^1]));
+        }
+        foreach (var split in new[] { false, true })
+        {
+            var input = split ? Song(title).WithSplit(Value(0.4), false, 0, 0) : Song(title);
+            using var image = _renderer.RenderSegment(input, 360, 384);
+            Assert.Equal(360, image.Width);
+        }
+    }
+
+    [Theory]
+    [InlineData(200, 100)]
+    [InlineData(150, 60)]
+    [InlineData(100, 200)]
+    [InlineData(20, 20)]
+    [InlineData(10, 100)]
+    public void NowPlaying_RendersAtAnySize_AloneAndInASplit(int width, int height)
+    {
+        foreach (var title in new[] { "Heroes", "Bohemian Rhapsody - Remastered 2011", "\u5922\u306e\u4e2d\u3078\u3001\u541b\u3068\u6b69\u3044\u305f" })
+        {
+            using var alone = _renderer.RenderSegment(Song(title), width, height);
+            using var split = _renderer.RenderSegment(Song(title).WithSplit(Value(0.4), false, 0, 0), width, height);
+            Assert.Equal(width, alone.Width);
+            Assert.Equal(height, split.Height);
+        }
+    }
+
+    [Fact]
+    public void NowPlayingTitle_DoesNotStartALineWithClosingPunctuation()
+    {
+        using var font = RenderKit.CreateFont(DeckKeyRenderer.FaceTypeface("\u3042"), 20f, bold: true);
+        var text = "\u3042\u3044\u3046\u3048\u3001\u304a\u304b\u304d\u304f\u3051";
+        var width = RenderKit.MeasureWidth(text[..4], font) + 1f;
+        var lines = DeckStripRenderer.Wrap(text, font, width, 3, out _);
+        Assert.All(lines.Skip(1), line => Assert.NotEqual('\u3001', line[0]));
+    }
+
+    [Fact]
+    public void NowPlayingTitle_ATwoLineTitleIsNotCut_InTwoActionsPerDial()
+    {
+        var (font, wrapped) = DeckStripRenderer.FitTitle("Bohemian Rhapsody - Remastered 2011", RenderKit.ResolveFont(), 316f - 70f - 12.6f, 1.8f);
+        using (font)
+        {
+            Assert.Equal(2, wrapped.Count);
+            Assert.DoesNotContain("\u2026", wrapped[^1]);
+        }
+    }
 }

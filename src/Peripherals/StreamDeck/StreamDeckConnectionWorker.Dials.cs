@@ -46,6 +46,7 @@ public sealed partial class StreamDeckConnectionWorker
     private static readonly (byte R, byte G, byte B) TouchKeyPressed = (255, 255, 255);
 
     private readonly IDeckDialValues? _dialValues;
+    private readonly DeckNowPlaying? _nowPlaying;
     private readonly DeckStripRenderer _strip;
 
     /// <summary>Custom-turn ticks waiting for one queued drain; mutated under the owning dial's TurnGate.</summary>
@@ -1052,6 +1053,8 @@ public sealed partial class StreamDeckConnectionWorker
 
     // ── Frames ──
 
+    private static bool HasDialSegments(StreamDeckModel model) => model.Screen is { Kind: not StreamDeckScreenKind.InfoScreen } && model.Encoders > 0;
+
     /// <summary>One dial's resolved look and ring state.</summary>
     private readonly record struct DialFrame(DialSegmentInput Input, double? RingFraction, bool Muted, string AccentHex, bool Bound);
 
@@ -1183,6 +1186,22 @@ public sealed partial class StreamDeckConnectionWorker
             }
             case DeckDialTypes.Monitoring:
                 return BuildMonitoringDialFrame(surface, index, effective, action, stackCount, stackIndex, state, page, snapshot, sources, sampleHistory, accent);
+            case DeckDialTypes.Media when action.NowPlaying != false && HasDialSegments(surface.Model) && _nowPlaying?.Request() is { } track:
+                return new DialFrame(new DialSegmentInput
+                {
+                    Kind = DialSegmentKind.NowPlaying,
+                    Title = Title(DefaultDialTitle(action)),
+                    Icon = effective.Icon,
+                    IconName = DefaultDialIcon(action, false),
+                    AccentHex = accent,
+                    Song = track.Title,
+                    ValueText = track.Artist,
+                    Playing = track.Playing,
+                    Cover = track.Cover,
+                    TrackKey = track.Key,
+                    StackCount = stackCount,
+                    StackIndex = stackIndex,
+                }, null, false, accent, Bound: true);
             case DeckDialTypes.Custom:
             case DeckDialTypes.Media:
                 return new DialFrame(new DialSegmentInput

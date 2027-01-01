@@ -1224,6 +1224,7 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<Nexus.Service.Peripherals.Y70.IY70Provider>(),
             sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>()));
         services.AddSingleton<Nexus.Service.Deck.RecentAppsState>();
+        services.AddSingleton(sp => new Nexus.Service.Deck.DeckNowPlaying(sp.GetRequiredService<Nexus.Service.Activity.IMediaProvider>()));
         services.AddSingleton<Nexus.Service.Peripherals.StreamDeck.StreamDeckConnectionWorker>(sp =>
         {
             var worker = new Nexus.Service.Peripherals.StreamDeck.StreamDeckConnectionWorker(
@@ -1241,7 +1242,8 @@ public static class NexusServiceCollectionExtensions
                 sessionLock: sp.GetService<Nexus.Service.Lighting.SessionLockListener>(),
                 recentAppsState: sp.GetRequiredService<Nexus.Service.Deck.RecentAppsState>(),
                 recentAppsActivator: sp.GetRequiredService<Nexus.Service.Deck.RecentAppsActivator>(),
-                dialValues: sp.GetRequiredService<Nexus.Service.Deck.IDeckDialValues>());
+                dialValues: sp.GetRequiredService<Nexus.Service.Deck.IDeckDialValues>(),
+                nowPlaying: sp.GetRequiredService<Nexus.Service.Deck.DeckNowPlaying>());
 #if WINDOWS
             // App icons come from the user-session helper; keys painted and
             // Deck widget icons fetched before it connects carry the generic
