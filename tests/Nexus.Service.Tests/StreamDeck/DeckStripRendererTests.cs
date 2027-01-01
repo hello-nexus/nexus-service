@@ -456,6 +456,41 @@ public sealed class DeckStripRendererTests
     };
 
     [Theory]
+    [InlineData("Media", false)]
+    [InlineData("Media", true)]
+    [InlineData("Tunes", false)]
+    [InlineData("Tunes", true)]
+    public void NowPlaying_InASplit_KeepsTheLabelWhereTheOtherDialsHaveIt_ClearOfTheTrack(string label, bool lower)
+    {
+        // Galleon, two actions per dial: 360 x 192 halves at design scale 1.8.
+        var song = new DialSegmentInput
+        {
+            Kind = DialSegmentKind.NowPlaying,
+            Title = label,
+            IconName = "Music",
+            Song = "Bohemian Rhapsody - Remastered 2011 (Live at Wembley Stadium)",
+            ValueText = "Queen",
+            Playing = true,
+        };
+        var value = new DialSegmentInput { Kind = DialSegmentKind.Value, Title = label, IconName = "Volume2", ValueText = "40%" };
+        var other = Value(0.4);
+        using var playing = _renderer.RenderSegment(lower ? other.WithSplit(song, false, 0, 0) : song.WithSplit(other, true, 0, 0), 360, 384);
+        using var reference = _renderer.RenderSegment(lower ? other.WithSplit(value, false, 0, 0) : value.WithSplit(other, true, 0, 0), 360, 384);
+        var top = lower ? 192 : 0;
+
+        var lit = 0;
+        for (var y = top + 20; y < top + 50; y++)
+        {
+            for (var x = 20; x < 340; x++)
+            {
+                Assert.Equal(reference.GetPixel(x, y), playing.GetPixel(x, y));
+                lit += reference.GetPixel(x, y).Red > 128 ? 1 : 0;
+            }
+        }
+        Assert.True(lit > 50, $"label pixels {lit}");
+    }
+
+    [Theory]
     [InlineData("Heroes", 1, false)]
     [InlineData("Bohemian Rhapsody - Remastered 2011", 2, false)]
     [InlineData("Bohemian Rhapsody - Remastered 2011 (Live at Wembley Stadium, July 1986, Deluxe Edition)", 2, true)]

@@ -144,8 +144,8 @@ public sealed class DeckStripRenderer
         if (input.SplitLower is { } lower)
         {
             var half = height / 2;
-            DrawPart(canvas, input, SKRect.Create(0, 0, width, half), true, active: !input.SplitActiveLower, input.SplitActiveLower ? 0f : feedback, split: true);
-            DrawPart(canvas, lower, SKRect.Create(0, half, width, height - half), true, active: input.SplitActiveLower, input.SplitActiveLower ? feedback : 0f, split: true);
+            DrawPart(canvas, input, SKRect.Create(0, 0, width, half), true, active: !input.SplitActiveLower, input.SplitActiveLower ? 0f : feedback);
+            DrawPart(canvas, lower, SKRect.Create(0, half, width, height - half), true, active: input.SplitActiveLower, input.SplitActiveLower ? feedback : 0f);
             if (input.SplitPages >= 2)
             {
                 var scale = MathF.Min(width / DesignWidth, height / 2f / DesignHeight);
@@ -164,7 +164,7 @@ public sealed class DeckStripRenderer
         RenderKit.ParseColor((top.SplitActiveLower ? top.SplitLower! : top).AccentHex, DefaultAccent);
 
     /// <summary>Draws one entry inside area: an optional plate, the feedback flash, the content and, when active, the outline.</summary>
-    private void DrawPart(SKCanvas canvas, DialSegmentInput input, SKRect area, bool plated, bool active, float feedback, bool split = false)
+    private void DrawPart(SKCanvas canvas, DialSegmentInput input, SKRect area, bool plated, bool active, float feedback)
     {
         var accent = RenderKit.ParseColor(input.AccentHex, DefaultAccent);
         var scale = MathF.Min(area.Width / DesignWidth, area.Height / DesignHeight);
@@ -212,7 +212,7 @@ public sealed class DeckStripRenderer
                     DrawIcon(canvas, input, P(72, 36), 56 * scale, dim: false);
                     break;
                 case DialSegmentKind.NowPlaying:
-                    DrawNowPlayingBody(canvas, input, area, P(100, 16), scale, showLabel: !split);
+                    DrawNowPlayingBody(canvas, input, area, P(100, 16), scale);
                     break;
             }
             if (input.StackCount >= 2)
@@ -330,15 +330,15 @@ public sealed class DeckStripRenderer
         RenderKit.DrawCentered(canvas, text, font, TitleColor, center);
     }
 
-    /// <summary>Song on up to two lines over the artist, cover above in a tall cell and beside otherwise; no label in a split.</summary>
-    private void DrawNowPlayingBody(SKCanvas canvas, DialSegmentInput input, SKRect area, SKPoint labelAt, float scale, bool showLabel)
+    /// <summary>Song on up to two lines over the artist, cover above in a tall cell and beside otherwise.</summary>
+    private void DrawNowPlayingBody(SKCanvas canvas, DialSegmentInput input, SKRect area, SKPoint labelAt, float scale)
     {
         var dim = !input.Playing;
         var pad = 12f * scale;
         var inner = SKRect.Create(area.Left + pad, area.Top + pad, area.Width - 2 * pad, area.Height - 2 * pad);
         var gap = 7f * scale;
         using var labelFont = RenderKit.CreateFont(RenderKit.ResolveFont(), MathF.Max(8f, 14f * scale));
-        var labelHeight = showLabel && !string.IsNullOrEmpty(input.Title) ? labelFont.Size * 1.4f : 0f;
+        var labelHeight = string.IsNullOrEmpty(input.Title) ? 0f : labelFont.Size * 1.4f;
         var body = SKRect.Create(inner.Left, inner.Top + labelHeight, inner.Width, inner.Height - labelHeight);
         var face = DeckKeyRenderer.FaceTypeface(input.Song + input.ValueText);
         var tall = body.Height >= body.Width * 0.75f;
