@@ -41,8 +41,8 @@ public sealed partial class StreamDeckConnectionWorker
     internal const int GalleonRingMeterHoldMs = 1500;
     /// <summary>Lighting mode repaints a ring's engine color through 0x24 at most this often.</summary>
     internal const int GalleonRingFollowMs = 1000;
-    /// <summary>Longer than one dial LampArray writer tick, so a frame it read before the meter began has landed.</summary>
-    internal const int GalleonRingMeterReassertMs = 100;
+    /// <summary>Re-writes a new meter even without a LampArray writer tick (writer stopped), so the reassert cannot stay armed.</summary>
+    internal const int GalleonRingMeterReassertFallbackMs = 1000;
     private const int FeedbackSteps = 5;
     /// <summary>A flick shorter than this (in strip pixels) is not a page swipe.</summary>
     private const int SwipeMinPixels = 20;
@@ -84,8 +84,9 @@ public sealed partial class StreamDeckConnectionWorker
         public int FeedbackStep;
         /// <summary>Galleon: the ring shows the level meter until then.</summary>
         public DateTimeOffset RingMeterUntil;
-        /// <summary>Galleon: the meter is written once more then, over a LampArray frame that was in flight when the meter began.</summary>
+        /// <summary>Galleon: the meter is written once more, over a LampArray frame in flight when it began, once the writer's tick count passes <see cref="RingReassertTicks"/> (or at this fallback).</summary>
         public DateTimeOffset RingReassertAt;
+        public long RingReassertTicks;
     }
 
     private sealed class DialDeckState
@@ -1695,15 +1696,17 @@ public sealed partial class StreamDeckConnectionWorker
             return;
         }
         var now = _clock.GetUtcNow();
-        if (now >= runtime.RingMeterUntil)
-        {
-            runtime.RingReassertAt = now.AddMilliseconds(GalleonRingMeterReassertMs);
-        }
+        var fresh = now >= runtime.RingMeterUntil;
         runtime.RingMeterUntil = now.AddMilliseconds(GalleonRingMeterHoldMs);
         _anyGalleonRingMeter = true;
         if (DrivesGalleonRing(surface))
         {
             _galleonRing!.MeterShowing = true;
+            if (fresh)
+            {
+                runtime.RingReassertTicks = _galleonRing.WriterTicksSawMeter;
+                runtime.RingReassertAt = now.AddMilliseconds(GalleonRingMeterReassertFallbackMs);
+            }
         }
     }
 
@@ -1722,7 +1725,7 @@ public sealed partial class StreamDeckConnectionWorker
     }
 
     /// <summary>
-    /// Re-writes each new meter once after <see cref="GalleonRingMeterReassertMs"/>, and ends expired holds: the ring
+    /// Re-writes each new meter once after a LampArray writer tick saw it, and ends expired holds: the ring
     /// gets its idle content through 0x24 and the LampArray writer re-sends its frame, so the hand-back holds whether
     /// or not a 0x24 write outlasts the LampArray color.
     /// </summary>
@@ -1753,7 +1756,7 @@ public sealed partial class StreamDeckConnectionWorker
                     if (now < runtime.RingMeterUntil)
                     {
                         held = true;
-                        if (runtime.RingReassertAt != default && now >= runtime.RingReassertAt)
+                        if (runtime.RingReassertAt != default && (now >= runtime.RingReassertAt || _galleonRing!.WriterTicksSawMeter != runtime.RingReassertTicks))
                         {
                             runtime.RingReassertAt = default;
                             state.RingKeys[i] = null;

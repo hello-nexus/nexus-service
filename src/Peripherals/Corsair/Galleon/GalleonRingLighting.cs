@@ -25,6 +25,7 @@ public sealed class GalleonRingLighting
     private volatile bool _deckAsleep;
     private int _resendRequested;
     private int _epoch;
+    private long _writerTicksSawMeter;
 
     /// <summary>The persisted value as a mode; anything unknown (or missing) reads as <see cref="Lighting"/>.</summary>
     public static string Normalize(string? value) => value is Adjusting or Off ? value : Lighting;
@@ -55,6 +56,11 @@ public sealed class GalleonRingLighting
         get => _meterShowing;
         set => _meterShowing = value;
     }
+
+    /// <summary>Counts LampArray writer ticks that began with <see cref="MeterShowing"/> set; each ends after any frame sent before the flag has landed.</summary>
+    public long WriterTicksSawMeter => Interlocked.Read(ref _writerTicksSawMeter);
+
+    public void NoteWriterTickSawMeter() => Interlocked.Increment(ref _writerTicksSawMeter);
 
     /// <summary>Bumped on every LampArray open, close and release to hardware; part of the 0x24 ring cache key so those transitions re-send the ring.</summary>
     public int Epoch => Volatile.Read(ref _epoch);

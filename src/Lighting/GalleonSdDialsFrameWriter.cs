@@ -12,7 +12,7 @@ using Nexus.Service.Platform;
 
 namespace Nexus.Service.Lighting;
 
-/// <summary>Pushes engine output to the Galleon 100 SD dial lamps on a timer while a software effect runs; with no effect (or the unit uncontrolled) the lamps are returned to autonomous mode once. With the deck's ring mode Adjusting or Off, or the deck asleep, the lamps are held black instead; while a level meter shows on a ring nothing is sent so the meter is not painted over. With no engine color every path hands the lamps to the firmware.</summary>
+/// <summary>Pushes engine output to the Galleon 100 SD dial lamps on a timer while a software effect runs; with no effect (or the unit uncontrolled) the lamps are returned to autonomous mode once. With the deck's ring mode Adjusting or Off, or the deck asleep, the lamps are held black instead; while a level meter shows on a ring nothing is sent so the meter is not painted over. Uncontrolled dials are never taken, in any mode; while the engine has no frame for the dials the last frame stays.</summary>
 public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
 {
     private const int TickPeriodMs = 33;
@@ -29,6 +29,8 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
     private Task? _loop;
     private bool _wasStreaming;
     private RgbColor[][] _buffers = Array.Empty<RgbColor[]>();
+    private RgbColor[] _last = Array.Empty<RgbColor>();
+    private bool _hasLast;
 
     public GalleonSdDialsFrameWriter(LightingEngine engine, GalleonSdDialsHub hub, IConfigStore store, Np50IdentifyTracker identify, FeatureGates? gates = null, GalleonRingLighting? ring = null)
     {
@@ -80,10 +82,21 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
 
     internal void Tick()
     {
+        var sawMeter = _ring?.MeterShowing == true;
+        try { TickCore(); }
+        finally
+        {
+            if (sawMeter) _ring!.NoteWriterTickSawMeter();
+        }
+    }
+
+    private void TickCore()
+    {
         var version = _hub.Version;
         if (version != _lastHubVersion)
         {
             _lastHubVersion = version;
+            _hasLast = false;
             _ring?.BumpEpoch();
         }
         if (!_gates.Lighting)
@@ -95,29 +108,8 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
         if (unit is null)
         {
             _wasStreaming = false;
+            _hasLast = false;
             _ring?.ClearColors();
-            return;
-        }
-
-        if (_ring is { } held && (held.DeckMode is GalleonRingLighting.Adjusting or GalleonRingLighting.Off || (held.DeckMode is not null && held.DeckAsleep)))
-        {
-            held.ClearColors();
-            _wasStreaming = true;
-            if (_black.Length != unit.LampCount) _black = new RgbColor[unit.LampCount];
-            Write(held, _black);
-            return;
-        }
-
-        if (_engine.CurrentEffectName == "none")
-        {
-            ReleaseIfStreaming();
-            return;
-        }
-
-        var devices = _engine.Devices;
-        if (devices.Length == 0)
-        {
-            ReleaseIfStreaming();
             return;
         }
 
@@ -131,6 +123,29 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
             _hub.ReleaseToHardware();
             return;
         }
+
+        if (_ring is { } held && (held.DeckMode is GalleonRingLighting.Adjusting or GalleonRingLighting.Off || (held.DeckMode is not null && held.DeckAsleep)))
+        {
+            held.ClearColors();
+            _wasStreaming = true;
+            if (_black.Length != unit.LampCount) _black = new RgbColor[unit.LampCount];
+            Write(_black);
+            return;
+        }
+
+        if (_engine.CurrentEffectName == "none")
+        {
+            ReleaseIfStreaming();
+            return;
+        }
+
+        // A brief engine rebuild has no frame for the dials: the last frame stays rather than the firmware default.
+        var devices = _engine.Devices;
+        if (devices.Length == 0)
+        {
+            KeepLast();
+            return;
+        }
         _wasStreaming = true;
 
         SegmentFrameComposer.EnsureBuffers(structure, ref _buffers);
@@ -140,29 +155,38 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
             DateTime.UtcNow.Ticks, _identify, _buffers, _engine.Live);
         if (!touched[GalleonSdLightingDeviceProvider.DialsSegment])
         {
-            ReleaseIfStreaming();
+            KeepLast();
             return;
         }
         var frame = _buffers[GalleonSdLightingDeviceProvider.DialsSegment];
-        if (_ring is { } ring)
-        {
-            ring.PublishColors(frame);
-            Write(ring, frame);
-            return;
-        }
-        _hub.WriteFrame(frame);
+        _ring?.PublishColors(frame);
+        Write(frame);
+    }
+
+    // Re-offers the last sent frame; the hub skips it unless a resend was asked for (a finished meter) or the keep-alive is due.
+    private void KeepLast()
+    {
+        if (_hasLast) Write(_last);
     }
 
     // Nothing is sent while a level meter shows, so a frame cannot paint over it; a resend waits for the meter to end.
-    private void Write(GalleonRingLighting ring, RgbColor[] frame)
+    private void Write(RgbColor[] frame)
     {
-        if (ring.MeterShowing) return;
-        if (ring.TakeResendRequest()) _hub.Resend();
+        if (_ring is { } ring)
+        {
+            if (ring.MeterShowing) return;
+            if (ring.TakeResendRequest()) _hub.Resend();
+        }
         _hub.WriteFrame(frame);
+        if (ReferenceEquals(frame, _last)) return;
+        if (_last.Length != frame.Length) _last = new RgbColor[frame.Length];
+        frame.CopyTo(_last, 0);
+        _hasLast = true;
     }
 
     private void ReleaseIfStreaming()
     {
+        _hasLast = false;
         _ring?.ClearColors();
         if (!_wasStreaming) return;
         _wasStreaming = false;

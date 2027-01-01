@@ -1723,7 +1723,7 @@ public sealed class StreamDeckDialTests : IDisposable
     }
 
     [Fact]
-    public void Galleon_AMeterIsWrittenOnceMoreAfterTheReassertDelay_ThenNotAgain()
+    public void Galleon_AMeterIsWrittenOnceMoreAfterALampArrayWriterTickSawIt_ThenNotAgain()
     {
         Build(Galleon, Dials(Volume("a", 10), Volume("b", 10)));
         SetShowLevel(true);
@@ -1736,18 +1736,45 @@ public sealed class StreamDeckDialTests : IDisposable
         var writes = _sim.RingWrites;
         var meter = _sim.PeekRing(1);
 
-        _clock.Advance(TimeSpan.FromMilliseconds(StreamDeckConnectionWorker.GalleonRingMeterReassertMs));
+        _worker.AnimateGalleonRings();
+        Assert.Equal(writes, _sim.RingWrites);
+
+        _ring.NoteWriterTickSawMeter();
         _worker.AnimateGalleonRings();
         Assert.Equal(writes + 1, _sim.RingWrites);
         Assert.Equal(meter, _sim.PeekRing(1));
 
-        _clock.Advance(TimeSpan.FromMilliseconds(StreamDeckConnectionWorker.GalleonRingMeterReassertMs));
+        _ring.NoteWriterTickSawMeter();
         _worker.AnimateGalleonRings();
         Assert.Equal(writes + 1, _sim.RingWrites);
         Assert.True(_ring.MeterShowing);
 
         EndMeterHold();
         Assert.False(_ring.MeterShowing);
+    }
+
+    [Fact]
+    public void Galleon_WithNoLampArrayWriterTick_TheMeterIsReassertedOnlyAtTheFallback()
+    {
+        Build(Galleon, Dials(Volume("a", 10)));
+        SetRingMode(GalleonRingLighting.Adjusting);
+        _values.Set("volume:a", 50);
+        _worker!.Tick();
+        _sim!.PokeRotate(0, 1);
+        Drain();
+        var writes = _sim.RingWrites;
+
+        _clock.Advance(TimeSpan.FromMilliseconds(StreamDeckConnectionWorker.GalleonRingMeterReassertFallbackMs - 1));
+        _worker.AnimateGalleonRings();
+        Assert.Equal(writes, _sim.RingWrites);
+
+        _clock.Advance(TimeSpan.FromMilliseconds(1));
+        _worker.AnimateGalleonRings();
+        Assert.Equal(writes + 1, _sim.RingWrites);
+
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
+        _worker.AnimateGalleonRings();
+        Assert.Equal(writes + 1, _sim.RingWrites);
     }
 
     [Fact]
