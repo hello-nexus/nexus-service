@@ -36,6 +36,7 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
     private readonly Func<string> _statusAllJson;
     private readonly Func<LiquidctlListEntry, string> _statusOneJson;
     private readonly Func<bool> _bridgeActive;
+    private readonly Func<bool> _duoPresent;
     private readonly Func<long> _nowMs;
     private readonly Func<string, string, int, bool> _setSpeed; // (address, channel, duty) -> applied?
     private readonly bool _forceAvailable;
@@ -69,7 +70,7 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
     private List<LiquidctlListEntry>? _list;
     private long _listAtMs = long.MinValue;
 
-    public LinuxLiquidctlProvider(IConfigStore config, RgbBridge bridge, KrakenHub krakenHub)
+    public LinuxLiquidctlProvider(IConfigStore config, RgbBridge bridge, KrakenHub krakenHub, Devices.Detection.HardwarePresence presence)
     {
         _config = config;
         _nativeHidPath = () => krakenHub.ClaimedHidPath;
@@ -78,6 +79,8 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
         _statusOneJson = e => ShellExecutor.Run("liquidctl", 8000, LiquidctlOwnership.StatusArgs(e));
         _nowMs = () => Environment.TickCount64;
         _bridgeActive = () => bridge.IsActive;
+        _duoPresent = () => presence.UsbPresent(LiquidctlOwnership.CorsairVendorId, NexusCoolingProtocol.DuoProductId)
+            || bridge.Devices.Any(d => d.Name == NexusCoolingProtocol.DuoName);
         // Verify the write landed (exit 0) instead of assuming it - a rejected
         // `set` (permissions, wrong channel) must not be reported as applied.
         // NOTE: a few liquidctl devices need `liquidctl initialize` once per
@@ -98,8 +101,9 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
 
     internal LinuxLiquidctlProvider(Func<string> listJson, Func<string> statusAllJson,
         Func<LiquidctlListEntry, string> statusOneJson, Func<string, string, int, bool> setSpeed,
-        IConfigStore? config, Func<bool> bridgeActive, Func<long>? nowMs = null, Func<string?>? nativeHidPath = null)
+        IConfigStore? config, Func<bool> bridgeActive, Func<long>? nowMs = null, Func<string?>? nativeHidPath = null, Func<bool>? duoPresent = null)
     {
+        _duoPresent = duoPresent ?? (() => false);
         _nativeHidPath = nativeHidPath ?? (() => null);
         _listJson = listJson;
         _statusAllJson = statusAllJson;
@@ -366,7 +370,7 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
     {
         var active = _bridgeActive();
         if (!active)
-            return new LiquidctlOwnership.Policy(false, false, false);
+            return default;
         var names = new List<string>();
         _config?.Read(s =>
         {
@@ -376,7 +380,9 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
                     names.Add(ex.DetectorName);
             }
         });
-        return LiquidctlOwnership.BuildPolicy(true, names);
+        var policy = LiquidctlOwnership.BuildPolicy(true, names);
+        // Keep the single status call when both Core detectors are excluded and there is no Duo.
+        return policy.CoreExcluded && policy.CoreXtExcluded && !policy.DuoExcluded && !_duoPresent() ? default : policy;
     }
 
     // Caller holds _refreshLock. Withholding always reads per device: the all-devices read prints nothing if any one device errors.

@@ -62,6 +62,7 @@ public class LightingDevicesCatalogTests
     [InlineData("Corsair K70 Core RGB", "0x1B1C", "0x1BFD")]
     [InlineData("Corsair K70 Core SE RGB", "0x1B1C", "0x2B09")]
     // Fork-only detector.
+    [InlineData("Corsair Commander Duo", "0x1B1C", "0x0C56")]
     [InlineData("Designed By GG Ironclad V3", "0x320F", "0x511E")]
     public void Catalog_OpenRgbRowsKeepPidsDefinedInHeaders(string name, string vid, string pid)
     {

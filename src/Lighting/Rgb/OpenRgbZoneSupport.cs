@@ -34,7 +34,9 @@ public static class OpenRgbZoneSupport
             return false;
         foreach (var zone in d.Zones)
         {
-            if (!zone.IsUserSized || !IsZoneResizable(zone.ZoneType))
+            // Duo headers retain independent size overrides even when the firmware detected a strip.
+            var duoHeader = d.Name == NexusCoolingProtocol.DuoName && zone.IsResizable;
+            if (!(zone.IsUserSized || duoHeader) || !IsZoneResizable(zone.ZoneType))
                 return false;
         }
         return true;

@@ -94,6 +94,7 @@ public class NexusServiceCollectionExtensionsTests
     public void Cooling_resolves_fan_control_and_curve_engine()
     {
         var sp = Build();
+        Assert.NotNull(sp.GetRequiredService<CommanderCoreCoolingProvider>());
         Assert.NotNull(sp!.GetRequiredService<IFanControlProvider>());
         Assert.NotNull(sp.GetRequiredService<ICoolingProvider>());
         Assert.NotNull(sp.GetRequiredService<ICurveProvider>());
