@@ -171,10 +171,15 @@ public sealed class UmbraConnectionWorker : BackgroundService
         }
         while (!ct.IsCancellationRequested && _gate.IsEnabled(HandlerId))
         {
-            if (_hub.PollInfo())
+            var lightingEnabled = _gates.Lighting;
+            if (_hub.PollInfo(lightingEnabled, out var portsChanged))
             {
                 failures = 0;
-                if (_gates.Lighting) _lightingTouched = true;
+                if (lightingEnabled) _lightingTouched = true;
+                if (portsChanged)
+                {
+                    _lighting.OnHubStateUpdated();
+                }
                 // Cooling off or unsupported: no fan mode or duty writes. The switch-off edge hands the fans back to the PWM header; a later switch-on applies the persisted fan mode again.
                 if (!_hub.SupportsCooling)
                 {

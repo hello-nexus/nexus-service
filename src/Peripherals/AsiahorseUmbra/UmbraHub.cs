@@ -18,6 +18,7 @@ public sealed class UmbraHub : IDisposable
 {
     private const int ConnectReadTimeoutMs = 1000;
     private const int RequestReadTimeoutMs = 300;
+    private const int MaxV1PortRetries = 15;
     // A request skips late replies to earlier timed-out requests, up to this many reads.
     private const int MaxReplyReads = 8;
 
@@ -34,6 +35,7 @@ public sealed class UmbraHub : IDisposable
     private bool _disposed;
     private TaskCompletionSource<bool>? _reconnect;
     private int _rejectedModel = -1;
+    private int _v1PortRetriesLeft;
     private string? _lastConnectFailure;
 
     private volatile bool _isConnected;
@@ -118,6 +120,9 @@ public sealed class UmbraHub : IDisposable
             _rejectedModel = -1;
             _lastConnectFailure = null;
             _snapshot = new UmbraSnapshot(info.DeviceId, info.Firmware, info.BootMemory, info.SelfCheck, config.Ports, config.BrightnessCap, -1, _productId);
+            // The V1 can answer before it finishes detecting LEDs.
+            _v1PortRetriesLeft = _productId == UmbraProtocol.ProductIdV1 && _snapshot.TotalLeds() == 0
+                ? MaxV1PortRetries : 0;
             _isConnected = true;
             _isRestarting = false;
             Interlocked.Increment(ref _connectEpoch);
@@ -141,8 +146,11 @@ public sealed class UmbraHub : IDisposable
     }
 
     // False only when the device appears gone; a read timeout is not a disconnect.
-    public bool PollInfo()
+    public bool PollInfo() => PollInfo(lightingEnabled: false, out _);
+
+    internal bool PollInfo(bool lightingEnabled, out bool portsChanged)
     {
+        portsChanged = false;
         lock (_lock)
         {
             if (_device is null)
@@ -154,12 +162,13 @@ public sealed class UmbraHub : IDisposable
             {
                 return false;
             }
-            if (status == ReplyStatus.Ok)
+            if (status == ReplyStatus.Ok && UmbraProtocol.DecodeInfo(reply) is { } info)
             {
-                var info = UmbraProtocol.DecodeInfo(reply);
-                if (info is not null)
+                _snapshot = _snapshot.With(bootMemory: info.BootMemory, selfCheck: info.SelfCheck);
+                if (lightingEnabled && _v1PortRetriesLeft > 0 && !_isRestarting)
                 {
-                    _snapshot = _snapshot.With(bootMemory: info.BootMemory, selfCheck: info.SelfCheck);
+                    _v1PortRetriesLeft--;
+                    portsChanged = RefreshPortsLocked() && _snapshot.TotalLeds() > 0;
                 }
             }
             return true;
@@ -247,6 +256,10 @@ public sealed class UmbraHub : IDisposable
             return false;
         }
         _snapshot = _snapshot.With(ports: config.Ports);
+        if (_v1PortRetriesLeft > 0 && _snapshot.TotalLeds() > 0)
+        {
+            _v1PortRetriesLeft = 0;
+        }
         return true;
     }
 
