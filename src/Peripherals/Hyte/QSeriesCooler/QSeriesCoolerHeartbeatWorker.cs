@@ -12,7 +12,7 @@ namespace Nexus.Service.Peripherals.Hyte.QSeriesCooler;
 /// Background poller for the Q-series cooler. Keeps trying to open the COM
 /// port until the cooler shows up, then reads the firmware version once on
 /// first connect so the Firmware Updates page can show current-vs-available.
-/// Mirrors <see cref="Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHeartbeatWorker"/>.
+/// Mirrors <see cref="Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHeartbeatWorker"/>.
 /// Also nudges the Q-series lighting provider on (re)connect so the RgbBridge
 /// rebuilds its frame map; the actual LED streaming is owned by
 /// <see cref="Nexus.Service.Lighting.QSeriesLightingFrameWriter"/>.

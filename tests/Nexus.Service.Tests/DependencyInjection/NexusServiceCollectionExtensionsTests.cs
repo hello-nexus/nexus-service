@@ -24,7 +24,7 @@ namespace Nexus.Service.Tests.DependencyInjection;
 /// </summary>
 public class NexusServiceCollectionExtensionsTests
 {
-    private static IServiceProvider Build(Nexus.Service.Devices.Detection.IUsbEnumerator? usb = null)
+    internal static IServiceProvider Build(Nexus.Service.Devices.Detection.IUsbEnumerator? usb = null)
     {
         var services = new ServiceCollection();
         services
@@ -94,6 +94,7 @@ public class NexusServiceCollectionExtensionsTests
     public void Cooling_resolves_fan_control_and_curve_engine()
     {
         var sp = Build();
+        Assert.NotNull(sp.GetRequiredService<CommanderCoreCoolingProvider>());
         Assert.NotNull(sp!.GetRequiredService<IFanControlProvider>());
         Assert.NotNull(sp.GetRequiredService<ICoolingProvider>());
         Assert.NotNull(sp.GetRequiredService<ICurveProvider>());
@@ -136,8 +137,8 @@ public class NexusServiceCollectionExtensionsTests
         // CorsairLinkLcd, Strimer, Nollie, AsiahorseUmbra, Tryx, LogitechSpeaker, StreamDeck, Kraken, NzxtFanController, SmbusDram (the chipset
         // bus as a device), Astral (the ROG Astral GPU), plus one JpegPanelHandler per JpegPanelModel (Galahad II LCD,
         // Corsair XC7, Corsair Elite Capellix, ID-Cooling FX-LCD).
-        // ... plus one BulkPanelHandler per bulk-pipe driver (Thermalright, Trofeo Vision, Ryujin, Screen 8.8,
-        // ZMatrices Glacier Matrix, ZMatrices MAX E87, Arc, HydroShift II, HydroShift II OLED Curved), plus the Glacial LCD and DeepCool Mystique handlers.
+        // ... plus one BulkPanelHandler per bulk-pipe driver (Thermalright, Trofeo Vision, Ryujin, Screen 8.8, 9.2 LCD,
+        // ZMatrices Glacier Matrix, ZMatrices MAX E87, LMK100, Arc, HydroShift II, HydroShift II OLED Curved), plus the Glacial LCD and DeepCool Mystique handlers.
         // ApexOled registers only where its streamed panel does (Windows and Linux).
 #if WINDOWS || LINUX
         const int platformHandlers = 1;
@@ -145,7 +146,7 @@ public class NexusServiceCollectionExtensionsTests
         const int platformHandlers = 0;
 #endif
         Assert.Equal(
-            28 + Nexus.Service.Peripherals.LianLi.LianLiHubSet.Capacity + Nexus.Service.Peripherals.JpegPanels.JpegPanelModel.All.Length + 11 + platformHandlers,
+            28 + Nexus.Service.Peripherals.LianLi.LianLiHubSet.Capacity + Nexus.Service.Peripherals.JpegPanels.JpegPanelModel.All.Length + 13 + platformHandlers,
             handlers.Length);
     }
 

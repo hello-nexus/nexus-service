@@ -1536,6 +1536,41 @@ public class StrixLc3DisplayTests
     }
 
     [Fact]
+    public async Task A_restore_that_leaves_the_screen_dark_runs_once_more_at_the_next_session_start_and_never_while_suspending()
+    {
+        var asleep = new StrixResponderHidDevice(initialBrightness: 30, initialRotation: 270);
+        var stuck = new StrixResponderHidDevice(initialBrightness: 1, initialRotation: 270, write5cMode: Write5cMode.Mismatch);
+        var awake = new StrixResponderHidDevice(initialBrightness: 1, initialRotation: 270);
+        var rig = await StartStrixSleepRig(d => d.ScreenOffDuringSleep = true, asleep, stuck, awake);
+        try
+        {
+            rig.Hub.OnSystemSuspending();
+            rig.ResumeOnto(opens: 2);
+
+            var stored = rig.Store.Load().Devices.RyujinDisplay;
+            Assert.Equal(1, rig.Hub.ReadBackBrightness);
+            Assert.True(stored.ScreenDarkForSleep);
+            Assert.Equal(30, stored.BrightnessBeforeSleep);
+            int attempted = stuck.SnapshotWrites().Count;
+            rig.WaitCycles(5);
+            Assert.Equal(attempted, stuck.SnapshotWrites().Count);
+
+            rig.Hub.OnSystemSuspending();
+            rig.WaitCycles(3);
+            Assert.DoesNotContain(stuck.SnapshotWrites().Skip(attempted), w => w[1] == 0x5D);
+            Assert.Equal(30, rig.Store.Load().Devices.RyujinDisplay.BrightnessBeforeSleep);
+
+            rig.ResumeOnto(opens: 3);
+            Assert.Equal(30, rig.Hub.ReadBackBrightness);
+            Assert.False(rig.Store.Load().Devices.RyujinDisplay.ScreenDarkForSleep);
+        }
+        finally
+        {
+            await StopStrixSleepRig(rig);
+        }
+    }
+
+    [Fact]
     public async Task Suspend_with_the_switch_off_sends_nothing()
     {
         var handle = new StrixResponderHidDevice(initialBrightness: 30, initialRotation: 270);

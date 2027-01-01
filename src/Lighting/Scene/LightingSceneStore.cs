@@ -141,6 +141,9 @@ public sealed class LightingSceneStore
         return changed;
     }
 
+    /// <summary>Path of lighting-scene.json.</summary>
+    internal string DocPath => _docPath;
+
     /// <summary>Raised after every successful write, outside the store lock.</summary>
     public event Action? Changed;
 

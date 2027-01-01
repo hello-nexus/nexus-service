@@ -1,4 +1,5 @@
 using System;
+using Nexus.Service.Models.Displays;
 
 namespace Nexus.Service.Platform.Displays;
 
@@ -10,8 +11,10 @@ namespace Nexus.Service.Platform.Displays;
 /// <see cref="Match"/>), so its promoted panel is interactive.
 /// <see cref="DefaultOrientation"/> is the orientation applied once when the
 /// model is first auto-promoted from a different one (null = leave as is).
+/// <see cref="LogFacts"/> writes what the OS reports for the panel to the
+/// service log, for a model not yet confirmed on hardware.
 /// </summary>
-public sealed record KnownPanelDisplay(string Family, double? Dpi, bool Touch, string? DefaultOrientation = null);
+public sealed record KnownPanelDisplay(string Family, double? Dpi, bool Touch, string? DefaultOrientation = null, bool LogFacts = false);
 
 /// <summary>
 /// Curated displays commonly promoted to Nexus panels, matched by the EDID
@@ -65,6 +68,39 @@ public static class KnownPanelDisplays
         (width == HorizonNativeWidth && height == HorizonNativeHeight)
         || (width == HorizonNativeHeight && height == HorizonNativeWidth);
 
+    public const string MeridianFamily = "meridian";
+
+    /// <summary>The relink planner's kind for a <c>Lmk100Monitor</c> record; never a capability family.</summary>
+    internal const string Lmk100MonitorKind = "lmk100-monitor";
+
+    private const string MeridianEdidManufacturer = "DEL";
+    private const string MeridianEdidModel = "D0E6";
+
+    // Meridian: touch bar with Horizon's resolution, used in landscape as the OS reports it, so never rotated.
+    // dpi is the native diagonal over the panel's physical diagonal. The LMK100's monitor has the same EDID id, see IsMeridianPanel.
+    private static readonly KnownPanelDisplay Meridian = new(MeridianFamily, 195, Touch: true, LogFacts: true);
+
+    // The name an LMK100 states in its EDID contains this.
+    private const string Lmk100NameFragment = "LMK100";
+
+    public static bool HasMeridianEdidId(string? manufacturer, string? model) =>
+        EqualsIgnoreCase(manufacturer, MeridianEdidManufacturer) && EqualsIgnoreCase(model, MeridianEdidModel);
+
+    /// <summary>Whether a display with the Meridian's EDID id is one: by its own native size (Horizon's), never the current OS mode.</summary>
+    internal static bool IsMeridianPanel(DisplayNativeFacts? native) =>
+        native is { HasSize: true } && IsHorizonResolution(native.Width, native.Height);
+
+    /// <summary>The display has the Meridian's EDID id and its native facts say it is not the kind the record was made for; false when they cannot tell.</summary>
+    internal static bool IsOtherMeridianKind(DisplayFingerprint? fingerprint, DisplayNativeFacts? native, bool recordIsMeridian)
+    {
+        if (fingerprint is null || !HasMeridianEdidId(fingerprint.Manufacturer, fingerprint.Product)) return false;
+        return MeridianKindKnown(native) && IsMeridianPanel(native) != recordIsMeridian;
+    }
+
+    /// <summary>The display's own facts tell a Meridian from an LMK100 monitor.</summary>
+    internal static bool MeridianKindKnown(DisplayNativeFacts? native) =>
+        native is not null && (native.HasSize || ContainsIgnoreCase(native.ProductName, Lmk100NameFragment));
+
     private const int Y60NativeWidth = 1920;
     private const int Y60NativeHeight = 515;
 
@@ -81,7 +117,7 @@ public static class KnownPanelDisplays
         (EqualsIgnoreCase(manufacturer, "RTK") && EqualsIgnoreCase(model, "BC32"))
         || (EqualsIgnoreCase(manufacturer, HorizonEdidManufacturer) && EqualsIgnoreCase(model, HorizonEdidModel));
 
-    public static KnownPanelDisplay? Match(string? manufacturer, string? model, string? name, int? width = null, int? height = null)
+    public static KnownPanelDisplay? Match(string? manufacturer, string? model, string? name, int? width = null, int? height = null, DisplayNativeFacts? native = null)
     {
         if (IsY60Resolution(width, height)
             && ((EqualsIgnoreCase(manufacturer, "RTK") && EqualsIgnoreCase(model, "BC32"))
@@ -91,6 +127,8 @@ public static class KnownPanelDisplays
         }
         if (IsHorizonResolution(width, height) && EqualsIgnoreCase(manufacturer, HorizonEdidManufacturer) && EqualsIgnoreCase(model, HorizonEdidModel))
             return Horizon;
+        if (HasMeridianEdidId(manufacturer, model) && IsMeridianPanel(native))
+            return Meridian;
         // Corsair EISA id "CRX", Xeneon Edge product code 0xED00.
         if (EqualsIgnoreCase(manufacturer, "CRX") && EqualsIgnoreCase(model, "ED00"))
             return XeneonEdge;

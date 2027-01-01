@@ -167,7 +167,7 @@ public sealed class DesktopWidgetsMigration
                     var caps = DisplayTopologyService.BuildPromotedCapabilities(
                         target.Manufacturer, target.Model, target.Name,
                         target.Resolution.Width, target.Resolution.Height,
-                        target.ScaleFactor, target.IsTouch, target.Orientation, target.Dpi);
+                        target.ScaleFactor, target.IsTouch, target.Orientation, target.Dpi, target.Native);
                     record = PanelDeviceRegistry.NewDisplayRecord(target.Id, target.Name, caps, target.Fingerprint);
                     record.Layout = EmptyLayout();
                     ApplyDesktopFlags(record, overlay);

@@ -56,6 +56,8 @@ public static class PerfOverlayLevels
 public sealed class PerfOverlayStateDto
 {
     public string Mode { get; set; } = PerfOverlayRules.ModeOff;
+    /// <summary>The on/off switch read by clients from before <see cref="Mode"/>.</summary>
+    public bool Enabled => Mode == PerfOverlayRules.ModeAlways;
     public string DisplayId { get; set; } = "";
     public bool HideFromCapture { get; set; }
     public string Corner { get; set; } = "top-left";
@@ -104,6 +106,8 @@ public sealed class PerfOverlaySettingsResponse
     public bool Supported { get; set; }
     public bool CaptureExclusionSupported { get; set; }
     public string Mode { get; set; } = PerfOverlayRules.ModeOff;
+    /// <summary>The on/off switch read by clients from before <see cref="Mode"/>.</summary>
+    public bool Enabled => Mode == PerfOverlayRules.ModeAlways;
     public string DisplayId { get; set; } = "";
     public bool HideFromCapture { get; set; }
     public string Corner { get; set; } = "top-left";
@@ -151,6 +155,8 @@ public sealed class PerfOverlayPresetDto
 public sealed class PerfOverlaySettingsPatch
 {
     public string? Mode { get; set; }
+    /// <summary>The on/off switch a client from before <see cref="Mode"/> sends; ignored when a mode is present.</summary>
+    public bool? Enabled { get; set; }
     public string? DisplayId { get; set; }
     public bool? HideFromCapture { get; set; }
     public string? Corner { get; set; }

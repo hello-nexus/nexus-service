@@ -39,6 +39,8 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
     private readonly IConfigStore? _store;
     private readonly ConditionalWeakTable<IFanControlProvider, SourceGate> _gates = new();
     private readonly PumpHeaderMatcher _pumpHeader = new();
+    // Writes a stalled source was not given, or has not confirmed.
+    private readonly UnsentWrites _unsent = new();
     // Set when the stop hand-back begins: on a Windows service stop the curve engine keeps ticking until the process exits,
     // and a drive or release after the hand-back would undo it.
     private volatile bool _stopped;
@@ -175,15 +177,22 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
         return combined;
     }
 
-    public IReadOnlyList<FanChannel> GetDevicePumpChannels()
+    public IReadOnlyList<FanChannel> GetDevicePumpChannels() => GetDeviceCoolingChannels().Pumps;
+
+    public DeviceCoolingChannels GetDeviceCoolingChannels()
     {
-        var combined = new List<FanChannel>();
+        var pumps = new List<FanChannel>();
+        var fans = new List<FanChannel>();
         foreach (var source in GatedSources())
-            combined.AddRange(Call(source, "a pump read", source.GetFanChannels, Array.Empty<FanChannel>()));
-        foreach (var ch in combined)
-            InferPumpKind(ch);
-        combined.RemoveAll(c => c.Kind != FanKinds.Pump || string.IsNullOrEmpty(c.DeviceId));
-        return combined;
+        {
+            var channels = Call(source, "a device channel read", source.GetFanChannels, Array.Empty<FanChannel>());
+            foreach (var ch in channels)
+                InferPumpKind(ch);
+            DeviceCoolingChannels.Split(channels, source as IFanSensorOmissions, pumps, fans);
+        }
+        // A copy: the routes edit the live map in place.
+        var names = _store is null ? null : CoolingSnapshots.FanNames(_store.Load().Cooling);
+        return new DeviceCoolingChannels(pumps, fans, names is { Count: > 0 } ? names : null);
     }
 
     public float? ReadTemperature(string sensorId)
@@ -211,7 +220,9 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
         // to drive. A read of the channel still shows what the hardware does.
         if (IsUncontrolled(channelId)) return clamped;
         var source = Route(channelId);
-        return Call(source, "a fan write", () => source.SetFanSpeed(channelId, clamped), clamped, gate => SupersedeRelease(gate, channelId), write: true);
+        var applied = Call(source, "a fan write", () => (int?)source.SetFanSpeed(channelId, clamped), null, gate => SupersedeRelease(gate, channelId), write: true);
+        if (applied is null) _unsent.Add(channelId);
+        return applied ?? clamped;
     }
 
     public void DriveFanSpeed(string channelId, int dutyPercent)
@@ -219,7 +230,17 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
         if (_stopped || IsUncontrolled(channelId)) return;
         var source = Route(channelId);
         var clamped = CoolingSafety.ClampDuty(dutyPercent);
-        Run(source, "a fan write", () => source.DriveFanSpeed(channelId, clamped), gate => SupersedeRelease(gate, channelId), write: true);
+        if (!Run(source, "a fan write", () => source.DriveFanSpeed(channelId, clamped), gate => SupersedeRelease(gate, channelId), write: true))
+            _unsent.Add(channelId);
+    }
+
+    // Reads memory only, so it needs no stall gate.
+    public IReadOnlyCollection<string> TakeUnsentWrites()
+    {
+        var unsent = new List<string>(_unsent.Take());
+        foreach (var source in GatedSources())
+            unsent.AddRange(source.TakeUnsentWrites());
+        return unsent;
     }
 
     public bool ReleaseRestoresHardwareControl(string channelId) =>
@@ -526,7 +547,8 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
         foreach (var e in Extras()) yield return e.Provider;
     }
 
-    private void Run(IFanControlProvider source, string what, Action action, Action<SourceGate>? onSkipped = null, bool write = false)
+    // False when the source was skipped or has not answered within the budget.
+    private bool Run(IFanControlProvider source, string what, Action action, Action<SourceGate>? onSkipped = null, bool write = false)
         => Call(source, what, () => { action(); return true; }, false, onSkipped, write);
 
     // A write counts in and then tests the latch: either it sees the latch and backs out, or the source's drain sees it.

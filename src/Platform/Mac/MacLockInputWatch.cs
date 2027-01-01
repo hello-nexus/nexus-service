@@ -72,7 +72,8 @@ internal sealed class MacLockInputWatch : IDisposable
                 _lastInputAtMs = inputAtMs;
             }
             var now = Environment.TickCount64;
-            emit = sawInput && now - _armedAtMs >= ArmGraceMs && now - _lastEmitMs >= EmitThrottleMs;
+            // The grace is judged on the input's own time; a poll lands up to a period after it.
+            emit = sawInput && inputAtMs - _armedAtMs >= ArmGraceMs && now - _lastEmitMs >= EmitThrottleMs;
             if (emit)
             {
                 _lastEmitMs = now;

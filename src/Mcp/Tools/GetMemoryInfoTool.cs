@@ -19,7 +19,7 @@ public sealed class GetMemoryInfoTool : IMcpTool
     public string Title => "Memory Info";
 
     public string Description =>
-        "Returns installed RAM modules (slot, size, speed, manufacturer, part number), whether XMP is " +
+        "Returns installed RAM modules (slot, size, speed, manufacturer, part number), whether XMP/EXPO is " +
         "likely active, and the result of the last Windows Memory Diagnostic run if one was scheduled. " +
         "Windows only; Supported is false elsewhere. Call this for questions about RAM capacity, " +
         "speed, or a suspected memory-stability issue; call get_health first if the question is just " +

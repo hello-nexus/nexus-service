@@ -1,6 +1,6 @@
 using System;
 
-namespace Nexus.Service.Peripherals.Hyte.MiniHub;
+namespace Nexus.Service.Peripherals.Ibp.MiniHub;
 
 /// <summary>
 /// Agreement filter over one MiniHub port's tach polls (why single polls

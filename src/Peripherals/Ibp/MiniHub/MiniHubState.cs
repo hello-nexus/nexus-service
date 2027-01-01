@@ -1,7 +1,7 @@
-namespace Nexus.Service.Peripherals.Hyte.MiniHub;
+namespace Nexus.Service.Peripherals.Ibp.MiniHub;
 
 /// <summary>
-/// Top-level snapshot of a HYTE IBP MiniHub. All four physical ports
+/// Top-level snapshot of an iBUYPOWER MiniHub. All four physical ports
 /// can carry LEDs:
 ///
 ///   • Port 1: 1 RGB fan via Nexus-Link (motor PWM + ring on the same

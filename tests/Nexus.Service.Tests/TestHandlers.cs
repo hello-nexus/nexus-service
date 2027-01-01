@@ -4,7 +4,7 @@ using Nexus.Service.Devices.Handlers;
 using Nexus.Service.Models.Displays;
 using Nexus.Service.Panel;
 using Nexus.Service.Peripherals.Hyte.Cnvs;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Nexus.Service.Peripherals.Hyte.QSeriesCooler;
 using Nexus.Service.Peripherals.Hyte.Y70Display;
 using Nexus.Service.Peripherals.Tryx.Panorama;

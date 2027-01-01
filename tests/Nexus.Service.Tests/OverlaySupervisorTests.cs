@@ -33,6 +33,31 @@ public class OverlaySupervisorTests
         Assert.Equal(1, host.StartCalls);
     }
 
+#if LINUX
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Hiding_the_Y70_closes_it_even_when_another_panel_is_assigned(bool assigned)
+    {
+        var (sup, host, store) = Build(y70: true);
+        if (assigned)
+            store.Update(s => s.PanelDevices["m1"] = new() { Id = "m1", DisplayId = "d1" });
+        sup.Reconcile(T0);
+        Assert.True(host.Running);
+
+        store.Update(s => s.Panel.AutoLaunch = false);
+        sup.Reconcile(T0);
+        Assert.False(host.Running);
+        Assert.Equal(1, host.StartCalls);
+
+        store.Update(s => s.Panel.AutoLaunch = true);
+        sup.Reconcile(T0);
+        sup.Reconcile(T0);
+        Assert.True(host.Running);
+        Assert.Equal(2, host.StartCalls);
+    }
+#endif
+
     [Fact]
     public void A_wanted_performance_overlay_alone_wants_the_host()
     {

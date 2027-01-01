@@ -12,12 +12,13 @@ internal static class InstalledGameCollectors
 {
     public readonly record struct Candidate(string Name, string InstallDir, string Store, string AppId);
 
-    public static List<Candidate> CollectAll(ILogger logger)
+    /// <summary><paramref name="epicFailures"/> receives one "file (exception type)" per unreadable Epic manifest.</summary>
+    public static List<Candidate> CollectAll(ILogger logger, List<string> epicFailures)
     {
         var candidates = new List<(string, string, string, string)>();
         CollectSteamGames(candidates, logger);
         CollectUbisoftGames(candidates, logger);
-        CollectEpicGames(candidates, logger);
+        CollectEpicGames(candidates, epicFailures, logger);
         CollectBattleNetGames(candidates, logger);
         return DedupeByInstallDir(candidates).Select(c => new Candidate(c.Name, c.InstallDir, c.Store, c.AppId)).ToList();
     }
@@ -193,40 +194,44 @@ internal static class InstalledGameCollectors
 #endif
     }
 
-    private static void CollectEpicGames(List<(string, string, string, string)> candidates, ILogger logger)
+    private static void CollectEpicGames(List<(string, string, string, string)> candidates, List<string> failures, ILogger logger)
     {
 #if WINDOWS
         try
         {
-            var manifestDir = @"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
-            if (!Directory.Exists(manifestDir))
-            {
-                return;
-            }
-
-            foreach (var item in Directory.EnumerateFiles(manifestDir, "*.item"))
-            {
-                try
-                {
-                    using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(item));
-                    var displayName = ReadJsonString(doc.RootElement, "DisplayName");
-                    var installLocation = ReadJsonString(doc.RootElement, "InstallLocation");
-                    if (displayName.Length > 0 && installLocation.Length > 0 && Directory.Exists(installLocation))
-                    {
-                        candidates.Add((displayName, installLocation, "epic", ""));
-                    }
-                }
-                catch (Exception ex)
-                {
-                    logger.LogDebug(ex, "[game-catalog] cannot read Epic manifest {Item}", item);
-                }
-            }
+            CollectEpicManifests(@"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests", candidates, failures);
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "[game-catalog] Epic Games store unavailable");
         }
 #endif
+    }
+
+    internal static void CollectEpicManifests(string manifestDir, List<(string, string, string, string)> candidates, List<string> failures)
+    {
+        if (!Directory.Exists(manifestDir))
+        {
+            return;
+        }
+
+        foreach (var item in Directory.EnumerateFiles(manifestDir, "*.item"))
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(item));
+                var displayName = ReadJsonString(doc.RootElement, "DisplayName");
+                var installLocation = ReadJsonString(doc.RootElement, "InstallLocation");
+                if (displayName.Length > 0 && installLocation.Length > 0 && Directory.Exists(installLocation))
+                {
+                    candidates.Add((displayName, installLocation, "epic", ""));
+                }
+            }
+            catch (Exception ex)
+            {
+                failures.Add($"{Path.GetFileName(item)} ({ex.GetType().Name})");
+            }
+        }
     }
 
     // Battle.net games come from their machine-wide uninstall entries, whose
@@ -382,9 +387,17 @@ public sealed class GameCatalog : IGameInstallLocator
         "431960", // Wallpaper Engine
     };
 
+    // Stores listed in every refresh summary, zero counts included.
+    private static readonly string[] SummaryStores = ["steam", "epic", "ubisoft", "battlenet"];
+    private const int MaxListedEpicFailures = 10;
+
     private readonly ILogger<GameCatalog> _logger;
     private readonly object _lock = new();
     private long _lastRefreshEpoch;
+    // Last logged summaries; refreshes repeat while an unknown exe is focused,
+    // so only a change logs.
+    private string? _loggedCounts;
+    private string _loggedEpicFailures = "";
     private IReadOnlyList<(string DirKey, GameIdentity Game)> _resolveIndex = Array.Empty<(string, GameIdentity)>();
 
     public GameCatalog(ILogger<GameCatalog> logger)
@@ -425,7 +438,13 @@ public sealed class GameCatalog : IGameInstallLocator
 
     public void RefreshNow()
     {
-        var candidates = InstalledGameCollectors.CollectAll(_logger);
+        var epicFailures = new List<string>();
+        var candidates = InstalledGameCollectors.CollectAll(_logger, epicFailures);
+        ApplyRefresh(candidates, epicFailures);
+    }
+
+    internal void ApplyRefresh(List<InstalledGameCollectors.Candidate> candidates, IReadOnlyList<string> epicFailures)
+    {
         var index = new List<(string, GameIdentity)>(candidates.Count);
         foreach (var c in candidates)
         {
@@ -434,10 +453,27 @@ public sealed class GameCatalog : IGameInstallLocator
             index.Add((InstalledGameCollectors.CanonicalDirKey(c.InstallDir), identity));
         }
 
+        var counts = $"{index.Count} games: " + string.Join(", ", SummaryStores.Select(store =>
+            $"{store} {index.Count(e => e.Item2.Store == store)}"));
+        var failures = epicFailures.Count == 0 ? "" : $"{epicFailures.Count} Epic manifests unreadable: "
+            + string.Join(", ", epicFailures.Take(MaxListedEpicFailures))
+            + (epicFailures.Count > MaxListedEpicFailures ? ", ..." : "");
+
+        // Under the lock: overlapping refreshes log in publish order.
         lock (_lock)
         {
             _resolveIndex = index;
             _lastRefreshEpoch = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (counts != _loggedCounts)
+            {
+                _logger.LogInformation("[game-catalog] {Counts}", counts);
+                _loggedCounts = counts;
+            }
+            if (failures != _loggedEpicFailures)
+            {
+                _logger.LogInformation("[game-catalog] {Failures}", failures.Length > 0 ? failures : "Epic manifests all readable again");
+                _loggedEpicFailures = failures;
+            }
         }
     }
 

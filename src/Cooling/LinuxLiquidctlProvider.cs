@@ -28,7 +28,7 @@ namespace Nexus.Service.Cooling;
 /// the composite routes by that prefix. These are USB coolers with no BIOS
 /// fallback, so <see cref="ReleaseFan"/> is a no-op and calibration is skipped.
 /// </summary>
-public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvider
+public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvider, IFanSensorOmissions
 {
     public const string IdPrefix = "liquidctl:";
 
@@ -36,6 +36,7 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
     private readonly Func<string> _statusAllJson;
     private readonly Func<LiquidctlListEntry, string> _statusOneJson;
     private readonly Func<bool> _bridgeActive;
+    private readonly Func<bool> _duoPresent;
     private readonly Func<long> _nowMs;
     private readonly Func<string, string, int, bool> _setSpeed; // (address, channel, duty) -> applied?
     private readonly bool _forceAvailable;
@@ -69,7 +70,7 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
     private List<LiquidctlListEntry>? _list;
     private long _listAtMs = long.MinValue;
 
-    public LinuxLiquidctlProvider(IConfigStore config, RgbBridge bridge, KrakenHub krakenHub)
+    public LinuxLiquidctlProvider(IConfigStore config, RgbBridge bridge, KrakenHub krakenHub, Devices.Detection.HardwarePresence presence)
     {
         _config = config;
         _nativeHidPath = () => krakenHub.ClaimedHidPath;
@@ -78,6 +79,8 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
         _statusOneJson = e => ShellExecutor.Run("liquidctl", 8000, LiquidctlOwnership.StatusArgs(e));
         _nowMs = () => Environment.TickCount64;
         _bridgeActive = () => bridge.IsActive;
+        _duoPresent = () => presence.UsbPresent(LiquidctlOwnership.CorsairVendorId, NexusCoolingProtocol.DuoProductId)
+            || bridge.Devices.Any(d => d.Name == NexusCoolingProtocol.DuoName);
         // Verify the write landed (exit 0) instead of assuming it - a rejected
         // `set` (permissions, wrong channel) must not be reported as applied.
         // NOTE: a few liquidctl devices need `liquidctl initialize` once per
@@ -98,8 +101,9 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
 
     internal LinuxLiquidctlProvider(Func<string> listJson, Func<string> statusAllJson,
         Func<LiquidctlListEntry, string> statusOneJson, Func<string, string, int, bool> setSpeed,
-        IConfigStore? config, Func<bool> bridgeActive, Func<long>? nowMs = null, Func<string?>? nativeHidPath = null)
+        IConfigStore? config, Func<bool> bridgeActive, Func<long>? nowMs = null, Func<string?>? nativeHidPath = null, Func<bool>? duoPresent = null)
     {
+        _duoPresent = duoPresent ?? (() => false);
         _nativeHidPath = nativeHidPath ?? (() => null);
         _listJson = listJson;
         _statusAllJson = statusAllJson;
@@ -144,6 +148,7 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
                     Name = $"{dev.Description} {ch.Name}",
                     DutyPercent = ch.Duty ?? 0,
                     Rpm = ch.Rpm ?? 0,
+                    RpmUnavailable = ch.Rpm is null,
                     Mode = curveBound.Contains(id)
                         ? FanModes.Curve
                         : (ch.Duty is not null ? FanModes.Manual : FanModes.Auto),
@@ -365,7 +370,7 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
     {
         var active = _bridgeActive();
         if (!active)
-            return new LiquidctlOwnership.Policy(false, false, false);
+            return default;
         var names = new List<string>();
         _config?.Read(s =>
         {
@@ -375,7 +380,9 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
                     names.Add(ex.DetectorName);
             }
         });
-        return LiquidctlOwnership.BuildPolicy(true, names);
+        var policy = LiquidctlOwnership.BuildPolicy(true, names);
+        // Keep the single status call when both Core detectors are excluded and there is no Duo.
+        return policy.CoreExcluded && policy.CoreXtExcluded && !policy.DuoExcluded && !_duoPresent() ? default : policy;
     }
 
     // Caller holds _refreshLock. Withholding always reads per device: the all-devices read prints nothing if any one device errors.
@@ -468,6 +475,46 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
         _list = parsed;
         _listAtMs = now;
         return parsed;
+    }
+
+    // A kernel driver (nzxt-kraken2, nzxt-smart2, corsair-cpro, ...) bound to the device puts its fans in the Linux sensor list.
+    public bool OmitsFanSensor(FanChannel channel) => OperatingSystem.IsLinux() && ListedByHwmon(channel.Id);
+
+    // Re-read at most this often: every monitoring tick asks once per fan channel.
+    internal const int HwmonCheckMs = 10_000;
+    private sealed record HwmonCheck(long AtMs, HashSet<string> ListedAddresses);
+    private HwmonCheck? _hwmon;
+
+    internal bool ListedByHwmon(string channelId, string sysRoot = "/sys")
+    {
+        string? address;
+        lock (_lock) address = _control.TryGetValue(channelId, out var c) ? c.Address : null;
+        return address is not null && HwmonListedAddresses(sysRoot).Contains(address);
+    }
+
+    private HashSet<string> HwmonListedAddresses(string sysRoot)
+    {
+        var now = _nowMs();
+        if (_hwmon is { } c && now - c.AtMs < HwmonCheckMs)
+        {
+            return c.ListedAddresses;
+        }
+        var listed = new HashSet<string>(StringComparer.Ordinal);
+        var bound = Nexus.Service.Platform.Linux.LinuxSysfs.HidDevicesWithHwmonFans(sysRoot);
+        if (bound.Count > 0)
+        {
+            string[] addresses;
+            lock (_lock) addresses = _control.Values.Select(v => v.Address).Distinct(StringComparer.Ordinal).ToArray();
+            foreach (var address in addresses)
+            {
+                if (Nexus.Service.Platform.Linux.LinuxSysfs.HidDeviceOfHidraw(address, sysRoot) is { } hid && bound.Contains(hid))
+                {
+                    listed.Add(address);
+                }
+            }
+        }
+        _hwmon = new HwmonCheck(now, listed);
+        return listed;
     }
 
     public static bool IsLiquidctlId(string id)

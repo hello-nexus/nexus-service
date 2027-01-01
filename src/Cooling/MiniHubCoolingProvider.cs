@@ -3,13 +3,13 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Models.Cooling;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Nexus.Service.Platform;
 
 namespace Nexus.Service.Cooling;
 
 /// <summary>
-/// Bridges the HYTE MiniHub into the cooling subsystem. The MiniHub has
+/// Bridges the iBUYPOWER MiniHub into the cooling subsystem. The MiniHub has
 /// only two physical fan ports - port 1 (1 fan) and port 2 (up to 3
 /// daisy-chained fans sharing one tach + one PWM). We surface one
 /// <see cref="FanChannel"/> per populated port, mirroring HYTE's own
@@ -29,6 +29,7 @@ namespace Nexus.Service.Cooling;
 public sealed class MiniHubCoolingProvider : IFanControlProvider, ICoolingProvider
 {
     private readonly MiniHubHub _hub;
+    private readonly UnsentWrites _unsent = new();
     // Diagnostic for "MiniHub missing from the cooling page". RPM and duty are
     // excluded from the compared shape: MiniHubHeartbeatWorker traces them
     // whenever the hub is connected.
@@ -121,6 +122,8 @@ public sealed class MiniHubCoolingProvider : IFanControlProvider, ICoolingProvid
         ApplyWrite(channelId, clamped);
     }
 
+    public IReadOnlyCollection<string> TakeUnsentWrites() => _unsent.Take();
+
     public void ReleaseFan(string channelId)
     {
         // MiniHub control mode is hub-level, not per-port. Drop the channel
@@ -211,6 +214,8 @@ public sealed class MiniHubCoolingProvider : IFanControlProvider, ICoolingProvid
         if (!IsMiniHubId(channelId)) return;
         if (!_hub.IsConnected)
         {
+            // The next lighting write can reconnect the hub before the engine sees the channel gone.
+            _unsent.Add(channelId);
             ServiceLog.Warn($"[minihub-cooling] write to {channelId} dropped: hub not connected");
             return;
         }
@@ -245,8 +250,9 @@ public sealed class MiniHubCoolingProvider : IFanControlProvider, ICoolingProvid
         if (port1Target < MiniHubProtocol.FanMinDutyPercent) port1Target = MiniHubProtocol.FanMinDutyPercent;
         if (port2Target < MiniHubProtocol.FanMinDutyPercent) port2Target = MiniHubProtocol.FanMinDutyPercent;
 
-        _hub.SetFanControlMode(MiniHubProtocol.FanModeSoftware);
-        _hub.WriteFanSpeed(port1Target, port2Target);
+        var sent = _hub.SetFanControlMode(MiniHubProtocol.FanModeSoftware);
+        sent &= _hub.WriteFanSpeed(port1Target, port2Target);
+        if (!sent) _unsent.Add(channelId);
     }
 
     private static string Port1Id(string serial) => $"minihub:{serial}:port1";

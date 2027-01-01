@@ -533,6 +533,30 @@ public sealed class DeckRoutesTests : IClassFixture<DeckRoutesHostFactory>
         }
     }
 
+    [Theory]
+    [InlineData("p2", "p3")]
+    [InlineData("p3", "p2")]
+    public async Task DeletePreset_ReassignsInstancesToTheNextThenThePreviousPreset(string deleted, string expected)
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            store.Update(s =>
+            {
+                s.StreamDeck.Presets.Add(new DeckPreset { Id = "p1", Name = "One", Cols = 2, Rows = 2 });
+                s.StreamDeck.Presets.Add(new DeckPreset { Id = "p2", Name = "Two", Cols = 2, Rows = 2 });
+                s.StreamDeck.Presets.Add(new DeckPreset { Id = "p3", Name = "Three", Cols = 2, Rows = 2 });
+                s.StreamDeck.Instances["widget:w1"] = new DeckInstance { Mode = "custom", ActivePresetId = deleted };
+            });
+
+            var res = await client.DeleteAsync($"/deck/presets/{deleted}");
+            Assert.True(res.IsSuccessStatusCode);
+
+            Assert.Equal(expected, store.Load().StreamDeck.Instances["widget:w1"].ActivePresetId);
+        }
+    }
+
     [Fact]
     public async Task DeletePreset_ReassignsAPhysicalInstance_ResetsNavAndRepaints()
     {
@@ -755,6 +779,29 @@ public sealed class DeckRoutesTests : IClassFixture<DeckRoutesHostFactory>
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
             Assert.Equal(DeckDefaultPresets.EssentialsId, doc.RootElement.GetProperty("instance").GetProperty("activePresetId").GetString());
             Assert.Equal("mine", store.Load().StreamDeck.Instances["widget:old"].ActivePresetId);
+        }
+    }
+
+    [Fact]
+    public async Task GetInstance_UnknownWidgetInstance_JoinsEssentialsAStreamDeckIsAlreadyOn()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            store.Update(s =>
+            {
+                DeckDefaultPresets.SeedOnce(s);
+                s.StreamDeck.Instances["streamdeck:SN-1"] = new DeckInstance { Mode = "custom", ActivePresetId = DeckDefaultPresets.EssentialsId };
+            });
+            var presetCount = store.Load().StreamDeck.Presets.Count;
+
+            var res = await client.GetAsync("/deck/instances/widget:fresh");
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+
+            Assert.Equal(DeckDefaultPresets.EssentialsId, doc.RootElement.GetProperty("instance").GetProperty("activePresetId").GetString());
+            Assert.Equal(presetCount, store.Load().StreamDeck.Presets.Count);
+            Assert.Equal(DeckDefaultPresets.EssentialsId, store.Load().StreamDeck.Instances["streamdeck:SN-1"].ActivePresetId);
         }
     }
 

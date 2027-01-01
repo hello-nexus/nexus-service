@@ -4,14 +4,14 @@ using Nexus.Service.Devices;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Lighting.Zones;
 using Nexus.Service.Models.Devices;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Lighting;
 
 /// <summary>
 /// Exposes the MiniHub's 2 LED-capable ports (port 3 and port 4) as
-/// drivable <see cref="LightingDevice"/>s grouped under a "HYTE MiniHub"
+/// drivable <see cref="LightingDevice"/>s grouped under an "iBUYPOWER MiniHub"
 /// header, mirroring <see cref="Np50LightingDeviceProvider"/>. Same
 /// engine→writer pipeline: BuildFrames contributes the zones to the
 /// engine; <see cref="MiniHubLightingFrameWriter"/> pushes the rendered
@@ -23,7 +23,7 @@ public sealed class MiniHubLightingDeviceProvider :
     private readonly MiniHubHub _hub;
     private readonly IConfigStore _store;
     private readonly Np50IdentifyTracker _identify;
-    private string _lastSignature = "";
+    private string _lastSignature = "disconnected";
 
     public MiniHubLightingDeviceProvider(MiniHubHub hub, IConfigStore store, Np50IdentifyTracker identify)
     {
@@ -41,7 +41,12 @@ public sealed class MiniHubLightingDeviceProvider :
         var sig = BuildSignature();
         if (sig == _lastSignature) return;
         _lastSignature = sig;
-        try { DevicesChanged?.Invoke(); } catch { /* swallow subscriber failures */ }
+        RaiseDevicesChanged();
+    }
+
+    private void RaiseDevicesChanged()
+    {
+        try { DevicesChanged?.Invoke(); } catch { }
     }
 
     private string BuildSignature()
@@ -122,6 +127,7 @@ public sealed class MiniHubLightingDeviceProvider :
         layouts.TryGetValue(id, out var layout);
         return new LightingDevice
         {
+            Brand = "iBUYPOWER",
             Id = id, Name = name, Type = "ledstrip", IconType = "strip",
             LedsOn = isOn, Brightness = brightness, Hue = hue, Saturation = saturation,
             LedCount = effectiveLedCount,
@@ -155,6 +161,7 @@ public sealed class MiniHubLightingDeviceProvider :
         layouts.TryGetValue(id, out var layout);
         return new LightingDevice
         {
+            Brand = "iBUYPOWER",
             Id = id,
             // The port's own name when it is whole; the product's name once a
             // chain owns it.
@@ -224,12 +231,27 @@ public sealed class MiniHubLightingDeviceProvider :
 
     public void SetZoneLedCount(string id, int count)
     {
-        if (count < 0) return;
+        // Match the editor limit before allocating a frame from the requested size.
+        if (count is < 0 or > 1024) return;
+        var prefix = _hub.DeviceId + ":";
+        var port = id.StartsWith(prefix, StringComparison.Ordinal) ? id[prefix.Length..] switch
+        {
+            "port1" => _hub.State.Port1,
+            "port2" => _hub.State.Port2,
+            "port3" => _hub.State.Port3,
+            "port4" => _hub.State.Port4,
+            _ => null,
+        } : null;
+        var changed = false;
         _store.Update(s =>
         {
+            var before = s.Devices.ZoneLedCounts.TryGetValue(id, out var previous) ? previous : port?.LedCount;
+            changed = before != count
+                || s.Devices.PortChains.ContainsKey(ZoneResolution.ChainKey(id, 0));
             s.Devices.ZoneLedCounts[id] = count;
             ZoneResolution.DropChainForCount(s, id);
         });
+        if (changed && port is not null && _hub.IsConnected) RaiseDevicesChanged();
     }
 
     public void Identify(string id, int durationMs) => _identify.Schedule(id, durationMs);
@@ -283,8 +305,8 @@ public sealed class MiniHubLightingDeviceProvider :
             // BuildLightingStream drops the tail, so the extra LEDs are simply
             // dark. Port 4 is the big output.
             MaxLedCount = channel == 4
-                ? Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubProtocol.Port4MaxLedCount
-                : Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubProtocol.OtherPortMaxLedCount,
+                ? Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubProtocol.Port4MaxLedCount
+                : Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubProtocol.OtherPortMaxLedCount,
             ZoneType = "linear",
         });
         structure.DefaultZones.Add(new DefaultZoneDef

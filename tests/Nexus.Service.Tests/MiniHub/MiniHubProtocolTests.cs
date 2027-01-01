@@ -1,5 +1,5 @@
 using System;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 
 namespace Nexus.Service.Tests.MiniHub;
 

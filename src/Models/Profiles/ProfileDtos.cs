@@ -87,6 +87,23 @@ public class ProfileResponse : ApiResponse
 
     /// <summary>What an import did with a PC setup in the bundle: "applied", "applied_unknown_machine" (the file names no machine) or "skipped_other_machine" or "skipped_new_profile" (a file imported as a new profile never touches the machine setup). Null when the bundle carried none.</summary>
     public string? PcSetup { get; set; }
+
+    /// <summary>What an import did with the lighting wiring in the file. Null when the file carried none.</summary>
+    public WiringImportOutcome? Wiring { get; set; }
+}
+
+public sealed class WiringImportOutcome
+{
+    /// <summary>"applied" (a replace), or "filled" (a new profile: only devices with no wiring on this PC took the file's).</summary>
+    public string Outcome { get; set; } = "applied";
+    /// <summary>Devices whose wiring was restored or filled in.</summary>
+    public int Restored { get; set; }
+    /// <summary>Present devices a new-profile import left alone because they already have wiring.</summary>
+    public List<string> Kept { get; set; } = new();
+    /// <summary>Devices the file covers that this PC does not show, so they were skipped.</summary>
+    public List<string> Absent { get; set; } = new();
+    /// <summary>Devices on this PC whose wiring in the file is malformed, so they kept theirs.</summary>
+    public List<string> Invalid { get; set; } = new();
 }
 
 public class SwitchProfileResponse : ApiResponse
@@ -124,6 +141,9 @@ public sealed class ProfileExport
 
     /// <summary>One-way digest (<c>PcSetupBackup.MachineDigest</c>) of the install id of the machine a profile FILE was exported on, so an import can tell its own machine's file from another's without the file carrying the id. Absent in a cloud payload and in older files.</summary>
     public string? InstallDigest { get; set; }
+
+    /// <summary>This PC's lighting wiring, in a profile FILE only: device ids can name serials, so a cloud payload or a support rep's export never carries it.</summary>
+    public DeviceWiring? DeviceWiring { get; set; }
 }
 
 /// <summary>Response of <c>POST /profiles/import/inspect</c>; nothing is written.</summary>
@@ -132,7 +152,7 @@ public sealed class ProfileInspectResponse : ApiResponse
     public string Name { get; set; } = "";
     public List<string> AppIds { get; set; } = new();
 
-    /// <summary>"json" for a bundle or a legacy bare JSON file, "archive" for a legacy zip.</summary>
+    /// <summary>"json" for a JSON bundle or a legacy bare JSON file, "archive" for a zip.</summary>
     public string Format { get; set; } = "json";
 }
 

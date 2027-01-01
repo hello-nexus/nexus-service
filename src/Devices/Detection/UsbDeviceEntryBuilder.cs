@@ -21,11 +21,14 @@ internal static class UsbDeviceEntryBuilder
     /// (VID, PID, Name) dedupe collapses them to a single row. The device
     /// node wins over an interface node seen first: only it carries the
     /// device's real serial (an interface node's is a synthetic parent id).
+    /// Only the device node's BusReportedDeviceDesc is kept as the iProduct:
+    /// an interface node's can be its iInterface string.
     /// </summary>
     public static void Append(
         List<UsbDeviceEntry> result, HashSet<string> seen,
         string instanceId, string busReportedDesc, string deviceDescription,
-        string manufacturer, string className, string driverName, string locationInfo)
+        string manufacturer, string className, string driverName, string locationInfo,
+        string deviceInstanceId = "")
     {
         if (!instanceId.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase))
         {
@@ -49,6 +52,7 @@ internal static class UsbDeviceEntryBuilder
             VendorId = vid,
             ProductId = pid,
             Name = name,
+            ProductString = IsInterfaceNode(deviceKey) ? "" : busReportedDesc,
             Manufacturer = manufacturer,
             Serial = serial,
             Location = locationInfo,
@@ -57,6 +61,7 @@ internal static class UsbDeviceEntryBuilder
             Driver = driverName,
             HardwareId = $"USB\\{deviceKey}",
             InterfaceNodeSerial = interfaceNodeSerial,
+            DeviceInstanceId = deviceInstanceId,
         };
 
         var dedupeKey = $"{vid:X4}:{pid:X4}:{name}";
@@ -77,7 +82,7 @@ internal static class UsbDeviceEntryBuilder
         }
     }
 
-    private static bool IsInterfaceNode(string deviceKey) => deviceKey.Contains("&MI_", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsInterfaceNode(string deviceKey) => deviceKey.Contains("&MI_", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Instance ID format: `USB\VID_xxxx&amp;PID_yyyy[&amp;MI_zz]\SERIAL_OR_PARENT_ID`.

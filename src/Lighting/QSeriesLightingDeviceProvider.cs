@@ -166,6 +166,7 @@ public sealed class QSeriesLightingDeviceProvider :
         layouts.TryGetValue(id, out var layout);
         return new LightingDevice
         {
+            Brand = "HYTE",
             Id = id,
             DeviceKey = deviceKey,
             Name = name,
@@ -226,6 +227,7 @@ public sealed class QSeriesLightingDeviceProvider :
         layouts.TryGetValue(id, out var layout);
         return new LightingDevice
         {
+            Brand = "HYTE",
             Id = id, DeviceKey = deviceKey, Name = name, Type = "ledstrip", IconType = "cooler",
             LedsOn = isOn, Brightness = brightness, Hue = hue, Saturation = saturation,
             LedCount = firmwareLedCount,

@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 
 namespace Nexus.Service.Devices.Handlers;
 
@@ -25,7 +25,7 @@ public sealed class FanHubHandler : IDeviceHandler
 
     public IReadOnlyList<UsbId> Identifiers { get; } = new[]
     {
-        new UsbId(HyteVid, MiniHubProtocol.ProductId), // IBP Mini Hub
+        new UsbId(HyteVid, MiniHubProtocol.ProductId), // iBUYPOWER MiniHub
         new UsbId(HyteVid, 0x0A04), // PWM Fan + ARGB Hub
     };
 

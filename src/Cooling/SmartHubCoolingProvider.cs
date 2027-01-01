@@ -30,6 +30,7 @@ public sealed class SmartHubCoolingProvider : IFanControlProvider, ICoolingProvi
     private const string IdPrefix = "smarthub:";
 
     private readonly SmartHubHub _hub;
+    private readonly UnsentWrites _unsent = new();
 
     // Channels the user has placed under software control. The hub has no
     // per-port mode flag to query back, so we track it here - same reason as
@@ -100,6 +101,8 @@ public sealed class SmartHubCoolingProvider : IFanControlProvider, ICoolingProvi
         var clamped = Math.Clamp(dutyPercent, 0, 100);
         ApplyWrite(channelId, clamped);
     }
+
+    public IReadOnlyCollection<string> TakeUnsentWrites() => _unsent.Take();
 
     public void ReleaseFan(string channelId)
     {
@@ -185,6 +188,8 @@ public sealed class SmartHubCoolingProvider : IFanControlProvider, ICoolingProvi
         if (!IsSmartHubId(channelId)) return;
         if (!_hub.IsConnected)
         {
+            // The next lighting write can reconnect the hub before the engine sees the channel gone.
+            _unsent.Add(channelId);
             ServiceLog.Warn($"[smarthub-cooling] write to {channelId} dropped: hub not connected");
             return;
         }
@@ -203,11 +208,12 @@ public sealed class SmartHubCoolingProvider : IFanControlProvider, ICoolingProvi
         var ok = _hub.WriteFanSpeed(index, dutyPercent, enabled: true);
         if (!ok)
         {
+            _unsent.Add(channelId);
             ServiceLog.Warn($"[smarthub-cooling] write to {channelId} -> {dutyPercent}% failed");
         }
     }
 
-    private bool IsSoftwareControlled(string id)
+    internal bool IsSoftwareControlled(string id)
     {
         lock (_ctrlLock) return _softwareControlled.Contains(id);
     }

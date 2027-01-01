@@ -71,19 +71,69 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
     private const byte DefaultStaticSpeedPercent = 50;
 
     /// <summary>
+    /// Non-software mode the user picked (cooling-mode / firmware-control
+    /// routes); the cooling provider swallows duty writes while it is set. A
+    /// hand-back on release never sets it, so a released hub takes the next
+    /// assignment.
+    /// </summary>
+    public byte? PinnedCoolingMode
+    {
+        get
+        {
+            var v = Volatile.Read(ref _pinnedCoolingMode);
+            return v < 0 ? null : (byte)v;
+        }
+    }
+
+    // -1 = no pin. Written under _exchangeLock together with DesiredCoolingMode.
+    private int _pinnedCoolingMode = -1;
+
+    /// <summary>Ends a user pin without a mode write.</summary>
+    public void ClearCoolingModePin() => Volatile.Write(ref _pinnedCoolingMode, -1);
+
+    /// <summary>
+    /// Latch and send Software mode unless the user pinned another mode. Check,
+    /// latch and send share the exchange lock with <see cref="SetDesiredCoolingMode"/>,
+    /// so this mode frame cannot land after a concurrent pin's. False, with the
+    /// pinned mode, when pinned.
+    /// </summary>
+    public bool LatchSoftwareModeUnlessPinned(out byte pinnedMode)
+    {
+        lock (_exchangeLock)
+        {
+            if (PinnedCoolingMode is byte pm)
+            {
+                pinnedMode = pm;
+                return false;
+            }
+            pinnedMode = 0;
+            SetDesiredCoolingMode(Np50Protocol.ModeSoftware);
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Set the persistent desired cooling mode (and, for Static mode, the
     /// fan setpoint to drive). Heartbeat enforces the mode on drift.
     /// </summary>
-    public void SetDesiredCoolingMode(byte? mode, byte? staticSpeedPercent = null)
+    public void SetDesiredCoolingMode(byte? mode, byte? staticSpeedPercent = null, bool pin = false)
     {
-        DesiredCoolingMode = mode;
-        // Leaving software control: a held legacy duty must not be re-sent.
-        if (mode != Np50Protocol.ModeSoftware) ClearDesiredLegacyDuty();
-        if (staticSpeedPercent is byte sp)
+        lock (_exchangeLock)
         {
-            DesiredStaticSpeedPercent = (byte)Math.Clamp((int)sp, 0, 100);
+            DesiredCoolingMode = mode;
+            if (pin)
+            {
+                Volatile.Write(ref _pinnedCoolingMode,
+                    mode is byte pm && pm != Np50Protocol.ModeSoftware ? pm : -1);
+            }
+            // Leaving software control: a held legacy duty must not be re-sent.
+            if (mode != Np50Protocol.ModeSoftware) ClearDesiredLegacyDuty();
+            if (staticSpeedPercent is byte sp)
+            {
+                DesiredStaticSpeedPercent = (byte)Math.Clamp((int)sp, 0, 100);
+            }
+            if (mode is byte m) SetCoolingMode(m);
         }
-        if (mode is byte m) SetCoolingMode(m);
     }
 
     /// <summary>
@@ -95,17 +145,17 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
     /// EEPROM defaults first so the live mode matches what the user configured.
     /// Returns false when the hub is unreachable or the EEPROM read fails.
     /// </summary>
-    public bool ApplyFirmwareStandaloneMode()
+    public bool ApplyFirmwareStandaloneMode(bool pin = false)
     {
         var defaults = GetFirmwareDefaults();
         if (defaults is not { } d) return false;
         if (d.DefaultMode == Np50Protocol.DefaultModeMotherboard)
         {
-            SetDesiredCoolingMode(Np50Protocol.ModeMotherboard);
+            SetDesiredCoolingMode(Np50Protocol.ModeMotherboard, pin: pin);
         }
         else
         {
-            SetDesiredCoolingMode(Np50Protocol.ModeStatic, d.StaticFanPercent);
+            SetDesiredCoolingMode(Np50Protocol.ModeStatic, d.StaticFanPercent, pin);
         }
         return true;
     }
@@ -303,6 +353,15 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
         var reported = State.HubInfo.CoolingMode;
         if (reported == "Software" || reported == "Unknown") return false;
         return Clock() - Volatile.Read(ref _lastModeSendMs) >= ModeResendMinMs;
+    }
+
+    /// <summary>Heartbeat drift repair: re-sends <paramref name="mode"/> only if it is still the desired mode.</summary>
+    public bool ReassertCoolingModeIfStill(byte mode)
+    {
+        lock (_exchangeLock)
+        {
+            return DesiredCoolingMode == mode && SetCoolingMode(mode);
+        }
     }
 
     public bool SetCoolingMode(byte mode)

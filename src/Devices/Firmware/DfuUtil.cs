@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -40,18 +41,46 @@ public sealed class DfuUtil
         _exePath = exePath ?? throw new ArgumentNullException(nameof(exePath));
     }
 
-    /// <summary>Resolve the bundled dfu-util next to the service binary (Windows), else rely on PATH.</summary>
+    /// <summary>Resolve the bundled dfu-util next to the service binary (Windows, Linux), else rely on PATH.</summary>
     public static string ResolveDefaultPath()
     {
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             return Path.Combine(AppContext.BaseDirectory, "tools", "dfu-util", "dfu-util.exe");
-        // Linux/macOS: packaged or on PATH.
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        {
+            var bundled = Path.Combine(AppContext.BaseDirectory, "tools", "dfu-util", "dfu-util");
+            if (IsRunnable(bundled, null))
+                return bundled;
+        }
+
         return "dfu-util";
     }
 
-    public bool BinaryExists => _exePath == "dfu-util" || File.Exists(_exePath);
+    /// <summary>Error shown when a flash is refused because <see cref="BinaryExists"/> is false.</summary>
+    public const string MissingError = "dfu-util was not found, so firmware cannot be updated. Install dfu-util and try again.";
+
+    /// <summary>True when the binary can be started; a bare name is looked up on PATH on every call.</summary>
+    public bool BinaryExists => IsRunnable(_exePath, Environment.GetEnvironmentVariable("PATH"));
+
+    internal static bool IsRunnable(string exePath, string? pathVar)
+    {
+        if (Path.GetFileName(exePath) != exePath) return IsExecutableFile(exePath);
+        return (pathVar ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Any(dir => IsExecutableFile(Path.Combine(dir, exePath)));
+    }
+
+    private static bool IsExecutableFile(string path)
+    {
+        if (!File.Exists(path)) return false;
+        if (OperatingSystem.IsWindows()) return true;
+        const UnixFileMode anyExecute = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
+        return (File.GetUnixFileMode(path) & anyExecute) != 0;
+    }
 
     // ── Argument builders (pure, unit-tested) ──
+
+    /// <summary><c>-V</c>: print the version and exit 0, before any USB access.</summary>
+    public static string[] VersionArgs() => new[] { "-V" };
 
     /// <summary><c>-l</c>: list attached DFU devices.</summary>
     public static string[] ListArgs() => new[] { "-l" };
@@ -90,6 +119,24 @@ public sealed class DfuUtil
     }
 
     // ── Execution ──
+
+    /// <summary>
+    /// Run <c>-V</c>, then <c>-l</c>, which also starts libusb and exits 0 with no device attached.
+    /// Returns null when both start and exit 0, else the reason.
+    /// </summary>
+    public async Task<string?> ProbeAsync(CancellationToken ct)
+    {
+        try
+        {
+            var r = await RunAsync(VersionArgs(), TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+            if (r.Success) r = await ListAsync(ct).ConfigureAwait(false);
+            return r.Success ? null : $"exit code {r.ExitCode} {TailLines(r.Output, 2)}".TrimEnd();
+        }
+        catch (Win32Exception ex)
+        {
+            return ex.Message;
+        }
+    }
 
     public Task<DfuUtilResult> ListAsync(CancellationToken ct) => RunAsync(ListArgs(), TimeSpan.FromSeconds(15), ct);
 

@@ -1,11 +1,29 @@
 using System;
 using System.Collections.Generic;
+using Nexus.Service.Cooling;
+using Nexus.Service.Devices;
+using Nexus.Service.Devices.Handlers;
 using Nexus.Service.Peripherals.CorsairLink;
 
 namespace Nexus.Service.Tests.CorsairLink;
 
 public class CorsairLinkProtocolTests
 {
+    [Fact]
+    public void Only_a_link_hub_claims_the_docked_duo()
+    {
+        var handler = new CorsairLinkHandler(new CorsairLinkHubs());
+        Assert.True(handler.IsConnected(new[] { new UsbDeviceEntry { VendorId = 0x1B1C, ProductId = 0x0C3F } }));
+        Assert.False(handler.IsConnected(new[] { new UsbDeviceEntry { VendorId = 0x1B1C, ProductId = 0x0C56 } }));
+        var child = CorsairLinkModels.Lookup(27, 0);
+        Assert.Equal("iCUE Commander Duo", child.Name);
+        Assert.Equal(CorsairLinkClass.Adapter, child.Class);
+        Assert.True(child.HasSpeed && child.HasTemperature);
+        Assert.Equal(0, child.LedCount);
+        Assert.False(CommanderCoreCoolingProvider.IsCommanderCoreName(child.Name));
+        Assert.False(CommanderCoreCoolingProvider.IsCommanderCoreId("corsair:hub:ch1:temp"));
+    }
+
     [Fact]
     public void Constants_match_known_values()
     {

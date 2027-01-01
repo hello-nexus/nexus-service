@@ -247,19 +247,18 @@ public static class NexusServiceCollectionExtensions
         // without a rebuild. Empty until the broker (Phase 2) registers one.
         services.AddSingleton<PluginProviderRegistry>();
         services.AddSingleton<StubCoolingProvider>();
-        // Pick the motherboard-side provider per platform, registered under
-        // the concrete type. The public IFanControlProvider / ICoolingProvider
-        // bindings below resolve to CompositeFanControlProvider so the curve
-        // engine and routes see motherboard + NP50 channels through one shape.
-#if WINDOWS
-        services.AddSingleton<WindowsFanControlProvider>();
-        // Windows only: Linux keeps its liquidctl path for this family.
         services.AddSingleton<Nexus.Service.Cooling.CommanderCoreCoolingProvider>(sp => new Nexus.Service.Cooling.CommanderCoreCoolingProvider(
             new Nexus.Service.Cooling.RgbBridgeCommanderCoreSource(() => sp.GetRequiredService<Nexus.Service.Lighting.Rgb.RgbBridge>()),
             sp.GetRequiredService<Nexus.Service.Lighting.Rgb.IRgbController>() as Nexus.Service.Lighting.Rgb.INexusCoolingTransport
                 ?? new Nexus.Service.Lighting.Rgb.NoNexusCoolingTransport(),
             sp.GetRequiredService<IConfigStore>()));
         services.AddHostedService<Nexus.Service.Cooling.CommanderCoreCoolingWorker>();
+        // Pick the motherboard-side provider per platform, registered under
+        // the concrete type. The public IFanControlProvider / ICoolingProvider
+        // bindings below resolve to CompositeFanControlProvider so the curve
+        // engine and routes see motherboard + NP50 channels through one shape.
+#if WINDOWS
+        services.AddSingleton<WindowsFanControlProvider>();
         services.AddSingleton<IFanControlProvider>(sp => new CompositeFanControlProvider(
             sp.GetRequiredService<WindowsFanControlProvider>(),
             sp.GetRequiredService<Np50CoolingProvider>(),
@@ -331,6 +330,8 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<PluginProviderRegistry>(),
             sp.GetRequiredService<IConfigStore>(),
             new CompositeFanControlProvider.FanSource(
+                Nexus.Service.Cooling.CommanderCoreCoolingProvider.IsCommanderCoreId, sp.GetRequiredService<Nexus.Service.Cooling.CommanderCoreCoolingProvider>()),
+            new CompositeFanControlProvider.FanSource(
                 SmartHubCoolingProvider.IsSmartHubId, sp.GetRequiredService<SmartHubCoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
                 QSeriesCoolerCoolingProvider.IsQSeriesId, sp.GetRequiredService<QSeriesCoolerCoolingProvider>()),
@@ -372,7 +373,8 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton(sp => new LinuxLiquidctlProvider(
             sp.GetRequiredService<IConfigStore>(),
             sp.GetRequiredService<Nexus.Service.Lighting.Rgb.RgbBridge>(),
-            sp.GetRequiredService<Nexus.Service.Peripherals.Nzxt.KrakenHub>()));
+            sp.GetRequiredService<Nexus.Service.Peripherals.Nzxt.KrakenHub>(),
+            sp.GetRequiredService<Nexus.Service.Devices.Detection.HardwarePresence>()));
         services.AddSingleton<LinuxNvidiaFanProvider>();
         services.AddSingleton<IFanControlProvider>(sp => new CompositeFanControlProvider(
             sp.GetRequiredService<LinuxFanControlProvider>(),
@@ -386,6 +388,8 @@ public static class NexusServiceCollectionExtensions
                 QSeriesCoolerCoolingProvider.IsQSeriesId, sp.GetRequiredService<QSeriesCoolerCoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
                 LinuxLiquidctlProvider.IsLiquidctlId, sp.GetRequiredService<LinuxLiquidctlProvider>()),
+            new CompositeFanControlProvider.FanSource(
+                Nexus.Service.Cooling.CommanderCoreCoolingProvider.IsCommanderCoreId, sp.GetRequiredService<Nexus.Service.Cooling.CommanderCoreCoolingProvider>()),
             new CompositeFanControlProvider.FanSource(
                 LinuxNvidiaFanProvider.IsNvidiaId, sp.GetRequiredService<LinuxNvidiaFanProvider>()),
             new CompositeFanControlProvider.FanSource(
@@ -814,6 +818,7 @@ public static class NexusServiceCollectionExtensions
 
         if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() || OperatingSystem.IsLinux())
         {
+            services.AddSingleton(Nexus.Service.Sensors.RamBusState.Shared);
             services.AddSingleton<Nexus.Service.Lighting.Rgb.OpenRgbProcessManager>();
             services.AddSingleton<Nexus.Service.Lighting.Rgb.IRgbController>(sp =>
                 new Nexus.Service.Lighting.Rgb.OpenRgbController(
@@ -1026,10 +1031,12 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Lighting.SmartHubLightingFrameWriter>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Lighting.SmartHubLightingFrameWriter>());
 
-        // Nollie: multi-channel ARGB controllers driven natively over HID.
-        // Several attach at once, so the hub holds a set. Channels are always
-        // resizable - the protocol reports no LED count.
+        // Nollie: multi-channel ARGB controllers driven natively over HID, or
+        // over the CDC serial port on NollieOS 3 firmware. Several attach at
+        // once, so the hub holds a set. Channels are always resizable - the
+        // protocol reports no LED count.
         services.AddSingleton<Nexus.Service.Peripherals.Nollie.NollieHub>();
+        services.AddSingleton<Nexus.Service.Peripherals.Nollie.INollieSerialPorts, Nexus.Service.Peripherals.Nollie.NollieSerialPorts>();
         services.AddSingleton<Nexus.Service.Lighting.NollieLightingDeviceProvider>();
         services.AddSingleton<Nexus.Service.Lighting.ILightingFrameContributor>(
             sp => sp.GetRequiredService<Nexus.Service.Lighting.NollieLightingDeviceProvider>());
@@ -1420,6 +1427,8 @@ public static class NexusServiceCollectionExtensions
             hub.FlexLcd = () => Nexus.Service.Routes.Slv3FlexLcdRoutes.BuildFrame(
                 store,
                 kind => Nexus.Service.Sensors.SummarySensors.Value(sp.GetRequiredService<Nexus.Service.Sensors.ISensorProvider>(), kind));
+            var controlGate = sp.GetRequiredService<Nexus.Service.Devices.DeviceControlGate>();
+            hub.FlexScreensControlled = () => controlGate.IsEnabled(Nexus.Service.Peripherals.LianLiFlex.FlexScreens.Handler);
             if (sp.GetService<Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowState>() is { } aioFollow)
             {
                 hub.ScheduleScale = (mac, slider) =>
@@ -1449,6 +1458,7 @@ public static class NexusServiceCollectionExtensions
             var usbAio = new Lazy<Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio?>(
                 () => sp.GetService<Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio>());
             hub.UsbAioMac = () => usbAio.Value?.Params?.Mac;
+            hub.UsbAioWriting = () => usbAio.Value?.IsWriting ?? false;
             var streamedStore = sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelStore>();
             var streamedPanels = new Lazy<Nexus.Service.Panel.Streams.StreamedPanelCoordinator?>(
                 () => sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>());
@@ -1747,8 +1757,10 @@ public static class NexusServiceCollectionExtensions
             new Nexus.Service.Peripherals.BulkPanels.TrofeoVisionPanelDriver(),
             new Nexus.Service.Peripherals.BulkPanels.RyujinPanelDriver(),
             new Nexus.Service.Peripherals.BulkPanels.UniversalScreen88Driver(),
+            new Nexus.Service.Peripherals.BulkPanels.UniversalScreen88Driver(Nexus.Service.Peripherals.BulkPanels.UniversalScreenModel.Screen92),
             new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.GlacierMatrix),
             new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.MaxE87),
+            new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.Lmk100),
             new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.Arc),
             new Nexus.Service.Peripherals.BulkPanels.HydroShift2LcdDriver(),
             new Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver(),
@@ -2085,7 +2097,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Devices.Firmware.IDfuFlashTarget>(sp =>
             sp.GetRequiredService<Nexus.Service.Peripherals.Hyte.Np50.Np50Hub>());
         services.AddSingleton<Nexus.Service.Devices.Firmware.IDfuFlashTarget>(sp =>
-            sp.GetRequiredService<Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub>());
+            sp.GetRequiredService<Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHub>());
         services.AddSingleton<Nexus.Service.Devices.Firmware.IDfuFlashTarget>(sp =>
             sp.GetRequiredService<Nexus.Service.Peripherals.Hyte.SmartHub.SmartHubHub>());
         services.AddSingleton<Nexus.Service.Devices.Firmware.IDfuFlashTarget>(sp =>
@@ -2127,23 +2139,23 @@ public static class NexusServiceCollectionExtensions
         // by the NP50 binding - instead the hub factory below constructs
         // the MiniHub-specific discovery inline). Transport factory reuses
         // the generic serial-port wrapper since it's product-agnostic.
-        services.AddSingleton<Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub>(sp =>
+        services.AddSingleton<Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHub>(sp =>
         {
             Nexus.Service.Peripherals.Hyte.Np50.INp50PortDiscovery discovery;
 #if WINDOWS
-            discovery = new Nexus.Service.Peripherals.Hyte.MiniHub.WindowsMiniHubPortDiscovery();
+            discovery = new Nexus.Service.Peripherals.Ibp.MiniHub.WindowsMiniHubPortDiscovery();
 #elif LINUX
-            discovery = new Nexus.Service.Peripherals.Hyte.MiniHub.LinuxMiniHubPortDiscovery();
+            discovery = new Nexus.Service.Peripherals.Ibp.MiniHub.LinuxMiniHubPortDiscovery();
 #else
-            discovery = new Nexus.Service.Peripherals.Hyte.MiniHub.StubMiniHubPortDiscovery();
+            discovery = new Nexus.Service.Peripherals.Ibp.MiniHub.StubMiniHubPortDiscovery();
 #endif
-            return new Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub(
+            return new Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHub(
                 discovery,
                 port => new Nexus.Service.Peripherals.Hyte.Np50.Np50SerialTransport(port.PortName, port.Serial));
         });
-        services.AddSingleton<Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHeartbeatWorker>();
+        services.AddSingleton<Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHeartbeatWorker>();
         services.AddHostedService(sp =>
-            sp.GetRequiredService<Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHeartbeatWorker>());
+            sp.GetRequiredService<Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHeartbeatWorker>());
 
         // Smart Hub: ARGB + PWM-fan hub. Own port-discovery instance (the
         // INp50PortDiscovery binding is already taken by NP50), constructed
@@ -2258,20 +2270,24 @@ public static class NexusServiceCollectionExtensions
         });
         services.AddSingleton<Nexus.Service.Devices.Detection.IUsbEnumerator>(sp =>
             sp.GetRequiredService<Nexus.Service.Devices.Detection.CachingUsbEnumerator>());
+        services.AddSingleton<Nexus.Service.Devices.Detection.IUsbDeviceStrings, Nexus.Service.Devices.Detection.WindowsUsbDeviceStrings>();
         services.AddHostedService(sp =>
             new Nexus.Service.Devices.Detection.UsbDeviceChangeNotifier(
                 sp.GetRequiredService<Nexus.Service.Devices.Detection.CachingUsbEnumerator>()));
 #elif MACOS
+        services.AddSingleton<Nexus.Service.Devices.Detection.IUsbDeviceStrings>(Nexus.Service.Devices.Detection.EntryUsbDeviceStrings.Instance);
         services.AddSingleton<Nexus.Service.Devices.Detection.MacUsbEnumerator>();
         services.AddSingleton<Nexus.Service.Devices.Detection.IUsbEnumerator>(sp =>
             new Nexus.Service.Devices.Detection.CachingUsbEnumerator(
                 sp.GetRequiredService<Nexus.Service.Devices.Detection.MacUsbEnumerator>()));
 #elif LINUX
+        services.AddSingleton<Nexus.Service.Devices.Detection.IUsbDeviceStrings>(Nexus.Service.Devices.Detection.EntryUsbDeviceStrings.Instance);
         services.AddSingleton<Nexus.Service.Devices.Detection.LinuxUsbEnumerator>();
         services.AddSingleton<Nexus.Service.Devices.Detection.IUsbEnumerator>(sp =>
             new Nexus.Service.Devices.Detection.CachingUsbEnumerator(
                 sp.GetRequiredService<Nexus.Service.Devices.Detection.LinuxUsbEnumerator>()));
 #else
+        services.AddSingleton<Nexus.Service.Devices.Detection.IUsbDeviceStrings>(Nexus.Service.Devices.Detection.EntryUsbDeviceStrings.Instance);
         services.AddSingleton<Nexus.Service.Devices.Detection.StubUsbEnumerator>();
         services.AddSingleton<Nexus.Service.Devices.Detection.IUsbEnumerator>(sp =>
             new Nexus.Service.Devices.Detection.CachingUsbEnumerator(
@@ -2290,7 +2306,7 @@ public static class NexusServiceCollectionExtensions
     }
 
     /// <summary>
-    /// The 8.8's mounting lives on the panel record its stream session minted, keyed by the
+    /// The glass's mounting lives on the panel record its stream session minted, keyed by the
     /// driver's handler id since the glass has no HID serial. A read that throws keeps the last
     /// answer: the worker would otherwise release the glass and reboot it.
     /// </summary>
@@ -2304,7 +2320,7 @@ public static class NexusServiceCollectionExtensions
         {
             try
             {
-                recordId ??= streams.Load().TryGetValue(Nexus.Service.Peripherals.BulkPanels.UniversalScreen88Driver.Id, out var rec)
+                recordId ??= streams.Load().TryGetValue(driver.HandlerId, out var rec)
                     ? rec.PanelDeviceId
                     : null;
                 var record = recordId is null ? null : registry.Get(recordId);

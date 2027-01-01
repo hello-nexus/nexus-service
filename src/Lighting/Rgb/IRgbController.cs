@@ -67,4 +67,8 @@ public interface IRgbController : IAsyncDisposable
 
     /// <summary>Replace one top-level key of the daemon's live settings (memory only; the next detection reads it). False when not accepted.</summary>
     Task<bool> SetSettingsAsync(string key, string valueJson, CancellationToken ct = default);
+
+    /// <summary>Sends the settings only when <paramref name="stillValid"/> holds once the connection they go out on is fixed, so a value meant for one daemon never reaches the next.</summary>
+    Task<bool> SetSettingsAsync(string key, string valueJson, Func<bool> stillValid, CancellationToken ct = default)
+        => stillValid() ? SetSettingsAsync(key, valueJson, ct) : Task.FromResult(false);
 }

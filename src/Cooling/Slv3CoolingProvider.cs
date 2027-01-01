@@ -90,7 +90,7 @@ public sealed class Slv3CoolingProvider : IFanControlProvider, ICoolingProvider
                     {
                         Id = FansId(fan.Mac),
                         Name = FansName,
-                        DutyPercent = fansDuty ?? _hub.State.MotherboardPwmPercent ?? 0,
+                        DutyPercent = fansDuty ?? PortDutyPercent(fan, 0),
                         Rpm = RadiatorRpm(fan),
                         Mode = fansDuty is null ? FanModes.Auto : FanModes.Manual,
                         MinDuty = Slv3Protocol.HydroShiftFanMinDuty,
@@ -114,7 +114,8 @@ public sealed class Slv3CoolingProvider : IFanControlProvider, ICoolingProvider
                     Name = $"Wireless Fan {port + 1}",
                     DutyPercent = PortDutyPercent(fan, port),
                     Rpm = PortRpm(fan, port),
-                    Mode = PortPwm(fan, port) == Slv3Protocol.PwmFollowMotherboard ? FanModes.Auto : FanModes.Manual,
+                    // A port with no Nexus duty can still run a fixed one; its duty shows that, the mode shows Nexus is not driving it.
+                    Mode = _hub.GetPortDuty(fan.Mac, port) is null || PortPwm(fan, port) == Slv3Protocol.PwmFollowMotherboard ? FanModes.Auto : FanModes.Manual,
                     MinDuty = minDuty,
                     RpmUnavailable = rpmUnavailable,
                     DeviceId = DeviceId(fan.Mac),
@@ -176,7 +177,7 @@ public sealed class Slv3CoolingProvider : IFanControlProvider, ICoolingProvider
     public void DriveFanSpeed(string channelId, int dutyPercent) =>
         ApplyWrite(channelId, Math.Clamp(dutyPercent, 0, 100));
 
-    // A cleared port target makes the hub send the follow-motherboard PWM byte again; the AIO pump is left out.
+    // A cleared port target goes back to the header, or to a safe duty with no header signal; the AIO pump is left out.
     public bool ReleaseRestoresHardwareControl(string channelId) =>
         TryParsePort(channelId, out _, out _) || TryParseSuffixed(channelId, FansSuffix, out _);
 
@@ -245,7 +246,7 @@ public sealed class Slv3CoolingProvider : IFanControlProvider, ICoolingProvider
     // Shutdown hand-back. A measured header duty of 0 cannot tell a missing cable from a real 0, and a
     // receiver with no header signal stops a port on the follow-motherboard byte, so ports Nexus drives
     // go back to the header only when it measures above zero; otherwise they keep the last duty (a bind
-    // frame holds it without keepalives). A port with no target already follows the board. The AIO pump is released as usual.
+    // frame holds it without keepalives). A port with no target is left as it is. The AIO pump is released as usual.
     public void ReleaseAllKeepingDrivenPorts()
     {
         if (!_hub.IsConnected) return;
@@ -361,7 +362,7 @@ public sealed class Slv3CoolingProvider : IFanControlProvider, ICoolingProvider
                         Name = FansName,
                         Type = "Fan",
                         Rpm = RadiatorRpm(fan),
-                        Pwm = _hub.GetPortDuty(fan.Mac, 0) ?? _hub.State.MotherboardPwmPercent ?? 0,
+                        Pwm = _hub.GetPortDuty(fan.Mac, 0) ?? PortDutyPercent(fan, 0),
                     });
                 }
                 continue;

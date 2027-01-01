@@ -7,6 +7,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Nexus.Service.Models.Conflicts;
 using Nexus.Service.Persistence;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Conflicts;
 
@@ -65,6 +66,7 @@ public sealed class ConflictStartupShutdown : IHostedService
     private readonly Func<long> _clockMs;
     private readonly Nexus.Service.Lifecycle.FeatureGates _gates;
     private readonly Func<WindowsDynamicLightingState?> _dynamicLightingOff;
+    private readonly SmbusKillGate _smbusKillGate;
     private readonly CancellationTokenSource _stopping = new();
 
     // id:pid pairs already ended (or tried) and still detected, so a kill that
@@ -82,7 +84,7 @@ public sealed class ConflictStartupShutdown : IHostedService
     public ConflictStartupShutdown(
         IConfigStore store, IConflictDetector watcher, ILogger<ConflictStartupShutdown> log,
         Nexus.Service.Lifecycle.FeatureGates? gates = null, ConflictGracefulEnd? gracefulEnd = null)
-        : this(store, watcher, log, (gracefulEnd ?? new ConflictGracefulEnd(null)).End, ConflictKiller.AnyProcessRunning, null, gates, null)
+        : this(store, watcher, log, (gracefulEnd ?? new ConflictGracefulEnd(null)).End, ConflictKiller.AnyProcessRunning, null, gates, null, smbusKillGate: SmbusKillGate.Shared)
     {
     }
 
@@ -95,8 +97,11 @@ public sealed class ConflictStartupShutdown : IHostedService
         Func<long>? clockMs = null,
         Nexus.Service.Lifecycle.FeatureGates? gates = null,
         Func<WindowsDynamicLightingState?>? dynamicLightingOff = null,
-        Func<ConflictAppDefinition, bool>? backOffRunning = null)
+        Func<ConflictAppDefinition, bool>? backOffRunning = null,
+        SmbusKillGate? smbusKillGate = null)
     {
+        // A gate of its own unless one is given: stopping latches it, and only the service's instance may latch the shared one.
+        _smbusKillGate = smbusKillGate ?? new SmbusKillGate();
         _backOffRunning = backOffRunning ?? (def => ConflictKiller.AnyBackOffOnlyRunning(def, ConflictSignerGate.Default));
         _dynamicLightingOff = dynamicLightingOff ?? DefaultDynamicLightingOff;
         _gates = gates ?? Nexus.Service.Lifecycle.FeatureGates.AllEnabled;
@@ -137,6 +142,30 @@ public sealed class ConflictStartupShutdown : IHostedService
         && settings.FeaturesOnboardingCompleted
         && settings.LightingOnboardingCompleted;
 
+    /// <summary>
+    /// The boot waits only for an SMBus app that is ended at once. One asked to close first is awaited for longer than
+    /// the hold lasts, so holding for it would delay sensors and lighting without ending it any sooner.
+    /// </summary>
+    private static bool HoldsBoot(ConflictAppDefinition def) => def.UsesSmbus && def.GracefulProcessNames.Length == 0;
+
+    /// <summary>
+    /// True when a running app that uses the SMBus is one the startup sweep ends. Reads the process list itself rather
+    /// than the watcher, so the boot check never waits behind the watcher's scan.
+    /// </summary>
+    internal static bool HasStartupSmbusTarget(
+        NexusSettings settings,
+        IReadOnlyDictionary<string, List<(int Pid, string? Path)>> running,
+        ConflictSignerGate signers)
+    {
+        var sweep = SweepAllowed(settings);
+        var excluded = new HashSet<string>(settings.Ui.ConflictAutoKillExclusions, StringComparer.OrdinalIgnoreCase);
+        return ConflictAppCatalog.All.Any(def =>
+            HoldsBoot(def)
+            && (def.AlwaysEnded || (sweep && !excluded.Contains(def.Id)))
+            && def.ProcessNames.Any(name =>
+                running.TryGetValue(name, out var hits) && hits.Any(hit => signers.Matches(def, hit.Pid, hit.Path))));
+    }
+
     public Task StartAsync(CancellationToken cancellationToken)
     {
 #if WINDOWS
@@ -152,9 +181,13 @@ public sealed class ConflictStartupShutdown : IHostedService
             {
                 var sweep = _sweepWindow && SweepAllowed(_store.Load());
                 if (sweep) TurnOffWindowsDynamicLighting("start");
-                EndRunningApps(sweep);
+                EndRunningApps(sweep, onSmbusTargetsDone: _smbusKillGate.ReleaseStartup);
             }
             catch (Exception ex) { _log.LogWarning(ex, "Startup conflict shutdown swept nothing; enumeration failed."); }
+            finally
+            {
+                _smbusKillGate.ReleaseStartup();
+            }
             await WatchLaunchKillWindowAsync().ConfigureAwait(false);
         }, CancellationToken.None);
         _ = EndOnLaunchAsync();
@@ -226,14 +259,14 @@ public sealed class ConflictStartupShutdown : IHostedService
     }
 
     /// <summary>Ends every detected app not on the whitelist (only <see cref="ConflictAppDefinition.AlwaysEnded"/> ones without <paramref name="sweep"/>) and not already tried under its current pid, then raises <see cref="AppsTerminated"/> for the ones confirmed gone.</summary>
-    internal void EndRunningApps(bool sweep = true, bool throttleNotice = false)
+    internal void EndRunningApps(bool sweep = true, bool throttleNotice = false, Action? onSmbusTargetsDone = null)
     {
         // The targets are picked under the lock; the ends run outside it, so a graceful wait
         // does not hold up the other tick. A pid already in _attempted is never picked twice.
         List<ConflictAppDefinition> targets;
         lock (_attempted) targets = PickTargetsLocked(sweep, throttleNotice);
         if (targets.Count == 0) return;
-        EndTargets(targets, throttleNotice);
+        EndTargets(targets, throttleNotice, onSmbusTargetsDone);
     }
 
     private List<ConflictAppDefinition> PickTargetsLocked(bool sweep, bool throttleNotice)
@@ -278,19 +311,29 @@ public sealed class ConflictStartupShutdown : IHostedService
             try { AppSurvived?.Invoke(app); }
             catch (Exception ex) { _log.LogWarning(ex, "Conflict survivor notification failed."); }
         }
-        // Apps that end at once go first, so one that waits for a graceful close does not delay them.
-        return targets.OrderBy(d => d.GracefulProcessNames.Length > 0 ? 1 : 0).ToList();
+        // Apps that end at once go first, so one that waits for a graceful close does not delay them; among those,
+        // SMBus apps lead, so the sensor open waiting on them is released early.
+        return targets
+            .OrderBy(d => d.GracefulProcessNames.Length > 0 ? 1 : 0)
+            .ThenBy(d => d.UsesSmbus ? 0 : 1)
+            .ToList();
     }
 
-    private void EndTargets(List<ConflictAppDefinition> targets, bool throttleNotice)
+    private void EndTargets(List<ConflictAppDefinition> targets, bool throttleNotice, Action? onSmbusTargetsDone)
     {
-        foreach (var def in targets)
+        var lastSmbus = targets.FindLastIndex(HoldsBoot);
+        if (lastSmbus < 0) onSmbusTargetsDone?.Invoke();
+        for (var i = 0; i < targets.Count; i++)
         {
+            var def = targets[i];
             try { _kill(def); }
             catch (Exception ex)
             {
                 _log.LogWarning(ex, "Conflict shutdown failed for {App}; leaving it running.", def.DisplayName);
             }
+            // Noted before the release, so the waiters read the longer reclaim wait.
+            if (def.UsesSmbus && onSmbusTargetsDone is not null) _smbusKillGate.NoteStartupKill();
+            if (i == lastSmbus) onSmbusTargetsDone?.Invoke();
         }
 
         var killed = new List<string>();
@@ -394,6 +437,9 @@ public sealed class ConflictStartupShutdown : IHostedService
 #if WINDOWS
         Nexus.Service.Lifecycle.WindowsServiceHost.SessionLogon -= OnSessionLogon;
 #endif
+        _smbusKillGate.BeginShutdown();
+        _smbusKillGate.WaitForMutexRelease();
+        _smbusKillGate.ReleaseStartup();
         _stopping.Cancel();
         return Task.CompletedTask;
     }

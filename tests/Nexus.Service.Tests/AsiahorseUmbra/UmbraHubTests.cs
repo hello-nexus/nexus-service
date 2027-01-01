@@ -9,10 +9,11 @@ namespace Nexus.Service.Tests.AsiahorseUmbra;
 
 public class UmbraHubTests
 {
-    private static (UmbraHub hub, UmbraDeviceFake fake) Connected(bool leadingReportId = false)
+    private static (UmbraHub hub, UmbraDeviceFake fake) Connected(bool leadingReportId = false,
+        int productId = UmbraProtocol.ProductIdV2, int leds = 6)
     {
-        var fake = new UmbraDeviceFake(leadingReportId);
-        fake.Ports[9][0] = 6;
+        var fake = new UmbraDeviceFake(leadingReportId, productId);
+        fake.Ports[9][0] = leds;
         var hub = new UmbraHub();
         hub.Attach(fake);
         Assert.True(hub.Connect());
@@ -154,6 +155,118 @@ public class UmbraHubTests
             Assert.True(hub.PollInfo());
             fake.Gone = true;
             Assert.False(hub.PollInfo());
+        }
+    }
+
+    [Fact]
+    public void V1_skips_disabled_timed_out_and_undecodable_info_polls_and_can_recover_on_the_last_try()
+    {
+        var (hub, fake) = Connected(productId: UmbraProtocol.ProductIdV1, leds: 0);
+        using (hub)
+        {
+            fake.Writes.Clear();
+            Assert.True(hub.PollInfo(lightingEnabled: false, out var changed));
+            Assert.False(changed);
+            fake.InfoReplyOverride = Array.Empty<byte>();
+            Assert.True(hub.PollInfo(lightingEnabled: true, out changed));
+            Assert.False(changed);
+            fake.InfoReplyOverride = UmbraDeviceFake.InfoReply()[..5];
+            Assert.True(hub.PollInfo(lightingEnabled: true, out changed));
+            Assert.False(changed);
+            Assert.All(fake.Writes, w => Assert.Equal(UmbraProtocol.CmdInfo, w[4]));
+
+            fake.InfoReplyOverride = null;
+            fake.Ports[0][0] = 255;
+            for (var i = 0; i < 14; i++)
+            {
+                Assert.True(hub.PollInfo(lightingEnabled: true, out changed));
+                Assert.False(changed);
+            }
+            fake.Ports[1][0] = 12;
+            Assert.True(hub.PollInfo(lightingEnabled: true, out changed));
+            Assert.True(changed);
+            Assert.Equal(12, hub.Snapshot.TotalLeds());
+            Assert.Equal(15, fake.Writes.Count(w => w[4] == UmbraProtocol.CmdReadPorts));
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    [InlineData(UmbraProtocol.FrameLength)]
+    public void Empty_v1_stays_connected_and_stops_retrying_even_when_port_replies_are_missing_or_short(int replyLength)
+    {
+        var (hub, fake) = Connected(productId: UmbraProtocol.ProductIdV1, leds: 0);
+        using (hub)
+        {
+            fake.Writes.Clear();
+            fake.PortReplyOverride = UmbraDeviceFake.PortReply(fake.Ports)[..replyLength];
+            for (var i = 0; i < 16; i++)
+            {
+                Assert.True(hub.PollInfo(lightingEnabled: true, out var changed));
+                Assert.False(changed);
+            }
+            Assert.Equal(15, fake.Writes.Count(w => w[4] == UmbraProtocol.CmdReadPorts));
+            Assert.All(fake.Writes, w => Assert.True(w[4] is UmbraProtocol.CmdInfo or UmbraProtocol.CmdReadPorts));
+
+            fake.Writes.Clear();
+            fake.BootMemory = false;
+            Assert.True(hub.PollInfo(lightingEnabled: true, out _));
+            Assert.Equal(UmbraProtocol.CmdInfo, Assert.Single(fake.Writes)[4]);
+            Assert.False(hub.Snapshot.BootMemory);
+            Assert.Equal(0, hub.Snapshot.TotalLeds());
+            Assert.True(hub.IsConnected);
+            Assert.Equal(1, hub.ConnectEpoch);
+        }
+    }
+
+    [Theory]
+    [InlineData(UmbraProtocol.ProductIdV2, 0)]
+    [InlineData(UmbraProtocol.ProductIdV1, 6)]
+    public void Polling_skips_ports_for_v2_and_a_v1_with_leds(int productId, int leds)
+    {
+        var (hub, fake) = Connected(productId: productId, leds: leds);
+        using (hub)
+        {
+            fake.Writes.Clear();
+            Assert.True(hub.PollInfo(lightingEnabled: true, out var changed));
+            Assert.False(changed);
+            Assert.Equal(UmbraProtocol.CmdInfo, Assert.Single(fake.Writes)[4]);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_v1_port_read_that_finds_leds_stops_retries_until_reconnect(bool manualRefresh)
+    {
+        var (hub, fake) = Connected(productId: UmbraProtocol.ProductIdV1, leds: 0);
+        using (hub)
+        {
+            fake.Ports[0][0] = 8;
+            if (manualRefresh)
+            {
+                Assert.True(hub.RefreshPorts());
+            }
+            else
+            {
+                Assert.True(hub.PollInfo(lightingEnabled: true, out var changed));
+                Assert.True(changed);
+            }
+            fake.Writes.Clear();
+            fake.Ports[0][0] = 0;
+            Assert.True(hub.PollInfo(lightingEnabled: true, out var portsChanged));
+            Assert.False(portsChanged);
+            Assert.Equal(UmbraProtocol.CmdInfo, Assert.Single(fake.Writes)[4]);
+            Assert.Equal(8, hub.Snapshot.TotalLeds());
+
+            hub.Detach();
+            hub.Attach(fake);
+            Assert.True(hub.Connect());
+            fake.Ports[1][0] = 12;
+            Assert.True(hub.PollInfo(lightingEnabled: true, out portsChanged));
+            Assert.True(portsChanged);
+            Assert.Equal(12, hub.Snapshot.TotalLeds());
         }
     }
 

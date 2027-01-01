@@ -647,13 +647,38 @@ public class ThermalGuardEngineTests
     }
 
     [Fact]
+    public void A_follower_whose_source_is_gone_is_never_released_while_the_guard_is_tripped()
+    {
+        var (engine, fans, store, clock) = Build();
+        fans.Channels.Add(new FanChannel { Id = "f5", Name = "Fan 5" });
+        store.Update(s => s.Cooling.Curves.Add(new CurveDocument
+        {
+            Id = "follow", Name = "follow", Type = "Sync",
+            Sync = new SyncCurveData { SourceChannelId = "f1" },
+            Outputs = { new CurveOutputDocument { Id = "f5", Type = "Fan" } },
+        }));
+        Trip(engine, fans, clock);
+        fans.Channels.RemoveAll(c => c.Id == "f1");
+        store.Update(s => s.Cooling.Curves.RemoveAll(c => c.Id == "c-f1"));
+
+        for (var i = 0; i < 6; i++)
+        {
+            clock[0] += 1000;
+            engine.Tick();
+        }
+
+        Assert.DoesNotContain("f5", fans.Released);
+        Assert.Equal(100, LastDuty(fans, "f5"));
+    }
+
+    [Fact]
     public void ToggleOffMidTrip_ReleasesAnOrphanOutputTheGuardDrove()
     {
         var (engine, fans, store, clock) = Build();
         store.Update(s => s.Cooling.Curves.Add(new CurveDocument
         {
             Id = "orphan", Name = "orphan", Type = "Sync",
-            Sync = new SyncCurveData { SourceChannelId = "absent" },
+            Sync = new SyncCurveData(),
             Outputs = { new CurveOutputDocument { Id = "f5", Type = "Fan" } },
         }));
         fans.Channels.Add(new FanChannel { Id = "f5", Name = "Fan 5" });

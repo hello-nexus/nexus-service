@@ -102,6 +102,8 @@ public sealed class RgbBridge : IDisposable
     private const int MaxLoggedResizeOutcomes = 64;
 
     private readonly OpenRgbProcessManager _proc;
+    private readonly RamBusState _ramBus;
+    private readonly object _ramRescanLock = new();
     private readonly IRgbController _controller;
     private readonly LightingEngine _engine;
     private readonly IConfigStore _store;
@@ -160,6 +162,11 @@ public sealed class RgbBridge : IDisposable
     private long _detectionActivityTicks;
     // 1 between a STARTED seen on this session and its COMPLETE.
     private int _detectionStartedSeen;
+    // 1 from a daemon spawn until a detection pass finishes, or the first pass goes silent past the stall limit.
+    private int _initialDetectionPending;
+    // Spawn or last PROGRESS of that first pass; UtcNow ticks, Interlocked.
+    private long _initialActivityTicks;
+    private int _initialProgressSeen;
     // When the outstanding re-detect was requested; 0 when none or once COMPLETE arrives. UtcNow ticks, Interlocked.
     private long _redetectRequestedTicks;
     // Addresses of the committed list, compared against the cheap poll. Guarded by _lock.
@@ -250,6 +257,7 @@ public sealed class RgbBridge : IDisposable
             System.Collections.Frozen.FrozenDictionary<int, RgbColor[]>.Empty,
             new HashSet<int>(),
             new Dictionary<string, int>(),
+            new Dictionary<string, int>(),
             new Dictionary<int, string>());
 
         public PhysicalState(
@@ -257,12 +265,14 @@ public sealed class RgbBridge : IDisposable
             IReadOnlyDictionary<int, RgbColor[]> buffers,
             IReadOnlySet<int> saveOnly,
             IReadOnlyDictionary<string, int> defaultRatesHz,
+            IReadOnlyDictionary<string, int> rateCeilingsHz,
             IReadOnlyDictionary<int, string> stableIds)
         {
             Devices = devices;
             Buffers = buffers;
             SaveOnly = saveOnly;
             DefaultRatesHz = defaultRatesHz;
+            RateCeilingsHz = rateCeilingsHz;
             StableIds = stableIds;
         }
 
@@ -270,6 +280,7 @@ public sealed class RgbBridge : IDisposable
         public IReadOnlyDictionary<int, RgbColor[]> Buffers { get; }
         public IReadOnlySet<int> SaveOnly { get; }
         public IReadOnlyDictionary<string, int> DefaultRatesHz { get; }
+        public IReadOnlyDictionary<string, int> RateCeilingsHz { get; }
         public IReadOnlyDictionary<int, string> StableIds { get; }
     }
 
@@ -300,6 +311,7 @@ public sealed class RgbBridge : IDisposable
     internal const int EVisionDefaultCapHz = RgbDevice.EVisionDefaultCapHz;
     internal const int DygmaDefaultCapHz = RgbDevice.DygmaDefaultCapHz;
     internal IReadOnlyDictionary<string, int> DefaultRatesHz => _phys.DefaultRatesHz;
+    internal IReadOnlyDictionary<string, int> RateCeilingsHz => _phys.RateCeilingsHz;
     internal bool IsSaveOnlyPhysical(int physIdx) => _phys.SaveOnly.Contains(physIdx);
     // Physical index -> user cap in Hz for devices that have one, rebuilt every frame.
     private readonly Dictionary<int, int> _physCapsHz = new();
@@ -361,9 +373,11 @@ public sealed class RgbBridge : IDisposable
         FeatureGates? gates = null,
         Nexus.Service.Devices.DeviceControlGate? controlGate = null,
         Nexus.Service.Peripherals.Hid.IHidEnumerator? hid = null,
-        Nexus.Service.Lighting.Scene.LightingSceneStore? sceneStore = null)
+        Nexus.Service.Lighting.Scene.LightingSceneStore? sceneStore = null,
+        RamBusState? ramBus = null)
     {
         _proc = proc;
+        _ramBus = ramBus ?? new RamBusState();
         _hid = hid;
         _sceneStore = sceneStore;
         _controller = controller;
@@ -394,8 +408,10 @@ public sealed class RgbBridge : IDisposable
         }
         _controller.DetectionStateChanged += OnDetectionStateChanged;
         _controller.DetectionProgress += OnDetectionProgress;
+        _proc.Spawning += ArmInitialDetection;
         _controller.WriteRejected += OnWriteRejected;
         LhmWalkWatch.Shared.Stalled += OnLhmWalkStalled;
+        _ramBus.Recovered += RescanForRecoveredRamBus;
         _store.OnChanged += OnStoreChangedRestoreOff;
         // Last: the handler runs on the caller's thread and reads this instance.
         if (controlGate is { } gate)
@@ -421,6 +437,23 @@ public sealed class RgbBridge : IDisposable
         {
             ServiceLog.Info($"[rgb-bridge] native driver '{handlerId}' turned {(enabled ? "on" : "off")}: its OpenRGB detector follows");
             Redetect("native-driver-gate", detectorsChanged: true);
+        }
+    }
+
+    /// <summary>
+    /// Re-detects once after a stuck RAM bus recovered. Runs on the recovery and on every poll: one that arrives while
+    /// the daemon is starting, disconnected or detecting stays owed until a poll finds it idle or a new launch covers it.
+    /// </summary>
+    private void RescanForRecoveredRamBus()
+    {
+        lock (_ramRescanLock)
+        {
+            if (!_proc.RamScanOwed || !IsActive || !_controller.IsConnected || DetectionInProgress())
+            {
+                return;
+            }
+            ServiceLog.Info("[rgb-bridge] RAM bus answers again: detecting RAM lighting");
+            Redetect("smbus-recovered", detectorsChanged: true);
         }
     }
 
@@ -560,7 +593,7 @@ public sealed class RgbBridge : IDisposable
             if (Nexus.Service.Lifecycle.PawnIoBootGate.IsArmed)
             {
                 await Nexus.Service.Lifecycle.PawnIoBootGate
-                    .WaitForLhmOpenAsync(LhmEnumerationWait).ConfigureAwait(false);
+                    .WaitForLhmOpenAsync(LhmEnumerationWait + SmbusKillGate.Shared.StartupExtraWait).ConfigureAwait(false);
             }
 
             lock (_lock)
@@ -581,7 +614,7 @@ public sealed class RgbBridge : IDisposable
             MarkDetectionActivity();
 
             _proc.ResetLoaderFailures();
-            _proc.Start();
+            StartDaemon();
 
             _ = Task.Run(EnsureConnectedAsync);
             _ = Task.Run(() => DeviceRefreshLoopAsync(refreshToken));
@@ -649,7 +682,7 @@ public sealed class RgbBridge : IDisposable
     /// Uses what remains of the teardown cap; falls back to an immediate kill only when too little
     /// budget remains for a graceful exit plus its kill tail. Full release runs only when an uninstall
     /// marker is present; normal exits send a drain exit so the daemon hands back Corsair V2 mice
-    /// without releasing other controllers.
+    /// and the K70 Core SE RGB without releasing other controllers.
     /// </summary>
     internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonForShutdownAsync(
         bool osShutdown,
@@ -665,6 +698,9 @@ public sealed class RgbBridge : IDisposable
         var release = deadline is not null && (consumeReleaseMarker ?? DaemonReleaseMarker.TryConsume)();
         return StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: release);
     }
+
+    /// <summary>False while a daemon this service failed to kill may still be running.</summary>
+    internal bool DaemonExitConfirmed => _proc.ExitConfirmed;
 
     /// <summary>
     /// Take the bridge offline: disconnect from the SDK server and stop the
@@ -1224,6 +1260,7 @@ public sealed class RgbBridge : IDisposable
         }
         Volatile.Write(ref _devicesAtResume, known);
         Interlocked.Exchange(ref _resumeTicks, NowTicks());
+        _ramBus.RequestRecheck();
         BounceSubprocess("system-resume");
     }
 
@@ -1232,6 +1269,7 @@ public sealed class RgbBridge : IDisposable
     {
         lock (_lock)
         { ResetWatchdogLocked(); }
+        _ramBus.RequestRecheck();
         Redetect("user-rescan", detectorsChanged: false);
     }
 
@@ -1240,6 +1278,7 @@ public sealed class RgbBridge : IDisposable
     {
         lock (_lock)
         { ResetWatchdogLocked(); }
+        _ramBus.RequestRecheck();
         Redetect("conflict-exit", detectorsChanged: false);
     }
 
@@ -1357,6 +1396,7 @@ public sealed class RgbBridge : IDisposable
             BounceSubprocess(reason, release);
             return;
         }
+        HoldUnfinishedFirstPass();
         if (DetectionInProgress())
         {
             // The daemon skips a rescan while a pass runs, and that pass may have
@@ -1378,6 +1418,7 @@ public sealed class RgbBridge : IDisposable
             }
             _loggedResizeOutcomes.Clear();
         }
+        detectorsChanged |= _proc.RamDetectorsStale;
         ServiceLog.Info($"[rgb-bridge] re-detecting in place ({reason})");
         MarkDetectionActivity();
         Interlocked.Exchange(ref _redetectRequestedTicks, DateTime.UtcNow.Ticks);
@@ -1385,11 +1426,35 @@ public sealed class RgbBridge : IDisposable
         {
             try
             {
+                // Read before the wait: a kill that ends meanwhile must still count as having held this rescan.
+                var held = SmbusKillActive();
+                var gate = WaitForSmbusKillGateAsync();
+                if (held || !gate.IsCompleted)
+                {
+                    await gate.ConfigureAwait(false);
+                    // The OS shutdown check comes first: it also drops the state the lights-off would wait on.
+                    if (!IsActive || RefuseRestartDuringShutdown(reason))
+                    {
+                        return;
+                    }
+                    if (_proc.KillGate.IsStopping)
+                    {
+                        DropPendingDetection();
+                        return;
+                    }
+                    MarkDetectionActivity();
+                    Interlocked.Exchange(ref _redetectRequestedTicks, DateTime.UtcNow.Ticks);
+                }
                 if (detectorsChanged)
                 {
-                    var detectors = _proc.RefreshDetectorOverrides();
-                    if (detectors is null || !await _controller.SetSettingsAsync("Detectors", detectors).ConfigureAwait(false))
+                    var detectors = _proc.RefreshDetectorOverrides(out var launch);
+                    if (detectors is null || !await _controller.SetSettingsAsync("Detectors", detectors, () => _proc.IsCurrentLaunch(launch)).ConfigureAwait(false))
                     {
+                        if (!_proc.IsCurrentLaunch(launch) && _proc.IsRunningAfterPendingStart())
+                        {
+                            ServiceLog.Info($"[rgb-bridge] re-detect ({reason}) dropped: the daemon was relaunched, which applies the detector settings and detects");
+                            return;
+                        }
                         ServiceLog.Warn($"[rgb-bridge] re-detect ({reason}): daemon did not take the detector settings, restarting it");
                         BounceSubprocess(reason, release);
                         return;
@@ -1423,6 +1488,7 @@ public sealed class RgbBridge : IDisposable
     /// </summary>
     private void PinFallbackIds(IReadOnlyList<RgbDevice> devices)
     {
+        SettleSmbusIds(devices);
         var added = OpenRgbPinnedIds.Assign(devices, _store.Load().Devices.OpenRgbPinnedIds);
         if (added.Count == 0)
         {
@@ -1439,6 +1505,24 @@ public sealed class RgbBridge : IDisposable
         });
     }
 
+    private readonly SmbusIdSettlement.Session _smbusIds = new();
+
+    /// <summary>Profile files the Linux i2c id move rewrites; it waits until this is set.</summary>
+    public ProfileManager? Profiles { get; set; }
+
+    private void SettleSmbusIds(IReadOnlyList<RgbDevice> devices)
+    {
+        try
+        {
+            SmbusIdSettlement.Apply(devices, _store, _sceneStore, Profiles, _smbusIds, DetectionInProgress());
+        }
+        catch (Exception ex)
+        {
+            _smbusIds.Failed = true;
+            ServiceLog.Warn($"[openrgb] Linux i2c id move failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
     /// <summary>Whether the OS is going down; replaceable so a test need not flip the process-wide flag.</summary>
     internal Func<bool> OsShuttingDown { get; set; } = () => Lifecycle.HostShutdown.IsOsShutdown;
 
@@ -1450,13 +1534,81 @@ public sealed class RgbBridge : IDisposable
             return false;
         }
         ServiceLog.Info($"[rgb-bridge] {reason} skipped: OS shutting down");
-        // A rescan already requested cannot be retried by the bounce it falls back to,
-        // and no COMPLETE will clear these, so the lights-off must not wait on them.
+        DropPendingDetection();
+        return true;
+    }
+
+    // A rescan or spawn that will not happen gets no COMPLETE to clear these, so the lights-off must not wait on them.
+    // A rescan already requested cannot be retried by the bounce it falls back to either.
+    private void DropPendingDetection()
+    {
         Interlocked.Exchange(ref _redetectRequestedTicks, 0);
         Interlocked.Exchange(ref _detectionActivityTicks, 0);
         Volatile.Write(ref _detectionStartedSeen, 0);
         OpenRgbDetectorMap.EndHold();
-        return true;
+    }
+
+    internal Func<bool> SmbusKillActive { get; set; } = () => SmbusKillGate.Shared.IsActive;
+
+    /// <summary>Waits for an SMBus app's kill to release the mutex before a rescan; replaceable in tests.</summary>
+    internal Func<Task> WaitForSmbusKillGateAsync { get; set; } = () => SmbusKillGate.Shared.WaitIfActiveAsync();
+
+    private void StartDaemon()
+    {
+        var held = SmbusKillActive();
+        // Also armed by the spawn itself; a missing daemon binary spawns nothing.
+        ArmInitialDetection();
+        _proc.Start();
+        if (!held)
+        {
+            return;
+        }
+        // A stop that ended the hold also refused the spawn.
+        if (_proc.KillGate.IsStopping)
+        {
+            DropPendingDetection();
+        }
+        else
+        {
+            // Time spent held back by a kill must not use up the detection quiet window.
+            MarkDetectionActivity();
+        }
+    }
+
+    private void ArmInitialDetection()
+    {
+        Interlocked.Exchange(ref _initialActivityTicks, NowTicks());
+        Volatile.Write(ref _initialProgressSeen, 0);
+        Volatile.Write(ref _initialDetectionPending, 1);
+    }
+
+    // A missed COMPLETE must not leave the first pass open for a later hotplug's PROGRESS to extend.
+    private bool FirstPassStillRunning()
+    {
+        if (Volatile.Read(ref _initialDetectionPending) == 0)
+        {
+            return false;
+        }
+        if (NowTicks() - Interlocked.Read(ref _initialActivityTicks) < DetectionStallLimit.Ticks)
+        {
+            return true;
+        }
+        Volatile.Write(ref _initialDetectionPending, 0);
+        return false;
+    }
+
+    /// <summary>
+    /// A daemon's first pass can start before we connect, so no STARTED is seen and a slow detector outlasts the quiet
+    /// window. A rescan asked for then would be skipped by the daemon, so progress seen within the stall limit holds it
+    /// until COMPLETE. Only a rescan request does this; the device list commits as before.
+    /// </summary>
+    private void HoldUnfinishedFirstPass()
+    {
+        if (FirstPassStillRunning() && Volatile.Read(ref _initialProgressSeen) != 0)
+        {
+            Volatile.Write(ref _detectionStartedSeen, 1);
+            MarkDetectionActivity();
+        }
     }
 
     private void MarkDetectionActivity()
@@ -1490,6 +1642,11 @@ public sealed class RgbBridge : IDisposable
     /// </summary>
     private void OnDetectionProgress()
     {
+        if (FirstPassStillRunning())
+        {
+            Interlocked.Exchange(ref _initialActivityTicks, NowTicks());
+            Volatile.Write(ref _initialProgressSeen, 1);
+        }
         if (DetectionInProgress())
         {
             MarkDetectionActivity();
@@ -1505,6 +1662,7 @@ public sealed class RgbBridge : IDisposable
             return;
         }
         Volatile.Write(ref _detectionStartedSeen, 0);
+        Volatile.Write(ref _initialDetectionPending, 0);
         RaiseDaemonStateReset();
         OpenRgbDetectorMap.EndHold();
         Interlocked.Exchange(ref _detectionActivityTicks, 0);
@@ -1632,7 +1790,7 @@ public sealed class RgbBridge : IDisposable
             catch { }
             await Task.Delay(500).ConfigureAwait(false);
             _proc.ResetLoaderFailures();
-            _proc.Start();
+            StartDaemon();
             // The one deadline that notices a daemon which never lists its devices; the commit or a finished pass disarms it.
             if (Volatile.Read(ref _expectedDevices) > 0)
             {
@@ -1835,7 +1993,8 @@ public sealed class RgbBridge : IDisposable
         // One wait: a released mutex goes to its first waiter, so a holder with gaps would let the daemon's detection in. A timeout means a continuous hold.
         var state = SmbusMutexWait(SelfRestartMutexWindow);
         var walkAtEnd = LhmWalkSummary(WalkWatch);
-        var held = state == "held";
+        // Our own conflict kill holds the mutex for as long as the app takes to die.
+        var held = state == "held" && !SmbusKillActive();
         MutexWaitSummary = $"smbus mutex wait {SelfRestartMutexWindow.TotalSeconds:F1}s: {state} (restart={held}); walk at start: {walkAtStart}; at end: {walkAtEnd}";
         if (Interlocked.Exchange(ref _heldDiagResume, resume) != resume)
         {
@@ -3042,7 +3201,7 @@ public sealed class RgbBridge : IDisposable
         {
             // Reloaded per reconcile: the daemon rewrites the map whenever its
             // device list changes, including after this pass started.
-            var configDir = OpenRgbProcessManager.ResolveConfigDir();
+            var configDir = OpenRgbProcessManager.ActiveConfigDir;
             var detectorMap = OpenRgbDetectorMap.Load(configDir);
             delta = OpenRgbDetectorExclusions.Compute(settledList, settingsSnapshot, detectorMap, OpenRgbDetectorExclusions.LoadRegisteredDetectors(configDir));
         }
@@ -3079,6 +3238,11 @@ public sealed class RgbBridge : IDisposable
         }
 
         _store.Update(s => OpenRgbDetectorExclusions.Apply(s, delta));
+        // Marking a held-off card uncontrolled again changes no detector, so there is nothing to re-detect.
+        if (delta.Add.Count == 0 && delta.Remove.Count == 0)
+        {
+            return;
+        }
         ServiceLog.Info($"[rgb-bridge] detector exclusions changed (+{delta.Add.Count}/-{delta.Remove.Count}), applying");
         Interlocked.Exchange(ref _lastBounceTicks, DateTime.UtcNow.Ticks);
         Redetect("detector-exclusions", detectorsChanged: true, release: delta.Add.Count > 0);
@@ -3144,7 +3308,8 @@ public sealed class RgbBridge : IDisposable
         IReadOnlyDictionary<int, string> physStableIds,
         IReadOnlyDictionary<string, int> maxRates,
         Dictionary<int, int> caps,
-        IReadOnlyDictionary<string, int>? defaultRates = null)
+        IReadOnlyDictionary<string, int>? defaultRates = null,
+        IReadOnlyDictionary<string, int>? ceilings = null)
     {
         caps.Clear();
         if (maxRates.Count == 0 && (defaultRates is null || defaultRates.Count == 0))
@@ -3158,7 +3323,7 @@ public sealed class RgbBridge : IDisposable
                 && (maxRates.TryGetValue(key, out var hz) || (defaultRates?.TryGetValue(key, out hz) ?? false))
                 && hz > 0)
             {
-                caps[f.PhysicalIndex] = hz;
+                caps[f.PhysicalIndex] = ceilings?.TryGetValue(key, out var ceiling) == true ? Math.Min(hz, ceiling) : hz;
             }
         }
     }
@@ -3172,6 +3337,7 @@ public sealed class RgbBridge : IDisposable
         var stableIds = new Dictionary<int, string>();
         var saveOnly = new HashSet<int>();
         var defaultRates = new Dictionary<string, int>();
+        var rateCeilings = new Dictionary<string, int>();
         foreach (var d in devices)
         {
             if (d.LedCount > 0)
@@ -3185,11 +3351,15 @@ public sealed class RgbBridge : IDisposable
                 {
                     defaultRates[d.StableId] = defaultHz;
                 }
+                if (d.MaxRateCeilingHz is int ceilingHz)
+                {
+                    rateCeilings[d.StableId] = ceilingHz;
+                }
             }
         }
         var buffers = new ConcurrentDictionary<int, RgbColor[]>(_phys.Buffers);
         SizePhysicalBuffers(buffers, devices);
-        _phys = new PhysicalState(devices, buffers, saveOnly, defaultRates, stableIds);
+        _phys = new PhysicalState(devices, buffers, saveOnly, defaultRates, rateCeilings, stableIds);
     }
 
     /// <summary>
@@ -3346,9 +3516,10 @@ public sealed class RgbBridge : IDisposable
             {
                 var zone = d.Zones[z];
                 var zoneId = $"{d.StableId}-{z}";
-                if (persisted.ContainsKey(zoneId))
-                    continue;
                 if (!CanSeedDefaultZoneCount(zone))
+                    continue;
+                Nexus.Service.Lighting.Zones.ZoneSeedCounts.Note(zoneId, DefaultArgbZoneLedCount);
+                if (persisted.ContainsKey(zoneId))
                     continue;
                 toDefault.Add((d.Address, z, zoneId));
             }
@@ -3520,7 +3691,7 @@ public sealed class RgbBridge : IDisposable
             while (!ct.IsCancellationRequested && IsActive)
             {
                 try
-                { await Task.Delay(DeviceRefreshInterval, ct).ConfigureAwait(false); }
+                { await Task.Delay(RefreshInterval, ct).ConfigureAwait(false); }
                 catch (OperationCanceledException) { return; }
 
                 if (!IsActive || ct.IsCancellationRequested)
@@ -3534,6 +3705,7 @@ public sealed class RgbBridge : IDisposable
                     continue;
                 }
                 await PollAsync().ConfigureAwait(false);
+                Interlocked.Increment(ref _pollsDone);
 
                 // USB hot-plug watcher: cheap-ish enumeration every other tick.
                 if (++tick % UsbCheckEveryNTicks == 0)
@@ -3548,6 +3720,14 @@ public sealed class RgbBridge : IDisposable
             Console.Error.WriteLine($"[rgb-bridge] refresh loop crashed: {ex.Message}");
         }
     }
+
+    private long _pollsDone;
+
+    /// <summary>Polls of a connected daemon that ran to their end, for a test to wait on.</summary>
+    internal long PollsDone => Interlocked.Read(ref _pollsDone);
+
+    /// <summary>Replaceable so a test need not wait out the real cadence.</summary>
+    internal TimeSpan RefreshInterval { get; init; } = DeviceRefreshInterval;
 
     /// <summary>Devices known before a restart that no completed or committed list has replaced yet.</summary>
     internal int ExpectedDevices => Volatile.Read(ref _expectedDevices);
@@ -3580,6 +3760,7 @@ public sealed class RgbBridge : IDisposable
             Redetect(deferred, deferredDetectors);
             return;
         }
+        RescanForRecoveredRamBus();
         // A full fetch holds the socket for one request per controller; waiting
         // behind it would read as a daemon failure and restart a healthy daemon.
         if (_refreshSemaphore.CurrentCount == 0)
@@ -3766,6 +3947,7 @@ public sealed class RgbBridge : IDisposable
             }
             Interlocked.Exchange(ref _lastBounceTicks, now);
             ServiceLog.Info($"[rgb-bridge] usb arrival {arrivals[0]} not registered within {HotplugGrace.TotalSeconds:F0}s, re-detecting");
+            _ramBus.RequestRecheck();
             Redetect("usb-topology", detectorsChanged: false);
         });
     }
@@ -3830,7 +4012,7 @@ public sealed class RgbBridge : IDisposable
         _liveStaged.Clear();
         _liveCapped.Clear();
         ComputeFullyUncontrolledPhysicals(deviceFrames, _bridgeFrameIds, uncontrolled, _physFullyUncontrolled);
-        ComputePhysicalCaps(deviceFrames, _bridgeFrameIds, phys.StableIds, settings.Devices.LightingMaxRates, _physCapsHz, phys.DefaultRatesHz);
+        ComputePhysicalCaps(deviceFrames, _bridgeFrameIds, phys.StableIds, settings.Devices.LightingMaxRates, _physCapsHz, phys.DefaultRatesHz, phys.RateCeilingsHz);
 
         var deviceCount = frame[pos++];
         for (int d = 0; d < deviceCount && pos + 3 <= frame.Length; d++)
@@ -4064,8 +4246,10 @@ public sealed class RgbBridge : IDisposable
         _store.OnChanged -= OnStoreChangedRestoreOff;
         _controller.DetectionStateChanged -= OnDetectionStateChanged;
         _controller.DetectionProgress -= OnDetectionProgress;
+        _proc.Spawning -= ArmInitialDetection;
         _controller.WriteRejected -= OnWriteRejected;
         LhmWalkWatch.Shared.Stalled -= OnLhmWalkStalled;
+        _ramBus.Recovered -= RescanForRecoveredRamBus;
         lock (_settleTimerLock)
         {
             _settleTimerClosed = true;

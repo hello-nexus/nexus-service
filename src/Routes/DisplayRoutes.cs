@@ -280,7 +280,7 @@ public static class DisplayRoutes
                 display.Manufacturer, display.Model, display.Name,
                 display.Resolution.Width, display.Resolution.Height,
                 display.ScaleFactor, display.IsTouch, display.Orientation,
-                display.Dpi);
+                display.Dpi, display.Native);
             var (record, activated) = registry.AllocateForDisplay(id, body?.DisplayName ?? display.Name, capabilities, display.Fingerprint, display.IsPrimary);
             if (!activated)
                 return Results.Conflict(ApiResponse.Fail("display is already a panel"));

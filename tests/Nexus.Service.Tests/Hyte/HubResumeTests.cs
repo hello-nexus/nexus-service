@@ -1,12 +1,19 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Lifecycle;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Lighting;
+using Nexus.Service.Lighting.Engine;
+using Nexus.Service.Lighting.Engine.Effects;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Peripherals.Hyte.SmartHub;
 using Xunit;
@@ -23,13 +30,28 @@ public class HubResumeTests
         private readonly ManualResetEventSlim _release = new(false);
         public ManualResetEventSlim DisposeEntered { get; } = new(false);
         public bool BlockDispose { get; init; }
-        public List<byte[]> Writes { get; } = new();
+        public ConcurrentQueue<byte[]> Writes { get; } = new();
+        public bool Stale { get; set; }
         public bool Disposed { get; private set; }
         public bool IsOpen => !DisposeEntered.IsSet;
         public string Serial => "RESUME";
         public void DiscardInput() { }
-        public void Write(ReadOnlySpan<byte> data) => Writes.Add(data.ToArray());
-        public int Read(Span<byte> buffer, int timeoutMs) => 0;
+        public void Write(ReadOnlySpan<byte> data)
+        {
+            if (Stale) throw new IOException("Port lost during suspend");
+            Writes.Enqueue(data.ToArray());
+        }
+        public int Read(Span<byte> buffer, int timeoutMs)
+        {
+            ReadOnlySpan<byte> reply = Writes.LastOrDefault() switch
+            {
+                [0xFF, MiniHubControl, 0x02] => [0xFF, MiniHubControl, 0x02, 1, 0, 1, 1],
+                [0xFF, MiniHubControl, 0x06] => [0xFF, MiniHubControl, 0x06, 1, 0, 150, 2, 0, 125],
+                _ => [],
+            };
+            reply.CopyTo(buffer);
+            return reply.Length;
+        }
         public void Release() => _release.Set();
         public void Dispose()
         {
@@ -42,10 +64,12 @@ public class HubResumeTests
     private sealed class CountingDiscovery : INp50PortDiscovery
     {
         public int Calls;
+        public string? PortName { get; set; } = "TTY_TEST";
         public IReadOnlyList<Np50PortInfo> Discover()
         {
             Calls++;
-            return new[] { new Np50PortInfo { PortName = "TTY_TEST", Serial = "RESUME" } };
+            if (PortName is null) return Array.Empty<Np50PortInfo>();
+            return new[] { new Np50PortInfo { PortName = PortName, Serial = "RESUME" } };
         }
     }
 
@@ -214,6 +238,153 @@ public class HubResumeTests
         Assert.True(smart.EnsureConnected());
         Assert.Equal(2, np50Transports.Count);
         Assert.Equal(2, smartTransports.Count);
+    }
+
+    // No fake transport callback can pause the two adjacent stores for a racing heartbeat.
+    [Fact]
+    public void MiniHub_sets_the_serial_before_publishing_the_transport()
+    {
+        static string TestFile([System.Runtime.CompilerServices.CallerFilePath] string file = "") => file;
+        var source = File.ReadAllText(Path.Combine(Path.GetDirectoryName(TestFile())!, "..", "..", "..",
+            "src", "Peripherals", "Ibp", "MiniHub", "MiniHubHub.cs"));
+        var open = source.IndexOf("_transportFactory(port)", StringComparison.Ordinal);
+        Assert.True(open >= 0);
+        var serial = source.IndexOf("State.Serial =", open, StringComparison.Ordinal);
+        var publish = source.IndexOf("_transport =", open, StringComparison.Ordinal);
+        Assert.True(serial >= 0 && serial < publish, "A connected MiniHub must already have its serial.");
+        Assert.Contains("volatile INp50Transport? _transport", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MiniHub_heartbeat_publishes_frames_only_when_the_hub_appears_or_leaves()
+    {
+        var store = new InMemoryConfigStore();
+        var gate = new DeviceControlGate(store);
+        using var hub = new MiniHubHub(new CountingDiscovery(), _ => new FakeTransport());
+        var lighting = new MiniHubLightingDeviceProvider(hub, store, new Np50IdentifyTracker());
+        var changes = new List<IReadOnlyList<DeviceFrame>>();
+        lighting.DevicesChanged += () => changes.Add(lighting.BuildFrames(0));
+        using var services = new ServiceCollection()
+            .AddSingleton(hub)
+            .AddSingleton(new HardwarePresence(new MiniHubOnTheBus()))
+            .AddSingleton(gate)
+            .AddSingleton(lighting)
+            .AddSingleton<MiniHubHeartbeatWorker>()
+            .BuildServiceProvider();
+        var worker = services.GetRequiredService<MiniHubHeartbeatWorker>();
+
+        gate.SetEnabled("fan-hub", false);
+        worker.Tick();
+        Assert.Empty(changes);
+
+        gate.SetEnabled("fan-hub", true);
+        worker.Tick();
+        worker.Tick();
+        var arrival = Assert.Single(changes);
+        Assert.Equal(4, arrival.Count);
+        Assert.All(arrival, frame => Assert.StartsWith("minihub:RESUME:", frame.Id));
+
+        gate.SetEnabled("fan-hub", false);
+        worker.Tick();
+        worker.Tick();
+        Assert.Equal(2, changes.Count);
+        Assert.Empty(changes[1]);
+    }
+
+    [Fact]
+    public void MiniHub_heartbeat_reopens_COM5_after_the_pre_sleep_handle_fails()
+    {
+        var store = new InMemoryConfigStore();
+        var discovery = new CountingDiscovery { PortName = "COM5" };
+        var opens = new List<(string Port, FakeTransport Transport)>();
+        using var hub = new MiniHubHub(discovery, port =>
+        {
+            var transport = new FakeTransport();
+            opens.Add((port.PortName, transport));
+            return transport;
+        });
+        var lighting = new MiniHubLightingDeviceProvider(hub, store, new Np50IdentifyTracker());
+        var frameCounts = new List<int>();
+        lighting.DevicesChanged += () => frameCounts.Add(lighting.BuildFrames(0).Count);
+        var worker = new MiniHubHeartbeatWorker(hub, new HardwarePresence(new MiniHubOnTheBus()),
+            new DeviceControlGate(store), lighting: lighting);
+        worker.Tick();
+        var first = Assert.Single(opens);
+        Assert.Equal("COM5", first.Port);
+
+        // Model a handle that still reports open until the first post-wake poll fails.
+        first.Transport.Stale = true;
+        discovery.PortName = null;
+        worker.Tick();
+        Assert.False(hub.IsConnected);
+        Assert.True(SpinWait.SpinUntil(() => !hub.Closer.IsPending, TimeSpan.FromSeconds(5)));
+        Assert.True(first.Transport.Disposed);
+        worker.Tick();
+        Assert.Single(opens);
+        Assert.Equal(new[] { 4, 0 }, frameCounts);
+
+        discovery.PortName = "COM5";
+        for (var i = 0; i < MiniHubTachConsensus.MinAgreeing; i++) worker.Tick();
+
+        Assert.Equal(2, opens.Count);
+        Assert.Equal("COM5", opens[1].Port);
+        Assert.True(Sent(opens[1].Transport, 0x03));
+        Assert.True(Sent(opens[1].Transport, 0x05));
+        Assert.True(hub.State.Port1RpmValid);
+        Assert.True(hub.State.Port2RpmValid);
+        Assert.Equal(1000, hub.State.Port1Rpm);
+        Assert.Equal(1200, hub.State.Port2Rpm);
+        Assert.Equal(new[] { 4, 0, 4 }, frameCounts);
+    }
+
+    [Fact]
+    public async Task MiniHub_reconnected_while_locked_streams_black_until_unlock_then_repaints()
+    {
+        var store = new InMemoryConfigStore();
+        var discovery = new CountingDiscovery { PortName = "COM5" };
+        var transports = new List<FakeTransport>();
+        using var hub = new MiniHubHub(discovery, _ => { var t = new FakeTransport(); transports.Add(t); return t; });
+        using var engine = new LightingEngine { FrameIntervalMs = 10 };
+        var identify = new Np50IdentifyTracker();
+        var lighting = new MiniHubLightingDeviceProvider(hub, store, identify);
+        lighting.DevicesChanged += () => engine.UpdateDevices(lighting.BuildFrames(0).ToArray());
+        var worker = new MiniHubHeartbeatWorker(hub, new HardwarePresence(new MiniHubOnTheBus()),
+            new DeviceControlGate(store), lighting: lighting);
+        var blackout = new SleepBlackoutCoordinator(engine, store);
+        var timeout = TimeSpan.FromSeconds(5);
+        worker.Tick();
+        Assert.Equal(4, engine.Devices.Length);
+        engine.SetEffect(new FlatColorEffect(200, 0, 0));
+        Assert.True(SpinWait.SpinUntil(() => engine.Devices[0].LedBytes[0] == 200, timeout));
+
+        blackout.OnSessionLocked();
+        blackout.OnSuspending();
+        Assert.True(engine.WaitForBlackout(timeout));
+        discovery.PortName = null;
+        hub.OnSystemResumed();
+        blackout.OnResumed();
+        worker.Tick();
+        Assert.Empty(engine.Devices);
+        discovery.PortName = "COM5";
+        worker.Tick();
+        Assert.Equal(4, engine.Devices.Length);
+        Assert.True(engine.Blackout);
+
+        using var writer = new MiniHubLightingFrameWriter(engine, hub, store, identify);
+        Assert.Equal(2, transports.Count);
+        var frames = transports[1].Writes.Where(w => w is [0xFF, 0xEE, 0x03, ..]);
+        await writer.StartAsync(CancellationToken.None);
+        Assert.True(SpinWait.SpinUntil(() => frames.Any(w => w[3] == 4), timeout));
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, frames.Take(4).Select(w => w[3]));
+        Assert.All(frames, w => Assert.False(w.AsSpan(7).ContainsAnyExcept((byte)0)));
+
+        blackout.OnSessionUnlocked();
+
+        Assert.True(SpinWait.SpinUntil(() => !engine.Blackout, timeout));
+        // GRB follows the seven-byte header. Only the first three ports have LEDs.
+        foreach (var channel in new[] { 1, 2, 3 })
+            Assert.True(SpinWait.SpinUntil(() => frames.Any(w => w[3] == channel && w[8] > 0), timeout));
+        Assert.All(frames.Where(w => w[3] == 4), w => Assert.False(w.AsSpan(7).ContainsAnyExcept((byte)0)));
     }
 
     [Fact]

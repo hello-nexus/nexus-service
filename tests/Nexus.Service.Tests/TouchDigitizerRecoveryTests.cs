@@ -125,6 +125,21 @@ public sealed class TouchDigitizerRecoveryTests
         Assert.Equal(0, rig.Restarts);
     }
 
+    [Theory]
+    [InlineData("VID_3402&PID_0C09")]
+    [InlineData("VID_1234&PID_5678")]
+    public void Healthy_meridian_does_not_mask_a_missing_y70_digitizer(string usbId)
+    {
+        var s = Absent();
+        s.Displays.Add(new TouchMapDisplayInfo { Id = "meridian-1", MonitorInterfacePath = HorizonMonitorPath.Replace("IPA0100", "DELD0E6"), Width = 1920, Height = 440, Native = new() { Width = 1920, Height = 440 } });
+        s.Digitizers.Add(new TouchMapDigitizerInfo { InterfacePath = HorizonPointerPath.Replace("VID_A108&PID_AD11", usbId), AssociatedDisplayId = "meridian-1", IsUsbAttached = true });
+        var rig = new Rig();
+        var (outcome, _) = TouchMappingDecision.Decide(s);
+        var (health, path) = TouchDigitizerRecoveryGate.Assess(s, outcome, (v, p) => rig.Hid.FindAll(h => h.VendorId == v && h.ProductId == p), _ => 0);
+        Assert.Equal(DigitizerHealth.Absent, health);
+        Assert.Equal(HidPath, path);
+    }
+
     private static readonly TimeSpan Tick = TimeSpan.FromSeconds(15);
 
     [Fact]

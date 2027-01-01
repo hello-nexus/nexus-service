@@ -75,6 +75,103 @@ public class BulkPanelConnectionWorkerTests
     }
 
     [Fact]
+    public async Task A_reopen_of_a_present_panel_never_reports_it_removed_and_an_unplug_does()
+    {
+        var usb = new SwitchableUsb { Present = true };
+        var driver = new FakeDriver();
+        var hub = new BulkPanelHub(driver);
+        var removed = new ConcurrentQueue<bool>();
+        hub.ConnectionChanged += () => removed.Enqueue(hub.IsRemoved);
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.NexusControlEnabled.Add(driver.HandlerId));
+        var pipes = new PipeFactory();
+        var worker = new BulkPanelConnectionWorker(
+            new NoHid(), pipes, hub, new DeviceControlGate(store), new HardwarePresence(usb),
+            connectPollMs: 100, presencePollMs: 50);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            Assert.True(await Eventually(() => hub.IsConnected));
+            Assert.True(pipes.Opened.TryPeek(out var first));
+            first!.Gone = true;
+            Assert.True(await Eventually(() => pipes.Opened.Count == 2 && hub.IsConnected));
+            Assert.DoesNotContain(true, removed);
+
+            usb.Present = false;
+            Assert.True(await Eventually(() => hub.IsRemoved && !hub.IsConnected));
+
+            usb.Present = true;
+            Assert.True(await Eventually(() => hub.IsConnected && !hub.IsRemoved));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task A_panel_the_service_reboots_is_not_reported_removed_while_it_is_off_the_bus()
+    {
+        var usb = new SwitchableUsb { Present = true };
+        var driver = new FakeDriver();
+        // The reboot takes the panel off the bus as its session ends.
+        driver.Disconnected = () => usb.Present = false;
+        var hub = new BulkPanelHub(driver);
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.NexusControlEnabled.Add(driver.HandlerId));
+        var worker = new BulkPanelConnectionWorker(
+            new NoHid(), new PipeFactory(), hub, new DeviceControlGate(store), new HardwarePresence(usb),
+            connectPollMs: 50, presencePollMs: 50, rebootMissLimit: 1000);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            Assert.True(await Eventually(() => hub.IsConnected));
+            driver.Reboot = true;
+            Assert.True(await Eventually(() => !hub.IsConnected));
+            driver.Reboot = false;
+            var polls = usb.Polls;
+            Assert.True(await Eventually(() => usb.Polls >= polls + 4));
+            Assert.False(hub.IsRemoved);
+
+            driver.Disconnected = null;
+            usb.Present = true;
+            Assert.True(await Eventually(() => hub.IsConnected));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task A_rebooted_panel_that_never_returns_is_reported_removed()
+    {
+        var usb = new SwitchableUsb { Present = true };
+        var driver = new FakeDriver();
+        driver.Disconnected = () => usb.Present = false;
+        var hub = new BulkPanelHub(driver);
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Devices.NexusControlEnabled.Add(driver.HandlerId));
+        var worker = new BulkPanelConnectionWorker(
+            new NoHid(), new PipeFactory(), hub, new DeviceControlGate(store), new HardwarePresence(usb),
+            connectPollMs: 50, presencePollMs: 50, rebootMissLimit: 3);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            Assert.True(await Eventually(() => hub.IsConnected));
+            driver.Reboot = true;
+            Assert.True(await Eventually(() => hub.IsRemoved));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task A_denied_open_sets_the_hub_flag_and_a_later_successful_open_clears_it()
     {
         var usb = new SwitchableUsb { Present = true };
@@ -409,6 +506,10 @@ public class BulkPanelConnectionWorkerTests
         public const int Pid = 0x5678;
 
         public int Disconnects;
+        public volatile bool Reboot;
+        public Action? Disconnected;
+
+        public bool RebootWanted => Reboot;
 
         public string HandlerId => "fake-bulk";
         public string Name => "Fake bulk panel";
@@ -422,7 +523,11 @@ public class BulkPanelConnectionWorkerTests
 
         public (int Width, int Height)? Connect(IBulkUsbPipe pipe, IHidDevice? hid) => (320, 320);
         public bool SendFrame(IBulkUsbPipe pipe, IHidDevice? hid, ReadOnlySpan<byte> bgra) => true;
-        public void Disconnect(IBulkUsbPipe pipe, IHidDevice? hid) => Interlocked.Increment(ref Disconnects);
+        public void Disconnect(IBulkUsbPipe pipe, IHidDevice? hid)
+        {
+            Interlocked.Increment(ref Disconnects);
+            Disconnected?.Invoke();
+        }
     }
 
     private sealed class PipeFactory : IBulkUsbPipeFactory

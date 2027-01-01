@@ -199,6 +199,7 @@ public sealed class KrakenLightingDeviceProvider :
         layouts.TryGetValue(id, out var layout);
         var card = new LightingDevice
         {
+            Brand = "NZXT",
             Id = id,
             Name = zone.Name,
             Type = "ledstrip",
