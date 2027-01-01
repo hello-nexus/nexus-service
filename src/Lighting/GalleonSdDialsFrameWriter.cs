@@ -12,7 +12,7 @@ using Nexus.Service.Platform;
 
 namespace Nexus.Service.Lighting;
 
-/// <summary>Pushes engine output to the Galleon 100 SD dial lamps on a timer while a software effect runs; with no effect (or the unit uncontrolled) the lamps are returned to autonomous mode once. With the deck's ring mode Off the lamps are held black instead, and while a level meter shows on a ring in Lighting mode frames are held so the meter is not painted over.</summary>
+/// <summary>Pushes engine output to the Galleon 100 SD dial lamps on a timer while a software effect runs; with no effect (or the unit uncontrolled) the lamps are returned to autonomous mode once. With the deck's ring mode Adjusting or Off the lamps are held black instead, and while a level meter shows on a ring in Lighting or Adjusting mode frames are held so the meter is not painted over.</summary>
 public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
 {
     private const int TickPeriodMs = 33;
@@ -95,10 +95,11 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
             return;
         }
 
-        if (_ring?.DeckMode == GalleonRingLighting.Off)
+        if (_ring?.DeckMode is GalleonRingLighting.Adjusting or GalleonRingLighting.Off)
         {
             _ring.ClearColors();
             _wasStreaming = true;
+            if (_ring.DeckMode == GalleonRingLighting.Adjusting && _ring.MeterShowing) return;
             if (_black.Length != unit.LampCount) _black = new RgbColor[unit.LampCount];
             if (_ring.TakeResendRequest()) _hub.Resend();
             _hub.WriteFrame(_black);

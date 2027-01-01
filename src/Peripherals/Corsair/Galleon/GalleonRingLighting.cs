@@ -38,8 +38,8 @@ public sealed class GalleonRingLighting
         set { lock (_gate) _mode = value; }
     }
 
-    /// <summary>The dial LampArray is wanted while the driver runs the deck: the engine color in Lighting, held black in Off.</summary>
-    public bool WantsLampArray => DeckMode is Lighting or Off;
+    /// <summary>The dial LampArray is wanted while the driver runs the deck: the engine color in Lighting, held black in Adjusting and Off so the firmware default cannot show.</summary>
+    public bool WantsLampArray => DeckMode is Lighting or Adjusting or Off;
 
     /// <summary>A level meter is on a ring through 0x24; the LampArray writer holds its frames meanwhile.</summary>
     public bool MeterShowing

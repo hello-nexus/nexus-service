@@ -419,7 +419,7 @@ public class GalleonSdWriterAndWorkerTests
     [Theory]
     [InlineData(GalleonRingLighting.Lighting, true)]
     [InlineData(GalleonRingLighting.Off, true)]
-    [InlineData(GalleonRingLighting.Adjusting, false)]
+    [InlineData(GalleonRingLighting.Adjusting, true)]
     [InlineData(null, false)]
     public void Dials_open_under_the_nexus_stream_deck_driver_only_when_the_galleon_ring_mode_wants_them(string? mode, bool open)
     {
@@ -434,7 +434,7 @@ public class GalleonSdWriterAndWorkerTests
     }
 
     [Fact]
-    public void Dials_stand_down_again_when_the_ring_mode_turns_to_adjusting()
+    public void Dials_stand_down_again_once_no_galleon_deck_is_open_under_the_driver()
     {
         var rig = new WorkerRig();
         rig.Store.Update(s => s.Devices.NexusControlEnabled = new List<string> { GalleonSdProtocol.HandlerId, "streamdeck" });
@@ -443,17 +443,19 @@ public class GalleonSdWriterAndWorkerTests
         rig.Worker.Tick();
         Assert.True(rig.Hub.IsConnected);
 
-        rig.Ring.DeckMode = GalleonRingLighting.Adjusting;
+        rig.Ring.DeckMode = null;
         rig.Worker.Tick();
 
         Assert.False(rig.Hub.IsConnected);
     }
 
-    [Fact]
-    public void Dials_writer_in_off_mode_holds_the_lamps_black_even_with_no_effect()
+    [Theory]
+    [InlineData(GalleonRingLighting.Off)]
+    [InlineData(GalleonRingLighting.Adjusting)]
+    public void Dials_writer_in_off_and_adjusting_modes_holds_the_lamps_black_even_with_no_effect(string mode)
     {
         var rig = new DialsRig();
-        rig.Ring.DeckMode = GalleonRingLighting.Off;
+        rig.Ring.DeckMode = mode;
         rig.Hid.Device.Sets.Clear();
 
         rig.Writer.Tick();
@@ -464,7 +466,33 @@ public class GalleonSdWriterAndWorkerTests
     }
 
     [Fact]
-    public void Dials_writer_holds_frames_while_a_level_meter_shows_and_resends_the_unchanged_frame_on_hand_back()
+    public void Dials_writer_in_adjusting_mode_holds_off_the_black_frame_while_a_level_meter_shows_and_resends_it_on_hand_back()
+    {
+        var rig = new DialsRig();
+        rig.Ring.DeckMode = GalleonRingLighting.Adjusting;
+        rig.Stamp = 1_000_000_000;
+        rig.Ring.MeterShowing = true;
+        rig.Hid.Device.Sets.Clear();
+
+        rig.Writer.Tick();
+        Assert.Empty(rig.Hid.Device.Sets);
+
+        rig.Ring.MeterShowing = false;
+        rig.Writer.Tick();
+        Assert.Equal(1, ColorSends(rig.Hid.Device));
+
+        rig.Stamp += System.Diagnostics.Stopwatch.Frequency;
+        rig.Writer.Tick();
+        Assert.Equal(1, ColorSends(rig.Hid.Device));
+
+        rig.Ring.RequestResend();
+        rig.Writer.Tick();
+        Assert.Equal(2, ColorSends(rig.Hid.Device));
+    }
+
+    [Fact]
+    // The engine's render loop may repaint the frames between ticks, so "unchanged" is asserted on the hub below, not here.
+    public void Dials_writer_holds_frames_while_a_level_meter_shows_and_takes_the_resend_on_hand_back()
     {
         var rig = new DialsRig();
         rig.Ring.DeckMode = GalleonRingLighting.Lighting;
@@ -476,15 +504,31 @@ public class GalleonSdWriterAndWorkerTests
         rig.Stamp += System.Diagnostics.Stopwatch.Frequency;
 
         rig.Ring.MeterShowing = true;
+        rig.Ring.RequestResend();
         rig.Writer.Tick();
         Assert.Equal(0, ColorSends(rig.Hid.Device));
 
         rig.Ring.MeterShowing = false;
         rig.Writer.Tick();
+        Assert.Equal(1, ColorSends(rig.Hid.Device));
+        Assert.False(rig.Ring.TakeResendRequest());
+    }
+
+    [Fact]
+    public void Dials_hub_resend_sends_an_unchanged_frame_again()
+    {
+        var rig = new DialsRig();
+        var frame = Enumerable.Repeat(new RgbColor(5, 5, 5), rig.Hub.Attached!.LampCount).ToArray();
+        rig.Stamp = 1_000_000_000;
+        rig.Hub.WriteFrame(frame);
+        rig.Hid.Device.Sets.Clear();
+        rig.Stamp += System.Diagnostics.Stopwatch.Frequency;
+
+        rig.Hub.WriteFrame(frame);
         Assert.Equal(0, ColorSends(rig.Hid.Device));
 
-        rig.Ring.RequestResend();
-        rig.Writer.Tick();
+        rig.Hub.Resend();
+        rig.Hub.WriteFrame(frame);
         Assert.Equal(1, ColorSends(rig.Hid.Device));
     }
 
