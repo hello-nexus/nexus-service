@@ -212,7 +212,7 @@ public sealed class DeckStripRenderer
                     DrawIcon(canvas, input, P(72, 36), 56 * scale, dim: false);
                     break;
                 case DialSegmentKind.NowPlaying:
-                    DrawNowPlayingBody(canvas, input, area, P(100, 16), scale);
+                    DrawNowPlayingBody(canvas, input, area, P(100, 16), P(100, 94).Y, scale);
                     break;
             }
             if (input.StackCount >= 2)
@@ -331,7 +331,7 @@ public sealed class DeckStripRenderer
     }
 
     /// <summary>Song on up to two lines over the artist, cover above in a tall cell and beside otherwise.</summary>
-    private void DrawNowPlayingBody(SKCanvas canvas, DialSegmentInput input, SKRect area, SKPoint labelAt, float scale)
+    private void DrawNowPlayingBody(SKCanvas canvas, DialSegmentInput input, SKRect area, SKPoint labelAt, float dotsY, float scale)
     {
         var dim = !input.Playing;
         var pad = 12f * scale;
@@ -342,11 +342,15 @@ public sealed class DeckStripRenderer
         var body = SKRect.Create(inner.Left, inner.Top + labelHeight, inner.Width, inner.Height - labelHeight);
         var face = DeckKeyRenderer.FaceTypeface(input.Song + input.ValueText);
         var tall = body.Height >= body.Width * 0.75f;
+        if (input.StackCount >= 2)
+        {
+            body.Bottom = MathF.Max(body.Top + 1f, MathF.Min(body.Bottom, dotsY - gap));
+        }
         if (!tall && labelHeight > 0)
         {
             // Beside the cover the label keeps every dial's label spot, so it does not move with the song.
             var below = labelAt.Y + labelFont.Size * 0.75f;
-            body = SKRect.Create(inner.Left, below, inner.Width, MathF.Max(1f, inner.Bottom - below));
+            body = SKRect.Create(inner.Left, below, inner.Width, MathF.Max(1f, body.Bottom - below));
         }
         float cover;
         float textWidth;

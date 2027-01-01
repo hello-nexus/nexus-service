@@ -462,7 +462,7 @@ public sealed class DeckStripRendererTests
     [InlineData("Tunes", true)]
     public void NowPlaying_InASplit_KeepsTheLabelWhereTheOtherDialsHaveIt_ClearOfTheTrack(string label, bool lower)
     {
-        // Galleon, two actions per dial: 360 x 192 halves at design scale 1.8.
+        // Galleon, two actions per dial.
         var song = new DialSegmentInput
         {
             Kind = DialSegmentKind.NowPlaying,
@@ -490,6 +490,27 @@ public sealed class DeckStripRendererTests
         Assert.True(lit > 50, $"label pixels {lit}");
     }
 
+    [Fact]
+    public void NowPlaying_OnAStackedTallCell_KeepsTheSongOffTheStackDots()
+    {
+        var input = new DialSegmentInput
+        {
+            Kind = DialSegmentKind.NowPlaying,
+            Title = "Media",
+            IconName = "Music",
+            AccentHex = "#22d3ee",
+            Song = "Bohemian Rhapsody - Remastered 2011 (Live at Wembley Stadium)",
+            ValueText = "Queen",
+            Playing = true,
+            StackCount = 2,
+        };
+        using var image = _renderer.RenderSegment(input, 360, 384);
+
+        var dots = SKRectI.Create(20, 263, 320, 16);
+        Assert.True(AccentPixels(image, dots) > 0);
+        Assert.Equal(0, CountNear(image, SKColors.White, dots) + CountNear(image, new SKColor(0xc7, 0xd0, 0xdc), dots));
+    }
+
     [Theory]
     [InlineData("Heroes", 1, false)]
     [InlineData("Bohemian Rhapsody - Remastered 2011", 2, false)]
@@ -497,7 +518,7 @@ public sealed class DeckStripRendererTests
     [InlineData("\u5922\u306e\u4e2d\u3078\u3001\u541b\u3068\u6b69\u3044\u305f\u3042\u306e\u590f\u306e\u65e5\u306e\u3053\u3068\u3092\u4eca\u3082\u899a\u3048\u3066\u3044\u308b", 2, false)]
     public void NowPlayingTitle_WrapsToTwoLines_AndCutsOnlyWhatStillDoesNotFit(string title, int lines, bool cut)
     {
-        // Galleon, one action per dial: a 360 px wide cell at design scale 1.8.
+        // Galleon, one action per dial.
         var scale = 1.8f;
         var face = DeckKeyRenderer.FaceTypeface(title);
         var (font, wrapped) = DeckStripRenderer.FitTitle(title, face, 316f, scale);
