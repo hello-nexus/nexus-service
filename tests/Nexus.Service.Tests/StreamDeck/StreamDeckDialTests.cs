@@ -814,7 +814,7 @@ public sealed class StreamDeckDialTests : IDisposable
         public readonly System.Collections.Concurrent.ConcurrentQueue<string> Texts = new();
         public int Started;
         public void Release() => _gate.TrySetResult();
-        public async Task ExecuteAsync(DeckAction? action, string serial, int keyIndex, string latchKey, CancellationToken ct)
+        public async Task ExecuteAsync(DeckAction? action, string serial, int keyIndex, string latchKey, CancellationToken ct, bool keypadFollowsNumLock = false)
         {
             Interlocked.Increment(ref Started);
             await _gate.Task;
@@ -856,7 +856,7 @@ public sealed class StreamDeckDialTests : IDisposable
     private sealed class BlockingExecutor : IDeckActionExecutor
     {
         public int Started;
-        public async Task ExecuteAsync(DeckAction? action, string serial, int keyIndex, string latchKey, CancellationToken ct)
+        public async Task ExecuteAsync(DeckAction? action, string serial, int keyIndex, string latchKey, CancellationToken ct, bool keypadFollowsNumLock = false)
         {
             Interlocked.Increment(ref Started);
             await Task.Delay(Timeout.Infinite, ct);

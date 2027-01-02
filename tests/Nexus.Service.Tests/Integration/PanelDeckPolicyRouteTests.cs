@@ -28,6 +28,13 @@ public sealed class PanelDeckPolicyRouteTests : IDisposable
         public string ResolveProcessName(string targetId) => "";
     }
 
+    private sealed class RecordingInputter : Nexus.Service.Peripherals.Keeb.IInputterProvider
+    {
+        public Nexus.Service.Models.Peripherals.Keeb.InputterBody? Last;
+        public void Send(Nexus.Service.Models.Peripherals.Keeb.InputterBody body) => Last = body;
+    }
+
+    private readonly RecordingInputter _inputter = new();
     private readonly NexusAppFactory _baseFactory;
     private readonly Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> _factory;
 
@@ -39,6 +46,8 @@ public sealed class PanelDeckPolicyRouteTests : IDisposable
             // An empty provider never loads, so the listed-app snapshot stays cold.
             services.RemoveAll<Nexus.Service.Deck.ListedAppIds>();
             services.AddSingleton(_ => new Nexus.Service.Deck.ListedAppIds(new EmptyShortcutsProvider()));
+            services.RemoveAll<Nexus.Service.Peripherals.Keeb.IInputterProvider>();
+            services.AddSingleton<Nexus.Service.Peripherals.Keeb.IInputterProvider>(_inputter);
         }));
     }
 
@@ -173,6 +182,40 @@ public sealed class PanelDeckPolicyRouteTests : IDisposable
         var anonymous = await _factory.CreateClient().PostAsJsonAsync("/panel/deck/dispatch",
             new PanelDeckDispatchBody { DeviceId = id, WidgetId = "deck1", Slot = 0 });
         Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+    }
+
+    [InteractiveSessionFact]
+    public async Task Dispatch_of_a_keypad_hotkey_sends_the_keypad_key_whatever_num_lock_is()
+    {
+        var panel = PanelClient();
+        var desktop = DesktopClient();
+        var id = await CreateDeviceAsync(panel);
+        var authored = await desktop.PostAsJsonAsync($"/panel/devices/{id}", LayoutWith(Empty));
+        Assert.Equal(HttpStatusCode.OK, authored.StatusCode);
+        // Dispatch resolves the slot from the widget's deck instance, not the layout.
+        _factory.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>().Update(s =>
+        {
+            s.StreamDeck.Presets.Add(new Nexus.Service.Persistence.DeckPreset
+            {
+                Id = "numpad",
+                Name = "Numpad",
+                Cols = 4,
+                Rows = 4,
+                Deck = new Nexus.Service.Deck.DeckConfig
+                {
+                    Pages = [new() { Slots = [new() { Action = new() { Type = "hotkey", Keys = "numpad7" } }] }],
+                },
+            });
+            s.StreamDeck.Instances[Nexus.Service.Deck.DeckInstanceResolver.WidgetInstanceId("deck1")] = new Nexus.Service.Persistence.DeckInstance { Mode = "custom", ActivePresetId = "numpad" };
+        });
+
+        var res = await panel.PostAsJsonAsync("/panel/deck/dispatch", new PanelDeckDispatchBody { DeviceId = id, WidgetId = "deck1", Slot = 0 });
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+
+        Assert.NotNull(_inputter.Last);
+        Assert.Equal("Numpad7", _inputter.Last!.Strokes[0].Key);
+        Assert.False(_inputter.Last.KeypadFollowsNumLock);
+        Assert.Equal((0x67, 0), Nexus.Service.Tests.StreamDeck.DeckActionExecutorTests.SentWithNumLockOff(_inputter.Last, 0x67));
     }
 
     // ───────────────────────── PUT /deck/instances/{id} and copyOfPresetId ─────────────────────────

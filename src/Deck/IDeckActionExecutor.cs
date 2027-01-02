@@ -17,8 +17,11 @@ public interface IDeckActionExecutor
     /// Never throws. <paramref name="latchKey"/> identifies the physical key
     /// (deck + folder path + slot index) for toggle state that falls back to
     /// an in-memory flip when no live state applies.
+    /// <paramref name="keypadFollowsNumLock"/> is set only by a physical deck
+    /// key press, whose face follows Num Lock: its keypad digit hotkeys then
+    /// send the navigation key while Num Lock is off.
     /// </summary>
-    Task ExecuteAsync(DeckAction? action, string serial, int keyIndex, string latchKey, CancellationToken ct);
+    Task ExecuteAsync(DeckAction? action, string serial, int keyIndex, string latchKey, CancellationToken ct, bool keypadFollowsNumLock = false);
 
     /// <summary>
     /// Resolves whether a toggle is currently on: a live query (mute,

@@ -47,9 +47,12 @@ internal sealed class FakeDeckActionExecutor : IDeckActionExecutor
     public readonly ConcurrentQueue<(DeckAction? Action, string Serial, int KeyIndex, string LatchKey)> Calls = new();
     private readonly Dictionary<string, bool> _latches = new();
 
-    public Task ExecuteAsync(DeckAction? action, string serial, int keyIndex, string latchKey, CancellationToken ct)
+    public readonly ConcurrentQueue<bool> KeypadFollowsNumLock = new();
+
+    public Task ExecuteAsync(DeckAction? action, string serial, int keyIndex, string latchKey, CancellationToken ct, bool keypadFollowsNumLock = false)
     {
         Calls.Enqueue((action, serial, keyIndex, latchKey));
+        KeypadFollowsNumLock.Enqueue(keypadFollowsNumLock);
         return Task.CompletedTask;
     }
 
@@ -622,6 +625,31 @@ public class StreamDeckConnectionWorkerTests
 
         var call = Assert.Single(f.Executor.Calls);
         Assert.Same(action, call.Action);
+    }
+
+    [Fact]
+    public async Task KeyPress_OptsTheKeypadIntoFollowingNumLock()
+    {
+        var f = NewFixtures(devicePresent: false);
+        var simulated = new SimulatedStreamDeckSurface(Mini, "sim-0001");
+        var action = new DeckAction { Type = "hotkey", Keys = "numpad7" };
+        f.Store.Update(s => s.StreamDeck.Decks["sim-0001"] = new PhysicalDeckSettings
+        {
+            LegacyDeck = new DeckConfig { Pages = { new DeckPage { Slots = { new DeckSlot { Action = action } } } } },
+        });
+        f.Store.Update(s => ActivateLegacyDeck(s, "sim-0001"));
+        using var worker = NewWorker(f, simulated);
+        worker.Tick();
+
+        simulated.Poke(0, true);
+        worker.Tick();
+        if (worker.LastDispatchTask is not null)
+        {
+            await worker.LastDispatchTask;
+        }
+
+        Assert.Same(action, Assert.Single(f.Executor.Calls).Action);
+        Assert.True(Assert.Single(f.Executor.KeypadFollowsNumLock));
     }
 
     [Fact]

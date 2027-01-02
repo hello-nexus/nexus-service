@@ -1867,7 +1867,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         {
             try
             {
-                await _executor.ExecuteAsync(action, serial, slotIndex, latchKey, CancellationToken.None).ConfigureAwait(false);
+                await _executor.ExecuteAsync(action, serial, slotIndex, latchKey, CancellationToken.None, keypadFollowsNumLock: true).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
