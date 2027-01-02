@@ -937,4 +937,63 @@ public sealed class ChainRouteTests : IDisposable
         Assert.DoesNotContain(Z(2), p3.Layouts.Keys);
         Assert.Equal(new[] { Z(1) }, p3.DisabledDevices!.ToArray());
     }
+
+    [Fact]
+    public async Task A_non_active_presets_color_order_is_dropped_for_a_remodelled_link()
+    {
+        (await PostChain(new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20 })).EnsureSuccessStatusCode();
+        var z0 = ZoneResolution.CustomZoneId(PortId, 0);
+        Store.Update(s =>
+        {
+            s.Lighting.LayoutPresets.Add(new LayoutPreset { Id = "p1", Name = "Active" });
+            s.Lighting.LayoutPresets.Add(new LayoutPreset
+            {
+                Id = "p2",
+                Name = "Other",
+                DevicePrefs = new Dictionary<string, LightingDevicePreference> { [z0] = new() { AdjustRed = 0.8f, ColorOrder = "GRB" } },
+            });
+            s.Lighting.ActiveLayoutPresetId = "p1";
+        });
+
+        (await PostChain(new SetChainEntry { Key = "product:hyte-fr12", FromOrdinal = 0 })).EnsureSuccessStatusCode();
+        (await _client.PostAsync("/devices/lighting-devices/layout-presets/p2/activate", null)).EnsureSuccessStatusCode();
+
+        var pref = Store.Load().Devices.LightingDevicePrefs[z0];
+        Assert.Equal((0.8f, (string?)null), (pref.AdjustRed, pref.ColorOrder));
+    }
+
+    [Fact]
+    public async Task A_pin_follows_its_link_in_live_state_and_in_every_preset()
+    {
+        (await PostChain(
+            new SetChainEntry { Key = "product:hyte-fr12" },
+            new SetChainEntry { Key = "product:hyte-y50-solo" },
+            new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20 })).EnsureSuccessStatusCode();
+        string Z(int i) => ZoneResolution.CustomZoneId(PortId, i);
+        DevicePin Red() => new() { Kind = DevicePinKinds.Static, Color = "#ff0000" };
+        Store.Update(s =>
+        {
+            s.Lighting.DevicePins = new Dictionary<string, DevicePin> { [Z(2)] = Red(), [Z(0)] = Red() };
+            s.Lighting.LayoutPresets.Add(new LayoutPreset { Id = "p1", Name = "Active" });
+            s.Lighting.LayoutPresets.Add(new LayoutPreset
+            {
+                Id = "p2",
+                Name = "Other",
+                DevicePins = new Dictionary<string, DevicePin> { [Z(2)] = Red() },
+            });
+            s.Lighting.ActiveLayoutPresetId = "p1";
+        });
+
+        // The first link is removed and the last two swap places.
+        (await PostChain(
+            new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20, FromOrdinal = 2 },
+            new SetChainEntry { Key = "product:hyte-y50-solo", FromOrdinal = 1 })).EnsureSuccessStatusCode();
+
+        Assert.Equal(new[] { Z(0) }, Store.Load().Lighting.DevicePins.Keys.ToArray());
+        Assert.Equal(new[] { Z(0) }, Preset("p1").DevicePins!.Keys.ToArray());
+        Assert.Equal(new[] { Z(0) }, Preset("p2").DevicePins!.Keys.ToArray());
+
+        (await _client.PostAsync("/devices/lighting-devices/layout-presets/p2/activate", null)).EnsureSuccessStatusCode();
+        Assert.Equal(new[] { Z(0) }, Store.Load().Lighting.DevicePins.Keys.ToArray());
+    }
 }

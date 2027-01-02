@@ -188,8 +188,8 @@ public static partial class DevicesRoutes
                 // Per-zone state follows the link the client names by its old
                 // ordinal (moved, recounted or re-modelled in place); a link with
                 // no origin starts fresh. Read before the drop below.
-                var carried = CarriedChainState(s, deviceId, plan.Origins, oldZoneIds,
-                    ProductChanged(s, chainKey, plan, oldZoneIds));
+                var productChanged = ProductChanged(s, chainKey, plan, oldZoneIds);
+                var carried = CarriedChainState(s, deviceId, plan.Origins, oldZoneIds, productChanged);
                 foreach (var zoneId in oldZoneIds)
                 {
                     // The port's own rename lives under the device id, which is
@@ -217,7 +217,7 @@ public static partial class DevicesRoutes
                         newZoneIds.Add(Nexus.Service.Lighting.Zones.ZoneResolution.CustomZoneId(deviceId, i));
                 }
                 if (portUncontrolled) SwapUncontrolled(s, oldZoneIds, newZoneIds);
-                RemapPresetZones(s.Lighting.LayoutPresets, plan.Origins, oldZoneIds, newZoneIds);
+                RemapZoneKeys(s, plan.Origins, oldZoneIds, newZoneIds, productChanged);
                 if (plan.Entries.Count == 0) return;
 
                 // Assign each product to the zone it just created. Written here
@@ -516,20 +516,22 @@ public static partial class DevicesRoutes
     }
 
     /// <summary>
-    /// Moves every preset's entries for a carried link to its new zone id and drops those of an old zone with no
-    /// successor, as the live state does. A preset that left any of the port uncontrolled leaves all of it uncontrolled.
+    /// Moves the live pins and static looks, and every preset's entries, for a carried link to its new zone id and
+    /// drops those of an old zone with no successor, as the carried state does. A re-modelled link's preset prefs lose
+    /// their color order; a preset that left any of the port uncontrolled leaves all of it uncontrolled.
     /// </summary>
-    private static void RemapPresetZones(List<Nexus.Service.Persistence.LayoutPreset> presets, List<int?> origins,
-        List<string> oldZoneIds, List<string> newZoneIds)
+    private static void RemapZoneKeys(Nexus.Service.Persistence.NexusSettings settings, List<int?> origins,
+        List<string> oldZoneIds, List<string> newZoneIds, List<bool> productChanged)
     {
-        if (presets.Count == 0) return;
         var moved = new Dictionary<string, string>(StringComparer.Ordinal);
+        var remodelled = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < origins.Count && i < newZoneIds.Count; i++)
         {
-            if (origins[i] is { } from && from >= 0 && from < oldZoneIds.Count)
-                moved[oldZoneIds[from]] = newZoneIds[i];
+            if (origins[i] is not { } from || from < 0 || from >= oldZoneIds.Count) continue;
+            moved[oldZoneIds[from]] = newZoneIds[i];
+            if (i < productChanged.Count && productChanged[i]) remodelled.Add(newZoneIds[i]);
         }
-        // A new id with no origin is dropped too: whatever a preset holds under it belongs to an older chain.
+        // A new id with no origin is dropped too: whatever is stored under it belongs to an older chain.
         var touched = new HashSet<string>(oldZoneIds, StringComparer.Ordinal);
         touched.UnionWith(newZoneIds);
         Nexus.Service.Persistence.KeyRemapper remap = (string key, out string? mapped) =>
@@ -538,15 +540,30 @@ public static partial class DevicesRoutes
             return touched.Contains(key);
         };
 
+        // DevicePinTracker re-hydrates from the store on change, so this is what moves the live pins.
+        settings.Lighting.DevicePins = Nexus.Service.Persistence.SettingsKeyRemap.RemapDict(settings.Lighting.DevicePins, remap);
+        if (settings.Lighting.StaticDeviceLooks is not null)
+            settings.Lighting.StaticDeviceLooks = Nexus.Service.Persistence.SettingsKeyRemap.RemapDict(settings.Lighting.StaticDeviceLooks, remap);
+
+        var presets = settings.Lighting.LayoutPresets;
         var uncontrolled = presets.ConvertAll(p => p.UncontrolledDevices?.Exists(oldZoneIds.Contains) == true);
         Nexus.Service.Persistence.SettingsKeyRemap.RemapPresets(presets, remap);
         for (int i = 0; i < presets.Count; i++)
         {
-            if (!uncontrolled[i]) continue;
-            var next = new List<string>(presets[i].UncontrolledDevices!);
-            foreach (var id in newZoneIds)
-                if (!next.Contains(id)) next.Add(id);
-            presets[i].UncontrolledDevices = next;
+            var preset = presets[i];
+            if (uncontrolled[i])
+            {
+                var next = new List<string>(preset.UncontrolledDevices!);
+                foreach (var id in newZoneIds)
+                    if (!next.Contains(id)) next.Add(id);
+                preset.UncontrolledDevices = next;
+            }
+            if (preset.DevicePrefs is null || remodelled.Count == 0) continue;
+            foreach (var id in remodelled)
+            {
+                if (preset.DevicePrefs.TryGetValue(id, out var pref) && pref is not null)
+                    preset.DevicePrefs[id] = WithoutColorOrder(pref);
+            }
         }
     }
 
