@@ -1744,7 +1744,7 @@ public sealed partial class StreamDeckConnectionWorker
     }
 
     /// <summary>
-    /// Re-writes each new meter once after a LampArray writer tick saw it, and ends expired holds: the ring
+    /// Re-writes every ring once after a LampArray writer tick saw a new meter, and ends expired holds: the ring
     /// gets its idle content through 0x24 and the LampArray writer re-sends its frame, so the hand-back holds whether
     /// or not a 0x24 write outlasts the LampArray color.
     /// </summary>
@@ -1778,7 +1778,6 @@ public sealed partial class StreamDeckConnectionWorker
                         if (runtime.RingReassertAt != default && (now >= runtime.RingReassertAt || _galleonRing!.WriterTicksSawMeter != runtime.RingReassertTicks))
                         {
                             runtime.RingReassertAt = default;
-                            state.RingKeys[i] = null;
                             reassert = true;
                         }
                         continue;
@@ -1788,23 +1787,25 @@ public sealed partial class StreamDeckConnectionWorker
                     expired = true;
                 }
                 any |= held;
-                if (drives)
+                if ((expired || reassert) && surface.IsConnected)
                 {
-                    _galleonRing!.MeterShowing = held;
-                }
-                if (!(expired || reassert) || !surface.IsConnected)
-                {
-                    continue;
-                }
-                if (expired)
-                {
+                    if (reassert)
+                    {
+                        // After the hand-back an idle ring showed stale 0x24 content on hardware (an old color for the whole meter), so every ring is rewritten.
+                        Array.Fill(state.RingKeys, null);
+                    }
                     state.RingFollowSampledAt = DateTimeOffset.MinValue;
-                    if (drives)
+                    // Written before MeterShowing clears, so the idle content lands before the LampArray writer retakes the lamps.
+                    SyncAuxLightsLocked(surface);
+                    if (expired && drives)
                     {
                         _galleonRing!.RequestResend();
                     }
                 }
-                SyncAuxLightsLocked(surface);
+                if (drives)
+                {
+                    _galleonRing!.MeterShowing = held && state.Dials.Any(d => d.RingMeterUntil != default);
+                }
             }
             _anyGalleonRingMeter = any;
         }

@@ -176,6 +176,39 @@ public sealed class StreamDeckExpandedHidWorkerTests : IDisposable
     }
 
     [Fact]
+    public void Galleon_MeterEnd_WritesTheIdleRingBeforeTheLampArrayIsRetaken()
+    {
+        var galleon = StreamDeckModels.ByProductId(0x2b18)!;
+        var device = new MockStreamDeckHidDevice { ProductId = galleon.ProductId, VendorId = galleon.VendorId };
+        var ring = new Nexus.Service.Peripherals.Corsair.Galleon.GalleonRingLighting();
+        var writes = new System.Collections.Concurrent.ConcurrentQueue<(bool Lit, bool MeterShowing)>();
+        device.RejectFeature = report =>
+        {
+            if (report[1] == 0x24 && report[2] >= galleon.EncoderRingLeds)
+            {
+                writes.Enqueue((report[3] > 0 || report[4] > 0 || report[5] > 0, ring.MeterShowing));
+            }
+            return false;
+        };
+        var (worker, _) = Build(galleon, "gal-path", "GAL1", device, Usb(galleon),
+            "{\"pages\":[{\"slots\":[],\"dials\":[{\"action\":{\"type\":\"volume\",\"deviceId\":\"out\"}},{}]}]}", ring);
+        _store.Update(s => s.StreamDeck.Decks["GAL1"].RingLighting = Nexus.Service.Peripherals.Corsair.Galleon.GalleonRingLighting.Adjusting);
+        _values.Set("volume:out", 50);
+        worker.Tick();
+        Assert.True(SpinWait.SpinUntil(() => !writes.IsEmpty, TimeSpan.FromSeconds(3)));
+
+        device.PendingReads.Enqueue(new byte[] { 0x01, 0x03, 0x05, 0x00, 0x01, 0x01, 0x00 });
+        Assert.True(SpinWait.SpinUntil(() => writes.Any(w => w.Lit), TimeSpan.FromSeconds(3)));
+        Assert.True(SpinWait.SpinUntil(() => { worker.AnimateGalleonRings(); return !ring.MeterShowing; }, TimeSpan.FromSeconds(5)));
+
+        var afterMeter = writes.SkipWhile(w => !w.Lit).ToList();
+        Assert.All(afterMeter, w => Assert.True(w.MeterShowing));
+        var idle = afterMeter.TakeLast(galleon.EncoderRingLeds).ToList();
+        Assert.Equal(galleon.EncoderRingLeds, idle.Count);
+        Assert.All(idle, w => Assert.False(w.Lit));
+    }
+
+    [Fact]
     public void ASecondCollectionWithTheSameSerial_IsNotOpenedAsASecondSurface()
     {
         var galleon = StreamDeckModels.ByProductId(0x2b18)!;

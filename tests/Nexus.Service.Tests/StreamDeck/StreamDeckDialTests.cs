@@ -1629,6 +1629,72 @@ public sealed class StreamDeckDialTests : IDisposable
     }
 
     [Fact]
+    public void Galleon_Off_ATurnWritesNoRingAndAsksNoLampArrayResend()
+    {
+        Build(Galleon, Dials(Volume("a", 10), Volume("b", 10)));
+        SetRingMode(GalleonRingLighting.Off);
+        _values.Set("volume:a", 50);
+        _worker!.Tick();
+        _ring.TakeResendRequest();
+        var writes = _sim!.RingWrites;
+
+        _sim.PokeRotate(0, 1);
+        Drain();
+        for (var i = 0; i < 40; i++)
+        {
+            _clock.Advance(TimeSpan.FromMilliseconds(50));
+            _ring.NoteWriterTickSawMeter();
+            _worker.AnimateDialFeedback();
+            _worker.AnimateGalleonRings();
+            _worker.Tick();
+        }
+
+        Assert.Equal(writes, _sim.RingWrites);
+        Assert.False(_ring.TakeResendRequest());
+        Assert.False(_ring.MeterShowing);
+    }
+
+    [Fact]
+    public void Galleon_Adjusting_TheHandBackRewritesTheIdleRingBlack()
+    {
+        Build(Galleon, Dials(Volume("a", 10), Volume("b", 10)));
+        SetRingMode(GalleonRingLighting.Adjusting);
+        _values.Set("volume:a", 50);
+        _worker!.Tick();
+        _sim!.PokeRotate(0, 1);
+        Drain();
+        var writes = _sim.RingWrites;
+
+        _ring.NoteWriterTickSawMeter();
+        _worker.AnimateGalleonRings();
+
+        Assert.Equal(writes + 2, _sim.RingWrites);
+        Assert.Equal(3, LitLeds(_sim.PeekRing(0)!));
+        Assert.All(_sim.PeekRing(1)!, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public void Galleon_LightingWithShowLevel_TheHandBackRewritesTheIdleRingInTheCurrentEngineColor()
+    {
+        Build(Galleon, Dials(Volume("a", 10), Volume("b", 10)));
+        SetShowLevel(true);
+        _ring.PublishColors(new[] { EngineLeft, EngineRight });
+        _values.Set("volume:a", 50);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _worker!.Tick();
+        Assert.Equal(Solid(EngineRight), _sim!.PeekRing(1));
+        _sim.PokeRotate(0, 1);
+        Drain();
+
+        _ring.PublishColors(new[] { EngineRight, EngineLeft });
+        _ring.NoteWriterTickSawMeter();
+        _worker.AnimateGalleonRings();
+
+        Assert.Equal(3, LitLeds(_sim.PeekRing(0)!));
+        Assert.Equal(Solid(EngineLeft), _sim.PeekRing(1));
+    }
+
+    [Fact]
     public void Galleon_Off_StaysDarkWhileTurning()
     {
         Build(Galleon, Dials(Volume("a", 10)));
@@ -1770,11 +1836,11 @@ public sealed class StreamDeckDialTests : IDisposable
 
         _clock.Advance(TimeSpan.FromMilliseconds(1));
         _worker.AnimateGalleonRings();
-        Assert.Equal(writes + 1, _sim.RingWrites);
+        Assert.Equal(writes + Galleon.Encoders, _sim.RingWrites);
 
         _clock.Advance(TimeSpan.FromMilliseconds(100));
         _worker.AnimateGalleonRings();
-        Assert.Equal(writes + 1, _sim.RingWrites);
+        Assert.Equal(writes + Galleon.Encoders, _sim.RingWrites);
     }
 
     [Fact]
