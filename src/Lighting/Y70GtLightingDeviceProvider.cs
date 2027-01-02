@@ -74,6 +74,7 @@ public sealed class Y70GtLightingDeviceProvider :
         settings.Lighting.DeviceLayouts.TryGetValue(id, out var layout);
         resp.Devices.Add(new LightingDevice
         {
+            Brand = "HYTE",
             Id = id, DeviceKey = DeviceKey(), Name = BacklightName, Type = "ledstrip", IconType = "case",
             LedsOn = isOn, Brightness = brightness, Hue = hue, Saturation = saturation,
             LedCount = Y70DisplayProtocol.BacklightLedCount,

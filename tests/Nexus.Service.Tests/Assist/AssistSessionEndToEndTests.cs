@@ -1360,7 +1360,7 @@ public sealed class AssistSessionEndToEndTests
         private readonly Dictionary<string, (InMemoryRelayPeerConnection? Host, InMemoryRelayPeerConnection? Client)> _rooms = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _sessionToRestRid = new(StringComparer.Ordinal);
         private int _failNextHostConnects;
-        private int _hostConnectAttempts;
+        private int _restHostConnectAttempts;
 
         public int FailNextHostConnects
         {
@@ -1368,7 +1368,8 @@ public sealed class AssistSessionEndToEndTests
             set => Volatile.Write(ref _failNextHostConnects, value);
         }
 
-        public int HostConnectAttempts => Volatile.Read(ref _hostConnectAttempts);
+        // Rest leg only: the post-resume live attach would pass a rest-reconnect wait while the old rest host is still open.
+        public int RestHostConnectAttempts => Volatile.Read(ref _restHostConnectAttempts);
         public Func<Task>? OnHostRestSendAsync { get; set; }
 
         public InMemorySupportRelay(SignalBus? signals = null)
@@ -1404,7 +1405,8 @@ public sealed class AssistSessionEndToEndTests
                 if (existing.Client is { IsOpen: true })
                     InMemoryRelayPeerConnection.Pair(hostConn, existing.Client);
             }
-            Interlocked.Increment(ref _hostConnectAttempts);
+            if (auth.Leg == SupportLeg.Rest)
+                Interlocked.Increment(ref _restHostConnectAttempts);
             _signals.Notify();
 
             return Task.FromResult<ISupportRelayConnection>(hostConn);

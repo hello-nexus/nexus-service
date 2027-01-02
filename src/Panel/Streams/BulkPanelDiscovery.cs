@@ -10,7 +10,7 @@ namespace Nexus.Service.Panel.Streams;
 /// the hub rather than a constant: a Thermalright reports its own model at connect, so the
 /// same driver can be a 480x480 puck or a 1920x462 strip.
 /// </summary>
-public sealed class BulkPanelDiscovery : IStreamedPanelDiscovery
+public sealed class BulkPanelDiscovery : IStreamedPanelDiscovery, IConnectionAwareDiscovery
 {
     private readonly BulkPanelHub _hub;
     private readonly IVirtualMonitorHost? _monitors;
@@ -28,10 +28,19 @@ public sealed class BulkPanelDiscovery : IStreamedPanelDiscovery
 
     public bool ListedWhileWithheld { get; }
 
+    public bool IsConnected => _hub.IsConnected;
+
+    public bool IsRemoved => _hub.IsRemoved;
+
+    public event Action? ConnectionChanged
+    {
+        add => _hub.ConnectionChanged += value;
+        remove => _hub.ConnectionChanged -= value;
+    }
+
     public string? WithheldSerial => _hub.IsConnected && Withheld ? StreamSerial : null;
 
-    /// <summary>The key the stream is stored under: fixed for a one-per-PC panel, else its USB serial.</summary>
-    private string StreamSerial => _hub.Driver.SingleUnitPerPc ? _hub.Driver.HandlerId : _hub.Serial ?? _hub.Driver.HandlerId;
+    private string StreamSerial => _hub.StreamSerial;
 
     public string HandlerId => _hub.Driver.HandlerId;
 

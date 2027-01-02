@@ -13,6 +13,9 @@ internal static class DaemonStopBudget
     /// <summary>For Kill(entireProcessTree), the reclaim thread's start and the log lines.</summary>
     internal static readonly TimeSpan Margin = TimeSpan.FromMilliseconds(250);
 
+    /// <summary>Minimum teardown budget reserved for the post-daemon SPD page-0 reset.</summary>
+    internal static readonly TimeSpan SpdResetReserve = TimeSpan.FromMilliseconds(500);
+
     /// <summary>The least deadline worth a graceful stop (the daemon's floor plus its exit margin, as computed here); below it the daemon is killed.</summary>
     internal static TimeSpan MinUseful => RgbBridge.DaemonDrainFloor + RgbBridge.DaemonExitMargin;
 
@@ -21,12 +24,12 @@ internal static class DaemonStopBudget
 
     /// <summary>
     /// The deadline to give the graceful stop, or null when what is left of <paramref name="cap"/> after
-    /// <paramref name="elapsed"/> cannot hold a graceful stop and its kill tail (the daemon is then killed at once).
-    /// Never more than <paramref name="max"/>.
+    /// <paramref name="elapsed"/> cannot hold a graceful stop, its kill tail, and any <paramref name="reserve"/>
+    /// (the daemon is then killed at once). Never more than <paramref name="max"/>.
     /// </summary>
-    internal static TimeSpan? Deadline(TimeSpan cap, TimeSpan elapsed, TimeSpan max)
+    internal static TimeSpan? Deadline(TimeSpan cap, TimeSpan elapsed, TimeSpan max, TimeSpan? reserve = null)
     {
-        var left = cap - elapsed - KillTail;
+        var left = cap - elapsed - KillTail - (reserve ?? TimeSpan.Zero);
         if (left < MinUseful)
         {
             return null;

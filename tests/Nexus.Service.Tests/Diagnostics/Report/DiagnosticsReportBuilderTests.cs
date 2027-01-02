@@ -97,6 +97,7 @@ public class DiagnosticsReportBuilderTests
         Assert.Contains("Diagnostics Report", content);
         Assert.Contains("MY-TEST-HOST", content);
         Assert.Contains("Storage", content);
+        Assert.Contains("XMP/EXPO active", content);
     }
 
     [Fact]

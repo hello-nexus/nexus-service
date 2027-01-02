@@ -423,7 +423,7 @@ public sealed class Nexus2MigrationService
                 "y70Layout" => await ApplyY70LayoutAsync(y70, y70Record, replaceCustomizedLayout),
                 "q60Face" => ApplyQ60Face(q60Software, q60Record, replaceCustomizedLayout),
                 "wallpapers" => await ApplyWallpaperAsync(q60Software, read.ConfigDir, q60Record),
-                "gallerySources" => ApplyGallerySources(y70),
+                "gallerySources" => ApplyGallerySources(y70, read.ConfigDir),
                 "rotation" => ApplyRotation(root),
                 "language" => ApplyLanguage(root),
                 "fanCurves" => ApplyFanCurves(root),
@@ -438,7 +438,6 @@ public sealed class Nexus2MigrationService
 
         if (appliedAny)
         {
-            var firstImport = !_store.Load().Nexus2MigrationCompleted;
             // Double-check-under-lock, same shape as FanProfiles.SeedDefaultPresetCurves:
             // avoids a redundant write when two apply calls race.
             if (!_store.Load().Nexus2MigrationCompleted)
@@ -449,15 +448,6 @@ public sealed class Nexus2MigrationService
                     {
                         s.Nexus2MigrationCompleted = true;
                     }
-                });
-            }
-            if (firstImport && y70Record is not null)
-            {
-                // Only the first Nexus 2 import with a Y70 registered; re-imports keep the user's choices.
-                _store.Update(s =>
-                {
-                    s.Panel.AlwaysOnTop = false;
-                    s.Panel.ReserveMonitor = false;
                 });
             }
             PanelTopics.BroadcastPrefs(_hub);
@@ -875,7 +865,7 @@ public sealed class Nexus2MigrationService
         {
             return Skip(id, "no-q60-record");
         }
-        var face = Nexus2Q60Translator.TranslateFace(qs);
+        var face = Nexus2Q60Translator.TranslateFace(qs, ConnectedQSeriesDeviceId());
         if (!face.Available)
         {
             return Skip(id, "no-pages");
@@ -926,6 +916,41 @@ public sealed class Nexus2MigrationService
         }
         return _panels.Patch(q60Record.Id, patch) is not null ? Applied(id) : Fail(id, "patch-failed");
     }
+
+    /// <summary>The connected Q-series cooler's device id (a Q60 before a Q80); null when none is connected.</summary>
+    private string? ConnectedQSeriesDeviceId()
+    {
+        try
+        {
+            var channels = _services.GetService<Cooling.IFanControlProvider>()?.GetFanChannels();
+            return channels is null ? null : PickQSeriesDeviceId(channels);
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[nexus2] Q-series cooler lookup failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    internal static string? PickQSeriesDeviceId(IReadOnlyList<Models.Cooling.FanChannel> channels)
+    {
+        string? any = null;
+        foreach (var channel in channels)
+        {
+            if (channel.DeviceId is not { } deviceId || !deviceId.StartsWith(QSeriesDevicePrefix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            if ((channel.OriginalDeviceName ?? channel.DeviceName) == "HYTE Q60")
+            {
+                return deviceId;
+            }
+            any ??= deviceId;
+        }
+        return any;
+    }
+
+    private const string QSeriesDevicePrefix = "qseries:";
 
     private async Task<Nexus2ApplyResultDto> ApplyWallpaperAsync(JsonElement? q60Software, string configDir, PanelDeviceRecord? q60Record)
     {
@@ -1071,7 +1096,7 @@ public sealed class Nexus2MigrationService
         }
     }
 
-    private Nexus2ApplyResultDto ApplyGallerySources(JsonElement? y70)
+    private Nexus2ApplyResultDto ApplyGallerySources(JsonElement? y70, string configDir)
     {
         const string id = "gallerySources";
         if (y70 is not { } y)
@@ -1088,16 +1113,133 @@ public sealed class Nexus2MigrationService
             return Skip(id, "no-files-found");
         }
 
+        // Copied as the user into their Pictures: the uninstall deletes Nexus 2's folders and the gallery reads as the user.
+        var installRoot = _services.GetService<INexus2Detector>()?.Detect().InstallRoot;
         var added = 0;
+        var failed = 0;
         foreach (var path in sources.ExistingPaths)
         {
-            var result = _gallery.AddReference(path, GallerySourceKinds.File);
-            if (result.Source is not null)
+            var nexus2Owned = IsUnder(path, configDir) || (installRoot is not null && IsUnder(path, installRoot));
+            var reference = path;
+            if (nexus2Owned)
+            {
+                try
+                {
+                    reference = GalleryUserAccess.RunAsUser(null, null, () =>
+                    {
+                        var pictures = GalleryUserAccess.UserPicturesFolder()
+                            ?? throw new IOException("the user's Pictures folder is unknown");
+                        var importDir = Path.Combine(pictures, GalleryImportFolder);
+                        Directory.CreateDirectory(importDir);
+                        return CopyIntoFolder(path, importDir);
+                    });
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    ServiceLog.Warn($"[nexus2] gallery photo copy failed: {ex.Message}");
+                    failed++;
+                    continue;
+                }
+            }
+            var add = _gallery.AddReference(reference, GallerySourceKinds.File);
+            if (add.Source is not null)
             {
                 added++;
             }
+            else if (add.Code != GalleryErrorCodes.Duplicate)
+            {
+                ServiceLog.Warn($"[nexus2] gallery add failed for {Path.GetFileName(reference)}: {add.Msg}");
+                failed++;
+                continue;
+            }
+            if (nexus2Owned)
+            {
+                RemoveFileSource(path);
+            }
+        }
+        if (failed > 0)
+        {
+            return Fail(id, added > 0 ? "some-photos-failed" : "photos-failed");
         }
         return added > 0 ? Applied(id) : Skip(id, "already-added");
+    }
+
+    /// <summary>Folder under the user's Pictures that imported Nexus 2 photos are copied into.</summary>
+    internal const string GalleryImportFolder = "Nexus 2 import";
+
+    /// <summary>Copies a Nexus 2 file into <paramref name="folder"/> under its own name, reusing an
+    /// earlier byte-identical copy and suffixing the name when a different file holds it.</summary>
+    internal static string CopyIntoFolder(string source, string folder)
+    {
+        var stem = Path.GetFileNameWithoutExtension(source);
+        var ext = Path.GetExtension(source);
+        for (var n = 1; ; n++)
+        {
+            var dest = Path.Combine(folder, n == 1 ? stem + ext : $"{stem} ({n}){ext}");
+            if (File.Exists(dest))
+            {
+                if (SameContent(source, dest))
+                {
+                    return dest;
+                }
+                continue;
+            }
+            try
+            {
+                Nexus2ReadOnlyIo.CopyTo(source, dest);
+            }
+            catch
+            {
+                TryDelete(dest);
+                throw;
+            }
+            return dest;
+        }
+    }
+
+    private static bool SameContent(string a, string b)
+    {
+        using var fa = Nexus2ReadOnlyIo.OpenRead(a);
+        using var fb = new FileStream(b, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        if (fa.Length != fb.Length)
+        {
+            return false;
+        }
+        var bufA = new byte[81920];
+        var bufB = new byte[81920];
+        while (true)
+        {
+            var read = fa.ReadAtLeast(bufA, bufA.Length, throwOnEndOfStream: false);
+            if (read == 0)
+            {
+                return true;
+            }
+            fb.ReadExactly(bufB, 0, read);
+            if (!bufA.AsSpan(0, read).SequenceEqual(bufB.AsSpan(0, read)))
+            {
+                return false;
+            }
+        }
+    }
+
+    private static bool IsUnder(string path, string folder)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + Path.DirectorySeparatorChar;
+        return Path.GetFullPath(path).StartsWith(root, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    }
+
+    /// <summary>Drops a file source an earlier import pointed at Nexus 2's own copy.</summary>
+    private void RemoveFileSource(string path)
+    {
+        var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        foreach (var source in _gallery.ListSources())
+        {
+            if (source.Kind == GallerySourceKinds.File
+                && string.Equals(source.Path, normalized, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            {
+                _gallery.RemoveSource(source.Id);
+            }
+        }
     }
 
     private Nexus2ApplyResultDto ApplyRotation(JsonElement root)

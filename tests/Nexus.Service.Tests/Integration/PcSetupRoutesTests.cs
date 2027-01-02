@@ -706,7 +706,7 @@ public sealed class PcSetupProfileFileTests : IClassFixture<LightingSceneAppFact
         Assert.Equal(HttpStatusCode.OK, created.StatusCode);
         using var made = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
         var id = made.RootElement.GetProperty("profile").GetProperty("id").GetString()!;
-        var json = await client.GetStringAsync($"/profiles/{id}/export");
+        var json = await ProfileExportFile.GetJsonAsync(client, id);
         await client.DeleteAsync($"/profiles/{id}");
         return (json, id);
     }

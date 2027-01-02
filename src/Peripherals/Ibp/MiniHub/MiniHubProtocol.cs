@@ -1,9 +1,9 @@
 using System;
 
-namespace Nexus.Service.Peripherals.Hyte.MiniHub;
+namespace Nexus.Service.Peripherals.Ibp.MiniHub;
 
 /// <summary>
-/// Pure builders + parsers for the HYTE IBP MiniHub serial-over-USB
+/// Pure builders + parsers for the iBUYPOWER MiniHub serial-over-USB
 /// protocol. Wire spec lives in
 /// hyte-refs/hyte-documents/firmware-protocol/MiniHub/main.md; where the spec
 /// disagrees with HYTE's shipping nexus-control-service, the code wins.

@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using Nexus.Service.Lighting.Engine;
+using Nexus.Service.Peripherals.Ibp;
 using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Lighting.KeyReactive;
@@ -164,6 +165,7 @@ public sealed class KeyReactiveOverlay
 
     public static bool IsKeyboard(DeviceFrame dev) =>
         dev.Archetype == "keyboard"
+        && !dev.KeyReactionsBlocked
         && dev.LedCount >= KeyReactionCatalog.MinKeyLeds
         && dev.LedU is { } u && dev.LedV is { } v
         && u.Length == dev.LedCount && v.Length == dev.LedCount;
@@ -310,7 +312,9 @@ public sealed class KeyReactiveOverlay
                     next = new Dictionary<string, KeyReaction>(StringComparer.Ordinal);
                     foreach (var (id, cfg) in store.Load().Lighting.KeyReactions)
                     {
-                        if (!string.IsNullOrEmpty(id)) next[id] = KeyReactionCatalog.Sanitize(cfg);
+                        // A restored profile can carry one for a static-only unit, which must not arm the watcher.
+                        if (string.IsNullOrEmpty(id) || IbpPeripheralProtocol.IsStaticOnlyDeviceId(id)) continue;
+                        next[id] = KeyReactionCatalog.Sanitize(cfg);
                     }
                     break;
                 }

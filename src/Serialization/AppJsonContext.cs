@@ -1646,6 +1646,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(List<Nexus.Service.Persistence.PresetAppBinding>))]
 // Deck Modes: .nexus-deck package format (src/Deck/DeckPresetPackage.cs) + templates (GET /deck/templates).
 [JsonSerializable(typeof(Nexus.Service.Deck.DeckPackageManifest))]
+[JsonSerializable(typeof(Nexus.Service.Routes.DeckImportPrivilegedResponse))]
 [JsonSerializable(typeof(Nexus.Service.Deck.DeckPackageMatch))]
 [JsonSerializable(typeof(Nexus.Service.Models.Deck.DeckTemplateSummary))]
 [JsonSerializable(typeof(Nexus.Service.Models.Deck.DeckTemplateDto))]

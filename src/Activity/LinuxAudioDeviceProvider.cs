@@ -1,32 +1,46 @@
 using System;
 using System.Collections.Generic;
 using Nexus.Service.Models.Activity;
-using Nexus.Service.Platform;
 
 namespace Nexus.Service.Activity;
 
 /// <summary>
 /// Linux audio device enumeration + default switching via PulseAudio/PipeWire
-/// <c>pactl</c>. Device id is the sink/source name; friendly name comes from the
-/// block "Description". Best-effort: depends on a running PulseAudio/PipeWire
-/// server with pactl available.
+/// <c>pactl</c>, run in the user's session. Device id is the sink/source name;
+/// friendly name comes from the block "Description".
 /// </summary>
 public sealed class LinuxAudioDeviceProvider : IAudioDeviceProvider
 {
+    private const int TimeoutMs = 3000;
+
     public AudioDeviceList ListDevices()
     {
-        var list = new AudioDeviceList();
-        if (!OperatingSystem.IsLinux()) return list;
-        try
+        if (!OperatingSystem.IsLinux()) return new AudioDeviceList();
+        var info = SessionAudioCli.Run("pactl", TimeoutMs, "info");
+        if (!info.Ok)
         {
-            var defaultSink = ShellExecutor.Run("pactl", "get-default-sink").Trim();
-            var defaultSource = ShellExecutor.Run("pactl", "get-default-source").Trim();
-            list.Outputs.AddRange(Parse(ShellExecutor.Run("pactl", "list", "sinks"), "output", defaultSink));
-            list.Inputs.AddRange(Parse(ShellExecutor.Run("pactl", "list", "sources"), "input", defaultSource));
+            return new AudioDeviceList();
         }
-        catch (Exception ex)
+        var sinks = SessionAudioCli.Run("pactl", TimeoutMs, "list", "sinks");
+        var sources = SessionAudioCli.Run("pactl", TimeoutMs, "list", "sources");
+        var (defaultSink, defaultSource) = PulseAudioGraph.ParseInfo(info.Stdout);
+        return Build(defaultSink, defaultSource, PulseAudioGraph.ParseList(sinks.Stdout), PulseAudioGraph.ParseList(sources.Stdout));
+    }
+
+    /// <summary>Monitor sources are left out of the inputs: the output entries already stand for them.</summary>
+    internal static AudioDeviceList Build(string? defaultSink, string? defaultSource, IReadOnlyList<PulseNode> sinks, IReadOnlyList<PulseNode> sources)
+    {
+        var list = new AudioDeviceList();
+        foreach (var n in sinks)
         {
-            Console.Error.WriteLine($"[audio-linux] list failed: {ex.Message}");
+            list.Outputs.Add(new AudioDevice { Id = n.Name, Name = n.Description, IsDefault = n.Name == defaultSink, Direction = "output" });
+        }
+        foreach (var n in sources)
+        {
+            if (n.MonitorOfSink is null)
+            {
+                list.Inputs.Add(new AudioDevice { Id = n.Name, Name = n.Description, IsDefault = n.Name == defaultSource, Direction = "input" });
+            }
         }
         return list;
     }
@@ -36,40 +50,7 @@ public sealed class LinuxAudioDeviceProvider : IAudioDeviceProvider
     public bool SetSpatial(string deviceId, string formatId) => false;
 
     private static bool Set(string verb, string id)
-        => OperatingSystem.IsLinux() && !string.IsNullOrEmpty(id) && ShellExecutor.RunExit("pactl", 3000, verb, id) == 0;
-
-    // Parse `pactl list sinks/sources` blocks: each device has a "Name:" line
-    // (the stable id) and a "Description:" line (the friendly name).
-    private static IEnumerable<AudioDevice> Parse(string output, string direction, string defaultId)
-    {
-        string? name = null;
-        string? description = null;
-        foreach (var raw in output.Split('\n'))
-        {
-            var line = raw.Trim();
-            if (line.StartsWith("Name:", StringComparison.Ordinal))
-            {
-                name = line["Name:".Length..].Trim();
-            }
-            else if (line.StartsWith("Description:", StringComparison.Ordinal))
-            {
-                description = line["Description:".Length..].Trim();
-            }
-
-            if (name is not null && description is not null)
-            {
-                yield return new AudioDevice
-                {
-                    Id = name,
-                    Name = string.IsNullOrEmpty(description) ? name : description,
-                    IsDefault = name == defaultId,
-                    Direction = direction,
-                };
-                name = null;
-                description = null;
-            }
-        }
-    }
+        => OperatingSystem.IsLinux() && !string.IsNullOrEmpty(id) && SessionAudioCli.Run("pactl", TimeoutMs, verb, id).Ok;
 }
 
 public sealed class StubAudioDeviceProvider : IAudioDeviceProvider

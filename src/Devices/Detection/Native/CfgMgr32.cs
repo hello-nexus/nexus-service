@@ -79,6 +79,10 @@ internal static partial class CfgMgr32
     /// <summary>For a USB device: the 1-based hub port it is attached to.</summary>
     internal static readonly DEVPROPKEY DEVPKEY_Device_Address =
         new(0xa45c254e, 0xdf1c, 0x4efd, 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0, 30);
+    /// <summary>CM_DEVCAP_* flags; the USB hub driver sets CM_DEVCAP_UNIQUEID only when the instance id tail is the device's own iSerialNumber.</summary>
+    internal static readonly DEVPROPKEY DEVPKEY_Device_Capabilities =
+        new(0xa45c254e, 0xdf1c, 0x4efd, 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0, 17);
+    internal const uint CM_DEVCAP_UNIQUEID = 0x00000010;
     /// <summary>FILETIME of the device's last arrival; moves on every re-enumeration.</summary>
     internal static readonly DEVPROPKEY DEVPKEY_Device_LastArrivalDate =
         new(0x83da6326, 0x97a6, 0x4088, 0x94, 0x53, 0xa1, 0x92, 0x3f, 0x57, 0x3b, 0x29, 102);
@@ -219,6 +223,32 @@ internal static partial class CfgMgr32
         hubInstanceId = GetStringProperty(hub, DEVPKEY_Device_InstanceId);
         port = value;
         return hubInstanceId.Length > 0;
+    }
+
+    /// <summary>UINT32 devnode property; false when absent, not a UINT32, or unreadable.</summary>
+    internal static unsafe bool TryGetUInt32Property(uint devInst, in DEVPROPKEY key, out uint value)
+    {
+        uint v = 0;
+        uint size = sizeof(uint);
+        var ok = CM_Get_DevNode_Property(devInst, in key, out var type, (byte*)&v, ref size, 0) == CR_SUCCESS
+            && type == DevPropTypeUInt32;
+        value = ok ? v : 0;
+        return ok;
+    }
+
+    /// <summary>
+    /// Instance id of the physical USB device behind a USB devnode: the composite
+    /// parent for an "&amp;MI_" interface node, else the node itself.
+    /// </summary>
+    internal static string GetUsbDeviceNodeInstanceId(uint devInst, string instanceId)
+    {
+        if (instanceId.IndexOf("&MI_", StringComparison.OrdinalIgnoreCase) < 0) return instanceId;
+        if (CM_Get_Parent(out var parent, devInst, 0) != CR_SUCCESS) return instanceId;
+        var parentId = GetStringProperty(parent, DEVPKEY_Device_InstanceId);
+        return parentId.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase)
+            && parentId.IndexOf("&MI_", StringComparison.OrdinalIgnoreCase) < 0
+            ? parentId
+            : instanceId;
     }
 
     /// <summary>

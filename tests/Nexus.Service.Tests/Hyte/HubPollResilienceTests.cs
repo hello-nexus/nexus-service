@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Nexus.Service.Peripherals.Hyte;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using RgbColor = Nexus.Service.Peripherals.Hyte.Np50.RgbColor;
 

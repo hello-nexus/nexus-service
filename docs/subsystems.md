@@ -29,6 +29,10 @@ runtime data directory).
   setting. The feed reuses the FPS ETW session (demand source `perf-overlay`,
   dropped while off) and a fixed present-timestamp ring for frame times,
   average and 1% low; temperature colors follow the built-in alert limits.
+  `PerfOverlaySensorIndex` maps a shown sensor id to its hardware. A shown id it
+  does not know is searched for in the background once the sensors are open, a
+  few times per change of `ISensorProvider.GetHardwareRevision()`, so hardware
+  that arrives late fills in without a rebuild on the tick.
 - Built-in hotkeys are seeded once (`HotkeySettings.DefaultsSeeded`); one added
   later is listed in `HotkeyDefaults.AddedLater` and seeded once more per
   install (`SeededLaterDefaults`), unbound if its combo is already taken, so a
@@ -97,7 +101,7 @@ that changes cooling settings outside a client request opens a
   for boxes where a vendor app such as iCUE owns that bus. It defaults off
   where that app is installed.
 - First-party drivers under `Peripherals/`: HYTE Keeb, CNVS, hubs, Y70,
-  Q-series; iBUYPOWER keyboards and mice; the Lian Li Uni fan family, Galahad
+  Q-series; iBUYPOWER keyboards, mice and MiniHub; the Lian Li Uni fan family, Galahad
   II AIO, Strimer, SL wireless; Corsair iCUE LINK and Xeneon Edge; NZXT Kraken and RGB & Fan
   Controller (fans);
   iBUYPOWER AW5; Tryx; Nollie ARGB channel controllers (the 32-channel

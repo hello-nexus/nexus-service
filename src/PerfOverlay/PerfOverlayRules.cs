@@ -28,6 +28,9 @@ public static partial class PerfOverlayRules
 
     public static string NormalizedMode(string? mode) => mode is ModeAlways or ModeGames ? mode : ModeOff;
 
+    /// <summary>The mode behind the on/off switch of a build without modes.</summary>
+    public static string ModeOf(bool enabled) => enabled ? ModeAlways : ModeOff;
+
     public static string NormalizedLastOnMode(string? mode) => mode == ModeGames ? ModeGames : ModeAlways;
 
     public static bool IsActive(string? mode) => mode is ModeAlways or ModeGames;

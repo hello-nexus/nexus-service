@@ -29,6 +29,14 @@ public sealed class ProfileNameConflictException : Exception
     }
 }
 
+/// <summary>What an import does with the file's Deck keys and keyboard settings while Device is shared; Unchanged writes them as they are.</summary>
+public enum SharedDeviceImport
+{
+    Unchanged,
+    TakeShared,
+    MakePerProfile,
+}
+
 public sealed partial class ProfileManager : IDisposable
 {
 
@@ -351,6 +359,10 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>One-time boot seeds and migrations over the profile files. Best effort per step and per file: a failed write is logged, the markers are still set, and the next shared flush fills the file.</summary>
     private void RunBootSeeds()
     {
+        if (_store.SavingStopped)
+        {
+            return;
+        }
         RunLiveSeeds();
         RunFileMigrations();
     }
@@ -1145,7 +1157,7 @@ public sealed partial class ProfileManager : IDisposable
             }
 
             var filePath = ProfileFilePath(profileId);
-            if (TryReadProfile(filePath, out var settings) != ProfileRead.Ok)
+            if (TryReadProfile(filePath, out var settings, out var text) != ProfileRead.Ok)
             {
                 return null;
             }
@@ -1156,13 +1168,17 @@ public sealed partial class ProfileManager : IDisposable
                 Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(settings);
                 Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(settings, _store.Load().UsbMonitorPanelPairs);
                 Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(settings, _store.Load().Ui.LightingDashboardMode);
+                if (settings is not null)
+                {
+                    HealSmbusIds(filePath, settings, text);
+                }
                 return settings is null ? null : ProfileSharing.ExtractShareable(settings);
             }
             catch { return null; }
         }
     }
 
-    public string? ExportProfileJson(string profileId, Dictionary<string, Dictionary<string, JsonElement>>? appData = null, string? installDigest = null)
+    public string? ExportProfileJson(string profileId, Dictionary<string, Dictionary<string, JsonElement>>? appData = null, string? installDigest = null, DeviceWiring? deviceWiring = null)
     {
         var data = ExportProfile(profileId);
         if (data is null)
@@ -1176,18 +1192,18 @@ public sealed partial class ProfileManager : IDisposable
             name = _manifest.Profiles.FirstOrDefault(p => p.Id == profileId)?.Name ?? "Default";
         }
 
-        var wrapper = new ProfileExport { Name = name, Settings = data, AppData = appData, InstallDigest = installDigest };
+        var wrapper = new ProfileExport { Name = name, Settings = data, AppData = appData, InstallDigest = installDigest, DeviceWiring = deviceWiring };
         return JsonSerializer.Serialize(wrapper, PersistenceJsonContext.Default.ProfileExport);
     }
 
     /// <summary>Same payload ExportProfileJson serializes, returned as an object so callers (CloudProfileSyncService) can hash/transmit it without a round-trip through JSON text.</summary>
     public ProfileExport? ExportProfileForSync(string profileId)
     {
-        // Sections this build could not read hold defaults; pushing them would replace the good copy in the cloud.
+        // Settings and sections that could not be read hold defaults; pushing them would replace the good copy in the cloud.
         lock (_lock)
         {
             // A non-active profile's payload is its own file; only the active one also reads the live settings.
-            if ((profileId == _manifest.ActiveProfileId && _store.Load().Unread is { Count: > 0 })
+            if ((profileId == _manifest.ActiveProfileId && (_store.SavingStopped || _store.Load().Unread is { Count: > 0 }))
                 || ReadProfileFile(profileId)?.Unread is { Count: > 0 })
             {
                 return null;
@@ -1222,7 +1238,8 @@ public sealed partial class ProfileManager : IDisposable
     /// pull must not fail the sync loop; the suffixed name pushes back on the
     /// profile's next sync.
     /// </summary>
-    internal ProfileEntry ImportProfileWithId(string id, string name, NexusSettings data, bool absorbPanelLooks = false)
+    internal ProfileEntry ImportProfileWithId(string id, string name, NexusSettings data, bool absorbPanelLooks = false,
+        Action<NexusSettings>? beforeWrite = null)
     {
         Nexus.Service.Lighting.PinMigration.Apply(data);
         Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(data);
@@ -1261,6 +1278,7 @@ public sealed partial class ProfileManager : IDisposable
                 entry = existing;
             }
 
+            beforeWrite?.Invoke(data);
             var importedPanels = absorbPanelLooks ? ShareImportedPanels(data) : null;
             var json = JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings);
             SafeJsonFile.Write(ProfileFilePath(id), json);
@@ -1624,9 +1642,7 @@ public sealed partial class ProfileManager : IDisposable
             string? first = null;
             foreach (var data in incoming)
             {
-                var probe = new NexusSettings();
-                ProfileSharing.WriteCategory(probe, data, category);
-                var json = JsonSerializer.Serialize(probe, PersistenceJsonContext.Default.NexusSettings);
+                var json = CategoryJson(data, category);
                 first ??= json;
                 if (json != first)
                 {
@@ -1642,6 +1658,39 @@ public sealed partial class ProfileManager : IDisposable
             kept.Add(ProfileSharing.Device);
         }
         return kept;
+    }
+
+    private static string CategoryJson(NexusSettings data, string category)
+    {
+        var probe = new NexusSettings();
+        ProfileSharing.WriteCategory(probe, data, category);
+        return JsonSerializer.Serialize(probe, PersistenceJsonContext.Default.NexusSettings);
+    }
+
+    public bool IsCategoryShared(string category) => _store.Load().SharedCategories.Contains(category);
+
+    /// <summary>True when Device is shared and <paramref name="data"/> holds other Deck keys or keyboard settings than the live shared value.</summary>
+    public bool DeviceDiffersFromShared(NexusSettings data)
+    {
+        var live = _store.Load();
+        return live.SharedCategories.Contains(ProfileSharing.Device)
+            && CategoryJson(data, ProfileSharing.Device) != CategoryJson(live, ProfileSharing.Device);
+    }
+
+    /// <summary>Caller holds the lock. Per-profile first flushes so every profile file keeps the shared value it holds, then stops sharing Device when the file's value differs.</summary>
+    private void ApplySharedDevice(NexusSettings data, SharedDeviceImport device)
+    {
+        var live = _store.Load();
+        if (device == SharedDeviceImport.TakeShared)
+        {
+            ProfileSharing.WriteCategory(data, live, ProfileSharing.Device);
+        }
+        else if (device == SharedDeviceImport.MakePerProfile && DeviceDiffersFromShared(data))
+        {
+            FlushActiveProfile();
+            _store.Update(s => s.SharedCategories.Remove(ProfileSharing.Device));
+            ServiceLog.Info("[profiles] import keeps the file's Deck keys, Device is now per-profile");
+        }
     }
 
     /// <summary>With Panels shared the imported file takes the live shared copy and the imported looks are returned for <see cref="MergeImportedPanels"/>; null when Panels is per-profile. Caller holds the lock.</summary>
@@ -1680,7 +1729,9 @@ public sealed partial class ProfileManager : IDisposable
         return added;
     }
 
-    public ProfileEntry ImportProfile(string name, NexusSettings data, bool replaceExisting = false)
+    /// <param name="beforeWrite">Runs on <paramref name="data"/> under the lock, once nothing can refuse the import and before anything is written.</param>
+    public ProfileEntry ImportProfile(string name, NexusSettings data, bool replaceExisting = false, Action<NexusSettings>? beforeWrite = null,
+        SharedDeviceImport device = SharedDeviceImport.Unchanged)
     {
         Nexus.Service.Lighting.PinMigration.Apply(data);
         Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(data);
@@ -1715,6 +1766,9 @@ public sealed partial class ProfileManager : IDisposable
                     throw new ProfileNameConflictException(trimmed);
                 }
 
+                ApplySharedDevice(data, device);
+                beforeWrite?.Invoke(data);
+
                 // Overwrite in place: keep the id, manifest position and
                 // CreatedAt so active/Primary references and the reorder
                 // list stay valid; adopt the imported name's casing.
@@ -1744,6 +1798,9 @@ public sealed partial class ProfileManager : IDisposable
                     throw new InvalidOperationException("Maximum number of profiles reached.");
                 }
 
+                ApplySharedDevice(data, device);
+                beforeWrite?.Invoke(data);
+
                 var id = Guid.NewGuid().ToString("N")[..8];
                 entry = new ProfileEntry { Id = id, Name = trimmed, CreatedAt = now, UpdatedAt = now };
 
@@ -1771,19 +1828,47 @@ public sealed partial class ProfileManager : IDisposable
 
     public ProfileEntry ImportProfileJson(string json, bool replaceExisting = false)
     {
+        var (name, data) = ParseProfileJson(json);
+        return ImportSettings(name, data, replaceExisting);
+    }
+
+    /// <summary>The name and settings of a profile file, wrapped or bare.</summary>
+    internal static (string Name, NexusSettings Data) ParseProfileJson(string json)
+    {
         // Imported profile JSON could be v1 shape from an older export.
-        var migrated = json;
-        var wrapper = JsonSerializer.Deserialize(migrated, PersistenceJsonContext.Default.ProfileExport);
+        var wrapper = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.ProfileExport);
         if (wrapper?.Settings is not null)
         {
-            SanitizeShaderParams(wrapper.Settings);
-            return ImportProfile(wrapper.Name ?? "Imported", wrapper.Settings, replaceExisting);
+            DropNullPanelEntries(wrapper.Settings);
+            return (wrapper.Name ?? "Imported", wrapper.Settings);
         }
 
-        var data = JsonSerializer.Deserialize(migrated, PersistenceJsonContext.Default.NexusSettings)
+        var data = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings)
                    ?? throw new InvalidOperationException("Invalid profile data.");
+        DropNullPanelEntries(data);
+        return ("Imported", data);
+    }
+
+    /// <summary>Imports parsed file settings: <see cref="ImportProfile"/> after the untrusted-value clamps.</summary>
+    internal ProfileEntry ImportSettings(string name, NexusSettings data, bool replaceExisting, Action<NexusSettings>? beforeWrite = null,
+        SharedDeviceImport device = SharedDeviceImport.Unchanged)
+    {
         SanitizeShaderParams(data);
-        return ImportProfile("Imported", data, replaceExisting);
+        return ImportProfile(name, data, replaceExisting, beforeWrite, device);
+    }
+
+    // A hand-edited file can null these, and every panel walk, a later profile switch included, reads them.
+    private static void DropNullPanelEntries(NexusSettings data)
+    {
+        data.PanelDevices ??= new();
+        foreach (var id in data.PanelDevices.Where(kv => kv.Value is null).Select(kv => kv.Key).ToList())
+        {
+            data.PanelDevices.Remove(id);
+        }
+        foreach (var record in data.PanelDevices.Values)
+        {
+            record.Presets?.RemoveAll(p => p is null);
+        }
     }
 
     /// <summary>
@@ -1912,7 +1997,8 @@ public sealed partial class ProfileManager : IDisposable
         {
             return;
         }
-        if (string.IsNullOrEmpty(_manifest.ActiveProfileId))
+        // Live settings are defaults then, not what the user saved.
+        if (string.IsNullOrEmpty(_manifest.ActiveProfileId) || _store.SavingStopped)
         {
             return;
         }
@@ -2163,18 +2249,43 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>Returns the raw deserialized contents of a profile file, or null if missing/corrupt. Used by sharing-aware load and copy paths.</summary>
     private NexusSettings? ReadProfileFile(string profileId)
     {
-        if (TryReadProfile(ProfileFilePath(profileId), out var data) != ProfileRead.Ok)
+        var path = ProfileFilePath(profileId);
+        if (TryReadProfile(path, out var data, out var text) != ProfileRead.Ok)
         {
             return null;
         }
         try
         {
             ApplyProfileMigrations(data);
-            return data;
         }
         catch
         {
             return null;
+        }
+        HealSmbusIds(path, data!, text);
+        return data;
+    }
+
+    /// <summary>Moved pairs seen on several devices this run whose keys are not copied out yet; a heal leaves them numbered.</summary>
+    internal IReadOnlySet<string> SmbusPending { get; set; } = new HashSet<string>();
+
+    /// <summary>Moves the Linux i2c ids of a file the move missed (unreadable then, restored since, or edited by an older build), only once the file has a copy.</summary>
+    private void HealSmbusIds(string path, NexusSettings data, string? text)
+    {
+        var map = Nexus.Service.Lighting.Rgb.SmbusIdMap.Heal(Nexus.Service.Lighting.Rgb.SmbusIdState.Of(_store.Load().Devices)).Without(SmbusPending);
+        if (map.IsEmpty || text is null || !map.MightMatch(text) || data.Unread is not null)
+        {
+            return;
+        }
+        var probe = JsonSerializer.SerializeToNode(data, PersistenceJsonContext.Default.NexusSettings);
+        Nexus.Service.Lighting.Rgb.SmbusIdMigration.DropState(probe);
+        if (!Nexus.Service.Lighting.Rgb.SmbusIdMigration.Rewrite(probe, Nexus.Service.Lighting.Rgb.SmbusIdMigration.Unambiguous(map, probe)))
+        {
+            return;
+        }
+        if (Nexus.Service.Lighting.Rgb.SmbusIdMigration.TryKeepFirstBackup(path))
+        {
+            Nexus.Service.Lighting.Rgb.SmbusIdMigration.Apply(data, map);
         }
     }
 
@@ -2214,10 +2325,12 @@ public sealed partial class ProfileManager : IDisposable
     /// JSON object (or cannot be opened): callers must not write it, since the write would replace what is there. A file
     /// with some bad sections is <see cref="ProfileRead.Ok"/> with those sections kept in <see cref="NexusSettings.Unread"/>.
     /// </summary>
-    private static ProfileRead TryReadProfile(string path, out NexusSettings? data)
+    private static ProfileRead TryReadProfile(string path, out NexusSettings? data) => TryReadProfile(path, out data, out _);
+
+    private static ProfileRead TryReadProfile(string path, out NexusSettings? data, out string? json)
     {
         data = null;
-        string? json;
+        json = null;
         try
         {
             json = SafeJsonFile.ReadText(path);
@@ -2258,6 +2371,97 @@ public sealed partial class ProfileManager : IDisposable
         var json = PersistedJson.Serialize(data);
         SafeJsonFile.Write(path, json);
         LoadProblems.NoteWritten(path, json);
+    }
+
+    /// <summary>False before <see cref="Initialize"/>, during an account hold or an unfinished swap, or while nothing is saved: profile files are not rewritten then.</summary>
+    internal bool CanMigrateSmbusIds
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return !string.IsNullOrEmpty(_manifest.ActiveProfileId) && _heldFor is null && !SwapMarkerSet && !_store.SavingStopped;
+            }
+        }
+    }
+
+    /// <summary>The lock profile reads and writes take; the Linux i2c id move holds it from reading the files to rewriting them.</summary>
+    internal object SyncRoot => _lock;
+
+    /// <summary>Every profile file holding ids <paramref name="map"/> moves, read whole; a file that does not read whole is left and heals when it is next read.</summary>
+    internal List<(string Path, NexusSettings Data)> ReadSmbusProfiles(Nexus.Service.Lighting.Rgb.SmbusIdMap map)
+    {
+        lock (_lock)
+        {
+            var files = new List<(string Path, NexusSettings Data)>();
+            foreach (var entry in _manifest.Profiles)
+            {
+                if (ReadWholeForSmbusIds(entry.Id, map) is { } data)
+                {
+                    files.Add((ProfileFilePath(entry.Id), data));
+                }
+            }
+            return files;
+        }
+    }
+
+    /// <summary>Writes a profile file the Linux i2c id move rewrote; false (logged) when the write failed.</summary>
+    internal bool WriteSmbusProfile(string path, NexusSettings data)
+    {
+        lock (_lock)
+        {
+            try
+            {
+                WriteProfile(path, data);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ServiceLog.Warn($"[profiles] could not write {Path.GetFileName(path)} with moved i2c device ids ({ex.Message}); it heals when next read");
+                return false;
+            }
+        }
+    }
+
+    /// <summary>A profile file holding mappable ids, read whole; null when it holds none, does not parse or has sections that did not read.</summary>
+    private NexusSettings? ReadWholeForSmbusIds(string profileId, Nexus.Service.Lighting.Rgb.SmbusIdMap map)
+    {
+        var path = ProfileFilePath(profileId);
+        try
+        {
+            if (!File.Exists(path) || !map.MightMatch(File.ReadAllText(path)))
+            {
+                return null;
+            }
+            // Checked on the raw bytes: SafeJsonFile.ReadText puts a last good copy over a damaged file.
+            if (!ParsesAsJson(File.ReadAllBytes(path))
+                || SafeJsonFile.ReadText(path) is not { } json
+                || ParseProfileText(path, json, out var data) != ProfileRead.Ok
+                || data!.Unread is not null)
+            {
+                ServiceLog.Warn($"[profiles] profile {profileId} did not read whole; its i2c device ids stay bus-numbered");
+                return null;
+            }
+            return data;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ServiceLog.Warn($"[profiles] could not read profile {profileId} for the i2c id move: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static bool ParsesAsJson(byte[] bytes)
+    {
+        try
+        {
+            using var _ = JsonDocument.Parse(bytes);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Moves a profile file's stored keeb brightness from the old default to the new one, rewriting the file only when it changed.</summary>
@@ -2346,7 +2550,8 @@ public sealed partial class ProfileManager : IDisposable
 
     private void SaveManifest()
     {
-        if (_manifestUnreadable)
+        // A switch saved while settings.json is not would pair its live state with another profile at the next start.
+        if (_manifestUnreadable || _store.SavingStopped)
         {
             return;
         }

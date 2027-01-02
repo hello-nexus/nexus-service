@@ -173,7 +173,9 @@ public static class AuthRequestPolicy
         if (!string.Equals(page.Scheme, ctx.Request.Scheme, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(page.Host.TrimEnd('.'), host.Host.TrimEnd('.'), StringComparison.OrdinalIgnoreCase)
             || page.Port != requestPort)
+        {
             return false;
+        }
         return await IsAllowedHostHeaderAsync(ctx);
     }
 
@@ -264,9 +266,9 @@ public static class AuthRequestPolicy
     /// <summary>
     /// Defense-in-depth <c>Sec-Fetch-Dest</c> check for <c>?token=</c>-bearing GET/HEAD
     /// requests. Blocks module-import destinations (<c>json</c>, <c>script</c>,
-    /// <c>worker</c>, <c>style</c>, etc.) on every route, while allowing media element
-    /// loads (<c>image</c>, <c>video</c>, <c>audio</c>) only on routes marked
-    /// <see cref="AllowQueryTokenAccess"/>.
+    /// <c>worker</c>, <c>style</c>, etc.) on every route, allows <c>websocket</c> only on
+    /// a WebSocket upgrade, and allows media element loads (<c>image</c>, <c>video</c>,
+    /// <c>audio</c>) only on routes marked <see cref="AllowQueryTokenAccess"/>.
     /// </summary>
     public static bool IsAllowedQueryTokenFetchDest(HttpContext ctx)
     {
@@ -277,6 +279,10 @@ public static class AuthRequestPolicy
         {
             return true;
         }
+
+        // WebKit (Safari, the macOS app window) sends "websocket" on every upgrade; Chromium sends none.
+        if (string.Equals(dest, "websocket", StringComparison.OrdinalIgnoreCase))
+            return ctx.WebSockets.IsWebSocketRequest;
 
         if (ctx.GetEndpoint()?.Metadata.GetMetadata<AllowQueryTokenAccess>() is not null)
         {

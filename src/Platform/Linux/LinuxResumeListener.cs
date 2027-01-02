@@ -34,7 +34,7 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
     private readonly Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? _hydroShift2;
     private readonly Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? _hydroShift2Curve;
     private readonly Nexus.Service.Cooling.CurveEngine? _curveEngine;
-    private readonly Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub? _miniHub;
+    private readonly Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHub? _miniHub;
     private readonly Nexus.Service.Peripherals.Hyte.Np50.Np50Hub? _np50;
     private readonly Nexus.Service.Peripherals.Hyte.SmartHub.SmartHubHub? _smartHub;
     private readonly Nexus.Service.Lighting.SleepBlackoutCoordinator? _blackout;
@@ -48,7 +48,7 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
 
     public LinuxResumeListener(RgbBridge bridge, Nexus.Service.QSeries.QSeriesPortWatcher? qseries = null, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null,
         Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? hydroShift2 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? hydroShift2Curve = null,
-        Nexus.Service.Cooling.CurveEngine? curveEngine = null, Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub? miniHub = null,
+        Nexus.Service.Cooling.CurveEngine? curveEngine = null, Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHub? miniHub = null,
         Nexus.Service.Peripherals.Hyte.Np50.Np50Hub? np50 = null, Nexus.Service.Peripherals.Hyte.SmartHub.SmartHubHub? smartHub = null,
         Nexus.Service.Lighting.SleepBlackoutCoordinator? blackout = null)
     {

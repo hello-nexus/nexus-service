@@ -70,8 +70,11 @@ public sealed class MacDisplayTopologyProvider : IDisplayTopologyProvider
                     Dpi = dpi,
                     IsPrimary = CGDisplayIsMain(handle.DisplayId) != 0,
                     IsInternal = handle.IsInternal,
+                    // macOS has no native touch-monitor support: the keyboard and mouse drive every display.
+                    IsTouch = false,
                     Orientation = DisplayOrientations.FromMacDegrees(CGDisplayRotation(handle.DisplayId)),
                     Fingerprint = EdidFingerprint.FromParts(handle.Manufacturer, handle.Model, handle.SerialNumber),
+                    Native = ReadNative(handle.DisplayId, handle.Name),
                 });
             }
         }
@@ -80,6 +83,30 @@ public sealed class MacDisplayTopologyProvider : IDisplayTopologyProvider
             Console.Error.WriteLine($"[displays-mac] topology enumerate failed: {ex.Message}");
         }
         return results;
+    }
+
+    // IOGraphicsTypes.h kDisplayModeNativeFlag
+    private const uint NativeModeFlag = 0x02000000;
+
+    private static DisplayNativeFacts ReadNative(uint displayId, string name)
+    {
+        var facts = new DisplayNativeFacts { ProductName = name };
+        var modes = CGDisplayCopyAllDisplayModes(displayId, IntPtr.Zero);
+        if (modes == IntPtr.Zero) return facts;
+        try
+        {
+            var count = CFArrayGetCount(modes);
+            for (nint i = 0; i < count; i++)
+            {
+                var mode = CFArrayGetValueAtIndex(modes, i);
+                if ((CGDisplayModeGetIOFlags(mode) & NativeModeFlag) == 0) continue;
+                facts.Width = (int)CGDisplayModeGetPixelWidth(mode);
+                facts.Height = (int)CGDisplayModeGetPixelHeight(mode);
+                break;
+            }
+        }
+        finally { CFRelease(modes); }
+        return facts;
     }
 
     // -- P/Invoke -----------------------------------------------------------
@@ -122,6 +149,23 @@ public sealed class MacDisplayTopologyProvider : IDisplayTopologyProvider
 
     [DllImport(CoreGraphics)]
     private static extern nint CGDisplayModeGetPixelHeight(IntPtr mode);
+
+    private const string CoreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
+
+    [DllImport(CoreGraphics)]
+    private static extern IntPtr CGDisplayCopyAllDisplayModes(uint display, IntPtr options);
+
+    [DllImport(CoreGraphics)]
+    private static extern uint CGDisplayModeGetIOFlags(IntPtr mode);
+
+    [DllImport(CoreFoundation)]
+    private static extern nint CFArrayGetCount(IntPtr array);
+
+    [DllImport(CoreFoundation)]
+    private static extern IntPtr CFArrayGetValueAtIndex(IntPtr array, nint index);
+
+    [DllImport(CoreFoundation)]
+    private static extern void CFRelease(IntPtr value);
 
     [DllImport(CoreGraphics)]
     private static extern void CGDisplayModeRelease(IntPtr mode);

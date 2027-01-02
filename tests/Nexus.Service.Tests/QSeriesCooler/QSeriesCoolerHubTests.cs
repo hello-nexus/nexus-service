@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Nexus.Service.Peripherals.Hyte.Np50;          // INp50Transport, Np50PortInfo
 using Nexus.Service.Peripherals.Hyte.QSeriesCooler;
-using RgbColor = Nexus.Service.Peripherals.Hyte.MiniHub.RgbColor;
+using RgbColor = Nexus.Service.Peripherals.Ibp.MiniHub.RgbColor;
 
 namespace Nexus.Service.Tests.QSeriesCooler;
 

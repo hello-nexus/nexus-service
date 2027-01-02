@@ -99,17 +99,18 @@ public static class DashboardPresetRoutes
             return Results.Json(result, AppJsonContext.Default.DashboardPresetsResponse);
         });
 
-        app.MapGet("/dashboard/presets/{presetId}/export", (string presetId, IConfigStore store) =>
+        app.MapGet("/dashboard/presets/{presetId}/export", (string presetId, IConfigStore store, Nexus.Service.Deck.DeckImageStore images) =>
         {
             var preset = DashboardPresets.GetForExport(store.Load().Panel, presetId);
             if (preset is null)
                 return Results.NotFound(ApiResponse.Fail("preset not found"));
-            var bytes = PresetPackage.WriteDashboard(preset);
+            var bytes = PresetPackage.WriteDashboard(preset, store.Load().StreamDeck, images);
             var fileName = PresetPackage.SafeExportFileName(preset.Name) + ".nexus-preset";
             return Results.File(bytes, "application/zip", fileName);
         }).LocalhostOnly();
 
-        app.MapPost("/dashboard/presets/import", async (HttpContext ctx, IConfigStore store, MultiplexHub hub) =>
+        app.MapPost("/dashboard/presets/import", async (HttpContext ctx, IConfigStore store, MultiplexHub hub,
+            Nexus.Service.Deck.DeckImageStore images, Nexus.Service.Deck.ListedAppIds listed, Nexus.Service.Auth.TokenService tokens) =>
         {
             using var body = await PresetPackage.ReadRequestBodyAsync(ctx);
             if (body is null)
@@ -120,18 +121,35 @@ public static class DashboardPresetRoutes
                 return Results.BadRequest(ApiResponse.Fail(read.ErrorCode!));
 
             if (RemoteAssistRequest.IsRepMarked(ctx)
-                && Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(read.Manifest!.Dashboard?.Layout, stored: null))
+                && (Nexus.Service.Deck.DeckActionPolicy.IntroducesOsTouching(read.Manifest!.Dashboard?.Layout, stored: null)
+                    || PresetDeckBundle.IntroducesOsTouching(read.Manifest)))
             {
                 return RemoteAssistRequest.RefuseOsAction();
             }
 
+            var layout = read.Manifest!.Dashboard!.Layout;
+            var isListed = listed.Snapshot();
+            if (DeckImportPrivilege.Check(ctx, tokens, PresetDeckBundle.PrivilegedActions(read.Manifest, [layout], isListed), out var dropPrivileged) is { } refusal)
+                return refusal;
+            if (dropPrivileged)
+                Nexus.Service.Deck.DeckLayoutPolicy.StripPrivileged(layout, isListed);
+
+            PresetPackage.RestoreDeckImages(images, read.DeckImages);
+            var deckAdded = false;
             var imported = false;
             DashboardPresetsResponse result = new();
             store.Update(s =>
             {
-                imported = DashboardPresets.Import(s.Panel, read.Manifest!.Dashboard!, read.Manifest.Name);
+                if (DashboardPresets.CanImport(s.Panel))
+                {
+                    deckAdded = PresetDeckBundle.Restore(
+                        s, read.Manifest!, [layout], dropPrivileged, isListed);
+                }
+                imported = DashboardPresets.Import(s.Panel, read.Manifest!.Dashboard!, read.Manifest.Name, ctx.Request.Query["liveName"].ToString());
                 result = DashboardPresets.ToResponse(s.Panel);
             });
+            if (deckAdded)
+                DeckRoutes.BroadcastPresetsChanged(hub, store);
             if (!imported)
                 return Results.BadRequest(ApiResponse.Fail(PresetPackageError.CapReached));
 

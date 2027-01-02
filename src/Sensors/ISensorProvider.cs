@@ -103,6 +103,12 @@ public interface ISensorProvider
     /// </summary>
     SensorExtras GetSensorExtras();
 
+    /// <summary>
+    /// Rises when hardware, or a sensor on it, shows up that was not there before; cheap enough to ask every second and never reads a device.
+    /// A provider that cannot tell returns 0, so a caller must not rely on it alone.
+    /// </summary>
+    long GetHardwareRevision() => 0;
+
     string GetOsVersion();
     void SetPollingRate(int pollingRate);
 

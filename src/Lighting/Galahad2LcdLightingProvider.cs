@@ -65,6 +65,7 @@ public sealed class Galahad2LcdLightingProvider :
         var (defX, defY, defW, defH) = DefaultLayout;
         return new LightingDevice
         {
+            Brand = "Lian Li",
             Id = zone.Id,
             DeviceKey = zone.DeviceKey,
             Name = zone.Name,

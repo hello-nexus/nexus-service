@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using Nexus.Service.Peripherals.Hyte.MiniHub;        // RgbColor
+using Nexus.Service.Peripherals.Ibp.MiniHub;        // RgbColor
 using Nexus.Service.Peripherals.Hyte.QSeriesCooler;
 
 namespace Nexus.Service.Tests.QSeriesCooler;

@@ -130,6 +130,7 @@ public sealed class AsiahorseUmbraLightingDeviceProvider :
         var ledCount = structure.Segments[0].LedCount;
         return new LightingDevice
         {
+            Brand = "Asiahorse",
             Id = id,
             DeviceKey = structure.DeviceKey,
             Name = structure.Name,

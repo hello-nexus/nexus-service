@@ -363,6 +363,28 @@ public class OpenRgbZoneCardsTests
     }
 
     [Fact]
+    public void Duo_headers_stay_separate_with_both_detected_and_empty_strips()
+    {
+        var duo = new RgbDevice
+        {
+            Name = "Corsair Commander Duo", Type = 3, Serial = "DUO", LedCount = 24,
+            Zones =
+            {
+                new RgbZone { Name = "ARGB Channel 1", ZoneType = 1, LedCount = 24, LedsMax = 50, Flags = RgbZone.FlagConfigurableSize },
+                new RgbZone { Name = "ARGB Channel 2", ZoneType = 1, LedCount = 0, LedsMax = 50, Flags = RgbZone.FlagConfigurableSize },
+            },
+        };
+        var settings = new NexusSettings();
+        var cards = OpenRgbZoneSupport.BuildCards(new[] { duo }, settings, isInit: true).Devices;
+        Assert.Equal(2, cards.Count);
+        Assert.All(cards, c => Assert.True(c.ZoneResizable));
+        Assert.Equal(24, cards[0].LedCount);
+        Assert.Equal(0, cards[1].LedCount);
+        Assert.Equal(50, OpenRgbZoneSupport.ClampPortLedCount(duo, 1, 80));
+        Assert.Equal(24, OpenRgbZoneSupport.BuildStructures(duo, settings)[1].FrameBaseOffset);
+    }
+
+    [Fact]
     public void Hardware_counted_configurable_device_keeps_its_whole_device_card()
     {
         var hue = RiingController(10);

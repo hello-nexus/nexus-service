@@ -48,6 +48,7 @@ public sealed class StreamedPanelCoordinator : BackgroundService
     // Panel record ids listed as present while their device holds the glass.
     private readonly Dictionary<IStreamedPanelDiscovery, string> _heldByDevice = new();
     private readonly IReadOnlyList<IStreamedPanelDiscovery> _discoveries;
+    private readonly List<(IConnectionAwareDiscovery Discovery, Action Handler)> _connectionSubscriptions = new();
     private readonly StreamedPanelStore _store;
     private readonly PanelDeviceRegistry _registry;
     private readonly Func<string, bool> _removePanel;
@@ -93,6 +94,12 @@ public sealed class StreamedPanelCoordinator : BackgroundService
         };
         _isCustomized = isCustomized ?? registry.IsCustomized;
         _discoveries = discoveries.ToList();
+        foreach (var discovery in _discoveries.OfType<IConnectionAwareDiscovery>())
+        {
+            Action handler = () => OnConnectionChanged(discovery);
+            discovery.ConnectionChanged += handler;
+            _connectionSubscriptions.Add((discovery, handler));
+        }
         _store = store;
         _registry = registry;
         _gate = gate;
@@ -117,8 +124,57 @@ public sealed class StreamedPanelCoordinator : BackgroundService
     {
         _gate.Changed -= OnGateChanged;
         _lockState?.Changed -= OnLockChanged;
+        foreach (var (discovery, handler) in _connectionSubscriptions)
+        {
+            discovery.ConnectionChanged -= handler;
+        }
         base.Dispose();
     }
+
+    private void OnConnectionChanged(IConnectionAwareDiscovery discovery)
+    {
+        List<string> panels;
+        lock (_lock)
+        {
+            panels = _bySerial.Values
+                .Where(ds => !ds.Session.Closed && ReferenceEquals(ds.Discovery, discovery))
+                .Select(ds => ds.Session.PanelDeviceId)
+                .ToList();
+        }
+        foreach (var id in panels)
+        {
+            _notifyPanelChanged?.Invoke(id);
+            // A static page sends no frames to carry the backlight to a re-attached panel.
+            if (discovery.IsConnected && !discovery.IsRemoved)
+            {
+                RestoreBacklight(id);
+            }
+        }
+        Wake();
+    }
+
+    private void RestoreBacklight(string panelDeviceId)
+    {
+        var epoch = _lockState?.Epoch ?? 0;
+        if (!ApplyBrightness(panelDeviceId) || ActiveFade(panelDeviceId) is not null
+            || _registry.Get(panelDeviceId)?.LockRestoreBrightness is null)
+        {
+            return;
+        }
+        TestHookBeforeMarkerClear?.Invoke();
+        // Runs off the lock path, so a lock that landed since the apply keeps the marker.
+        lock (_previewGate)
+        lock (_markerGate)
+        {
+            if ((_lockState?.Epoch ?? 0) == epoch && !IsLockSleeping(panelDeviceId))
+            {
+                SetMarker(panelDeviceId, null);
+            }
+        }
+    }
+
+    /// <summary>Test seam: runs between the reattach apply and its marker clear.</summary>
+    internal Action? TestHookBeforeMarkerClear { get; set; }
 
     /// <summary>
     /// True while the session lock holds this panel dark. Decided once per lock from the
@@ -332,7 +388,9 @@ public sealed class StreamedPanelCoordinator : BackgroundService
     // becomes a restore level.
     private int? CaptureRestoreLevel(string panelDeviceId)
     {
-        var record = _registry.Get(panelDeviceId);
+        PanelDeviceRecord? record;
+        // Waits out a marker clear in progress, so a marker about to go is not taken as kept.
+        lock (_markerGate) { record = _registry.Get(panelDeviceId); }
         if (record is null || record.LcdBrightness is not null || record.LockRestoreBrightness is not null)
         {
             return null;
@@ -602,10 +660,11 @@ public sealed class StreamedPanelCoordinator : BackgroundService
     }
 
     /// <summary>
-    /// Panel record ids currently owned by a live stream session, or whose glass their device
-    /// holds (<see cref="IStreamedPanelDiscovery.ListedWhileWithheld"/>). GET /panel/devices
-    /// stamps these so the dashboard can list a streamed panel: it is backed by neither a
-    /// curated device nor a display, so nothing else marks it as present and editable.
+    /// Panel record ids currently owned by a live stream session of a device still on the
+    /// bus, or whose glass their device holds
+    /// (<see cref="IStreamedPanelDiscovery.ListedWhileWithheld"/>). GET /panel/devices stamps
+    /// these so the dashboard can list a streamed panel: it is backed by neither a curated
+    /// device nor a display, so nothing else marks it as present and editable.
     /// </summary>
     public HashSet<string> LivePanelDeviceIds()
     {
@@ -614,7 +673,7 @@ public sealed class StreamedPanelCoordinator : BackgroundService
         {
             foreach (var ds in _bySerial.Values)
             {
-                if (!ds.Session.Closed)
+                if (!ds.Session.Closed && ds.Discovery is not IConnectionAwareDiscovery { IsRemoved: true })
                     ids.Add(ds.Session.PanelDeviceId);
             }
             ids.UnionWith(_heldByDevice.Values);
@@ -1059,9 +1118,10 @@ public sealed class StreamedPanelCoordinator : BackgroundService
         }
         if (records.TryGetValue(info.Serial, out var rec)
             && !string.IsNullOrEmpty(rec.PanelDeviceId)
-            && _registry.Get(rec.PanelDeviceId) is not null
+            && _registry.Get(rec.PanelDeviceId) is { } current
             && !(info.Profile.MultiInstance && HeldByAnotherSession(rec.PanelDeviceId, info.Serial)))
         {
+            SplitFromOtherType(records, info, rec, current);
             // Re-stamp: the driver can report a different surface than it did when the
             // record was minted (a Thermalright splits square from wide by model), and a
             // reused record would otherwise keep the old one for the life of the install.
@@ -1084,10 +1144,12 @@ public sealed class StreamedPanelCoordinator : BackgroundService
 
         // A multi-screen device's screens never share a record, nor lend one to another panel.
         var multiInstanceIds = records.Values.Where(r => r.MultiInstance).Select(r => r.PanelDeviceId).ToHashSet(StringComparer.Ordinal);
+        var shownElsewhere = PanelsShownByOthers(info.Serial);
         var record = _registry.Allocate(
             info.Profile.DisplayName,
             info.Profile.BuildCapabilities(),
-            info.Profile.MultiInstance ? _ => false : candidate => !multiInstanceIds.Contains(candidate.Id));
+            info.Profile.MultiInstance ? _ => false : candidate => !multiInstanceIds.Contains(candidate.Id),
+            candidate => shownElsewhere.ContainsKey(candidate.Id) && OtherType(candidate.Capabilities?.Family, info.Profile.Family));
         if (IsStrip(info.Profile) && _registry.Get(record.Id)?.Layout is null)
         {
             _registry.Patch(record.Id, new PanelDevicePatch { Layout = PanelLayoutDefaults.ForStrip(info.Profile.Surface) });
@@ -1172,6 +1234,73 @@ public sealed class StreamedPanelCoordinator : BackgroundService
     }
 
     /// <summary>
+    /// Splits a record that serials of two device types share: the device it is named for keeps it (and its id)
+    /// unless the other is showing it now; the device that leaves gets its own record with the shared look.
+    /// </summary>
+    private void SplitFromOtherType(Dictionary<string, StreamedPanelRecord> records, StreamedPanelDeviceInfo info, StreamedPanelRecord rec, PanelDeviceRecord current)
+    {
+        var stamped = current.Capabilities?.Family;
+        if (!OtherType(stamped, info.Profile.Family))
+        {
+            return;
+        }
+        var others = records
+            .Where(p => !string.Equals(p.Key, info.Serial, StringComparison.Ordinal) && string.Equals(p.Value.PanelDeviceId, current.Id, StringComparison.Ordinal))
+            .Select(p => p.Value)
+            .ToList();
+        if (others.Count == 0)
+        {
+            return;
+        }
+        PanelsShownByOthers(info.Serial).TryGetValue(current.Id, out var liveName);
+        var namedForThis = string.Equals(current.DisplayName, info.Profile.DisplayName.Trim(), StringComparison.Ordinal);
+        if (namedForThis && liveName is null)
+        {
+            // The other device allocates again on its next connect, apart from this one while both are connected.
+            foreach (var other in others)
+            {
+                other.PanelDeviceId = "";
+            }
+            _store.Save(records);
+            ServiceLog.Info($"[streamed-panel] record {current.Id} kept by serial={info.Serial}; {others.Count} other serial(s) of type '{stamped}' re-allocate");
+            return;
+        }
+        var split = _registry.SplitOff(current.Id, info.Profile.DisplayName, info.Profile.BuildCapabilities());
+        if (split is null)
+        {
+            return;
+        }
+        if (namedForThis)
+        {
+            _registry.Patch(current.Id, new PanelDevicePatch { DisplayName = liveName });
+        }
+        rec.PanelDeviceId = split.Id;
+        _store.Save(records);
+        ServiceLog.Info($"[streamed-panel] serial={info.Serial} split from record {current.Id} (type '{stamped}') to {split.Id}");
+    }
+
+    /// <summary>Two driver families that are both known and differ; a record stamped by no family matches any device.</summary>
+    internal static bool OtherType(string? recordFamily, string? family) =>
+        recordFamily is not null && family is not null && !string.Equals(recordFamily, family, StringComparison.Ordinal);
+
+    /// <summary>Panel record id -> profile name of each live session of another serial.</summary>
+    private Dictionary<string, string> PanelsShownByOthers(string serial)
+    {
+        var shown = new Dictionary<string, string>(StringComparer.Ordinal);
+        lock (_lock)
+        {
+            foreach (var ds in _bySerial.Values)
+            {
+                if (!string.Equals(ds.Info.Serial, serial, StringComparison.Ordinal))
+                {
+                    shown.TryAdd(ds.Session.PanelDeviceId, ds.Info.Profile.DisplayName);
+                }
+            }
+        }
+        return shown;
+    }
+
+    /// <summary>
     /// A multi-instance screen whose stored record another live session renders gets a fresh
     /// one: a build that shared one record across a device's screens left every serial on it.
     /// </summary>
@@ -1237,8 +1366,8 @@ public sealed class StreamedPanelCoordinator : BackgroundService
                 orientable.BindOrientation(ReadKnown);
             }
             // The backlight is a device command, so the transport writes it rather than
-            // filtering frames with it. Null is passed through: a record that carries no
-            // setting leaves the panel on whatever it powered up with.
+            // filtering frames with it. Null is passed through for a record that carries no
+            // setting; the transport decides what that panel gets.
             if (transport is IBrightnessPanelTransport dimmable)
             {
                 dimmable.BindBrightness(() => EffectiveBrightness(panelId));

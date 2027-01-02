@@ -46,13 +46,20 @@ public sealed class HostFaultTrackerTests
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await host.StartAsync(timeout.Token);
-        if (stopDeliberately)
+        try
         {
-            await host.StopAsync(timeout.Token);
+            if (stopDeliberately)
+            {
+                await host.StopAsync(timeout.Token);
+            }
+            else
+            {
+                await host.WaitForShutdownAsync(timeout.Token);
+            }
         }
-        else
+        catch (Exception) when (!timeout.IsCancellationRequested && typeof(TService) != typeof(IdleService))
         {
-            await host.WaitForShutdownAsync(timeout.Token);
+            // Host.StopAsync rethrows an unhandled BackgroundService exception.
         }
 
         return tracker;

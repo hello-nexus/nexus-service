@@ -1,7 +1,7 @@
 using System;
 using Microsoft.AspNetCore.Http;
 using Nexus.Service.Models;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Nexus.Service.Auth;
 
 namespace Nexus.Service.Routes;

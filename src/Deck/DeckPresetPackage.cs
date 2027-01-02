@@ -6,6 +6,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Nexus.Service.Persistence;
+using Nexus.Service.Platform;
 using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Deck;
@@ -229,45 +230,87 @@ public static class DeckPresetPackage
         return new DeckPackageReadResult { Manifest = manifest, Assets = assets };
     }
 
-    /// <summary>Builds the ZIP bytes for a preset's export: preset.json plus every referenced image icon's original from imageStore. Missing originals are skipped (best effort - the exported package still opens, just without that icon).</summary>
+    /// <summary>Builds the ZIP bytes for a preset's export: preset.json plus every referenced image icon's original from imageStore. An icon that is missing or does not fit <see cref="MaxPackageBytes"/> is cleared from the exported deck, since <see cref="Read"/> rejects a reference without its asset.</summary>
     public static byte[] Write(DeckPreset preset, DeckImageStore imageStore)
     {
+        var deck = DeckConfigNavigation.DeepCopyConfig(preset.Deck);
+        var manifest = new DeckPackageManifest
+        {
+            Format = 1,
+            Id = preset.TemplateId ?? preset.Id,
+            Name = preset.Name,
+            Author = preset.Author,
+            Version = preset.Version,
+            Description = preset.Description,
+            Cols = preset.Cols,
+            Rows = preset.Rows,
+            Deck = deck,
+        };
+        var remaining = MaxPackageBytes - JsonSerializer.SerializeToUtf8Bytes(manifest, AppJsonContext.Default.DeckPackageManifest).Length;
+
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
         {
-            var manifest = new DeckPackageManifest
-            {
-                Format = 1,
-                Id = preset.TemplateId ?? preset.Id,
-                Name = preset.Name,
-                Author = preset.Author,
-                Version = preset.Version,
-                Description = preset.Description,
-                Cols = preset.Cols,
-                Rows = preset.Rows,
-                Deck = preset.Deck,
-            };
-            using (var presetStream = zip.CreateEntry(PresetJsonName).Open())
-            {
-                JsonSerializer.Serialize(presetStream, manifest, AppJsonContext.Default.DeckPackageManifest);
-            }
-
-            foreach (var id in ImageIconIds(preset.Deck).Distinct(StringComparer.Ordinal))
+            var dropped = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var id in ImageIconIds(deck).Distinct(StringComparer.Ordinal).ToList())
             {
                 var loaded = imageStore.TryLoad(id);
-                if (loaded is null)
+                if (loaded is null || loaded.Value.Bytes.Length > remaining)
                 {
+                    ServiceLog.Warn($"[deck] icon {id} left out of the export: {(loaded is null ? "file missing" : "package size limit")}");
+                    dropped.Add(id);
                     continue;
                 }
                 var ext = AssetExtensions.FirstOrDefault(e => DeckImageStore.ContentTypeFor(e) == loaded.Value.ContentType) ?? ".png";
                 using var assetStream = zip.CreateEntry($"{AssetsPrefix}{id}{ext}").Open();
                 assetStream.Write(loaded.Value.Bytes);
+                remaining -= loaded.Value.Bytes.Length;
             }
+            ClearImageIcons(deck, dropped);
+
+            using var presetStream = zip.CreateEntry(PresetJsonName).Open();
+            JsonSerializer.Serialize(presetStream, manifest, AppJsonContext.Default.DeckPackageManifest);
         }
         return ms.ToArray();
     }
 
-    private static IEnumerable<string> ImageIconIds(DeckConfig deck) =>
+    private static void ClearImageIcons(DeckConfig deck, HashSet<string> ids)
+    {
+        foreach (var page in deck.Pages)
+        {
+            ClearImageIcons(page.Slots, ids);
+            ClearImageIcons(page.Dials, ids);
+        }
+    }
+
+    private static void ClearImageIcons(List<DeckDial>? dials, HashSet<string> ids)
+    {
+        foreach (var dial in DeckDials.Flatten(dials))
+        {
+            if (dial.Icon is { Kind: "image" } icon && ids.Contains(icon.Value))
+            {
+                dial.Icon = null;
+            }
+        }
+    }
+
+    private static void ClearImageIcons(List<DeckSlot> slots, HashSet<string> ids)
+    {
+        foreach (var slot in slots)
+        {
+            if (slot.Icon is { Kind: "image" } icon && ids.Contains(icon.Value))
+            {
+                slot.Icon = null;
+            }
+            if (slot.Folder is not null)
+            {
+                ClearImageIcons(slot.Folder.Slots, ids);
+                ClearImageIcons(slot.Folder.Dials, ids);
+            }
+        }
+    }
+
+    internal static IEnumerable<string> ImageIconIds(DeckConfig deck) =>
         deck.Pages.SelectMany(p => ImageIconIds(p.Slots).Concat(ImageIconIds(p.Dials)));
 
     private static IEnumerable<string> ImageIconIds(List<DeckDial>? dials)

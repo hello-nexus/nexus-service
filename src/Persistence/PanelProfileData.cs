@@ -167,6 +167,10 @@ public static class PanelProfileData
         return changed;
     }
 
+    /// <summary>The file's records and the live panels they pair with, the pairing a profile apply uses.</summary>
+    internal static IReadOnlyDictionary<PanelDeviceRecord, PanelDeviceRecord> PairWithLive(NexusSettings file, NexusSettings live) =>
+        Pair(file.PanelDevices.Values.Where(r => r is not null).ToList(), live.PanelDevices.Values.Where(r => !IsPhone(r)).ToList());
+
     private static bool MatchesLive(PanelDeviceRecord saved, Dictionary<PanelDeviceRecord, PanelDeviceRecord> matched, HashSet<string?> liveKeys) =>
         matched.ContainsKey(saved) || (saved.FingerprintKey is { } k && liveKeys.Contains(k));
 
@@ -279,6 +283,8 @@ public static class PanelProfileData
         var shape = Shape(layout);
         var seed = PanelLayoutDefaults.StripSeedFor(record);
         return (seed is not null && shape == Shape(seed))
+            || (record.Capabilities is { Family: Platform.Displays.KnownPanelDisplays.MeridianFamily, Surface: { } surface }
+                && PanelLayoutDefaults.MeridianSeeds(surface).Any(s => shape == Shape(s)))
             || shape == Shape(PanelLayoutDefaults.ForSurface(record.Capabilities?.Surface ?? PanelSurfaces.Y70));
     }
 

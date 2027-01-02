@@ -98,7 +98,7 @@ public sealed class ProfileRoutesIntegrationTests : IDisposable
         var defaultId = await DefaultProfileIdAsync(client);
 
         var exportRes = await client.GetAsync($"/profiles/{defaultId}/export");
-        using var exportDoc = JsonDocument.Parse(await exportRes.Content.ReadAsStringAsync());
+        using var exportDoc = JsonDocument.Parse(await ProfileExportFile.ReadJsonAsync(exportRes.Content));
         var settingsJson = exportDoc.RootElement.GetProperty("settings").GetRawText();
         var importBody = $$"""{"name":"Gaming","settings":{{settingsJson}}}""";
 
@@ -117,7 +117,7 @@ public sealed class ProfileRoutesIntegrationTests : IDisposable
         var defaultId = await DefaultProfileIdAsync(client);
 
         var exportRes = await client.GetAsync($"/profiles/{defaultId}/export");
-        using var exportDoc = JsonDocument.Parse(await exportRes.Content.ReadAsStringAsync());
+        using var exportDoc = JsonDocument.Parse(await ProfileExportFile.ReadJsonAsync(exportRes.Content));
         var settingsJson = exportDoc.RootElement.GetProperty("settings").GetRawText();
         var importBody = $$"""{"name":"Imported Copy","settings":{{settingsJson}}}""";
 
@@ -479,7 +479,7 @@ public sealed class ProfileRoutesIntegrationTests : IDisposable
             .GetProperty("profiles").GetArrayLength();
 
         var exportRes = await client.GetAsync($"/profiles/{defaultId}/export");
-        using var exportDoc = JsonDocument.Parse(await exportRes.Content.ReadAsStringAsync());
+        using var exportDoc = JsonDocument.Parse(await ProfileExportFile.ReadJsonAsync(exportRes.Content));
         var settingsJson = exportDoc.RootElement.GetProperty("settings").GetRawText();
         var importBody = $$"""{"name":"gaming","settings":{{settingsJson}}}""";
 

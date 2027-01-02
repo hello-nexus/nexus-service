@@ -217,6 +217,27 @@ public class OpenRgbControllerTimeoutTests
     }
 
     [Fact]
+    public async Task Settings_checked_for_one_connection_never_go_out_on_the_next()
+    {
+        await using var daemon = new FakeDaemon(answerHandshake: true, answerRequests: true);
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        Assert.True(await controller.TryConnectAsync());
+
+        Assert.False(await controller.SetSettingsAsync("Detectors", "{}", () => false));
+        Assert.False(await controller.SetSettingsAsync("Detectors", "{}", () =>
+        {
+            // The daemon is replaced right after the check was asked for.
+            controller.DisconnectAsync().GetAwaiter().GetResult();
+            Assert.True(controller.TryConnectAsync().GetAwaiter().GetResult());
+            return true;
+        }));
+        Assert.DoesNotContain(OpenRgbProtocol.PacketId.SettingsManagerSetSettings, daemon.Received);
+
+        Assert.True(await controller.SetSettingsAsync("Detectors", "{}", () => true));
+        Assert.Contains(OpenRgbProtocol.PacketId.SettingsManagerSetSettings, daemon.Received);
+    }
+
+    [Fact]
     public async Task Request_to_a_silent_daemon_times_out_drops_the_socket_and_reconnects_cleanly()
     {
         await using var daemon = new FakeDaemon(answerHandshake: true, answerRequests: false);

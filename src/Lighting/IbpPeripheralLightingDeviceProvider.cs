@@ -59,10 +59,40 @@ public sealed class IbpPeripheralLightingDeviceProvider : ILightingDeviceProvide
         var settings = _store.Load();
         foreach (var unit in attached)
         {
+            if (HasStaleSettings(unit, settings) && DropStaleSettings(unit))
+            {
+                settings = _store.Load();
+            }
             resp.Devices.AddRange(BuildCards(unit, settings));
         }
         return resp;
     }
+
+    // Read off the loaded document so a clean listing skips the store write; DropStaleSettings re-checks under the lock.
+    private static bool HasStaleSettings(IbpAttachedPeripheral unit, NexusSettings settings) =>
+        (!unit.Model.RateCapPicker && settings.Devices.LightingMaxRates.ContainsKey(unit.DeviceId))
+        || (unit.Model.StaticOnly && settings.Lighting.KeyReactions.ContainsKey(unit.DeviceId));
+
+    // A model without the picker has nothing to apply a saved cap; a static-only one takes no key reactions.
+    private bool DropStaleSettings(IbpAttachedPeripheral unit) => _store.TryUpdate(s =>
+    {
+        var changed = false;
+        if (!unit.Model.RateCapPicker && s.Devices.LightingMaxRates.ContainsKey(unit.DeviceId))
+        {
+            var rates = new Dictionary<string, int>(s.Devices.LightingMaxRates);
+            rates.Remove(unit.DeviceId);
+            s.Devices.LightingMaxRates = rates;
+            changed = true;
+        }
+        if (unit.Model.StaticOnly && s.Lighting.KeyReactions.ContainsKey(unit.DeviceId))
+        {
+            var reactions = new Dictionary<string, KeyReaction>(s.Lighting.KeyReactions);
+            reactions.Remove(unit.DeviceId);
+            s.Lighting.KeyReactions = reactions;
+            changed = true;
+        }
+        return changed;
+    });
 
     /// <summary>Card emission for one unit's current partition; static so tests cover it without a live hub.</summary>
     internal static List<LightingDevice> BuildCards(IbpAttachedPeripheral unit, NexusSettings settings)
@@ -92,9 +122,11 @@ public sealed class IbpPeripheralLightingDeviceProvider : ILightingDeviceProvide
         prefs.TryGetValue(zone.Id, out var pref);
         var (defX, defY, defW, defH) = DefaultLayout(unit.Model.Kind, slot);
         layouts.TryGetValue(zone.Id, out var layout);
+        var picker = unit.Model.RateCapPicker;
 
         return new LightingDevice
         {
+            Brand = "iBUYPOWER",
             Id = zone.Id,
             DeviceKey = zone.DeviceKey,
             Name = zone.Name,
@@ -119,7 +151,22 @@ public sealed class IbpPeripheralLightingDeviceProvider : ILightingDeviceProvide
             ZoneResizable = false,
             DeviceId = unit.DeviceId,
             ZoneCustomizable = true,
+            RateCapSupported = picker,
+            MaxRateHz = picker ? RateCapHz(unit, settings) : null,
+            DefaultMaxRateHz = picker ? unit.Model.MaxFrameRateHz : null,
+            MaxRateCeilingHz = picker ? unit.Model.MaxFrameRateHz : null,
+            StaticOnly = unit.Model.StaticOnly,
         };
+    }
+
+    /// <summary>The unit's frame rate cap in Hz: with the picker, the user's pick from <c>LightingMaxRates</c> (keyed by the unit's device id) held to the model's ceiling, else the model ceiling; 0 is uncapped.</summary>
+    internal static int RateCapHz(IbpAttachedPeripheral unit, NexusSettings settings)
+    {
+        var ceiling = unit.Model.MaxFrameRateHz;
+        if (ceiling <= 0) return 0;
+        return unit.Model.RateCapPicker && settings.Devices.LightingMaxRates.TryGetValue(unit.DeviceId, out var hz) && hz > 0
+            ? Math.Min(hz, ceiling)
+            : ceiling;
     }
 
     internal static string IconTypeFor(IbpPeripheralKind kind) =>
@@ -252,6 +299,7 @@ public sealed class IbpPeripheralLightingDeviceProvider : ILightingDeviceProvide
             foreach (var zone in zones)
             {
                 var frame = BuildOrReuseFrame(zone.Id, zone.FrameLedCount, unit.Model.Kind, zone.Ordinal, layouts, ref idx);
+                frame.KeyReactionsBlocked = unit.Model.StaticOnly;
                 frame.DeviceId = structure.DeviceId;
                 frames.Add(frame);
             }

@@ -3,10 +3,10 @@
   <PropertyGroup>
     <!-- Windows builds target a Win10-versioned TFM so we can use C#/WinRT
          projections (Windows.Media.Control for GSMTC media sessions, etc).
-         macOS/Linux stay on plain net10.0. The condition keys on RID first so
+         macOS/Linux stay on plain net11.0. The condition keys on RID first so
          a `-r win-x64` build picks the Windows TFM. -->
-    <TargetFramework Condition="$(RuntimeIdentifier.StartsWith('win')) OR $([MSBuild]::IsOSPlatform('Windows'))">net10.0-windows10.0.19041.0</TargetFramework>
-    <TargetFramework Condition="!$(RuntimeIdentifier.StartsWith('win')) AND !$([MSBuild]::IsOSPlatform('Windows'))">net10.0</TargetFramework>
+    <TargetFramework Condition="$(RuntimeIdentifier.StartsWith('win')) OR $([MSBuild]::IsOSPlatform('Windows'))">net11.0-windows10.0.19041.0</TargetFramework>
+    <TargetFramework Condition="!$(RuntimeIdentifier.StartsWith('win')) AND !$([MSBuild]::IsOSPlatform('Windows'))">net11.0</TargetFramework>
     <SupportedOSPlatformVersion Condition="$(RuntimeIdentifier.StartsWith('win')) OR $([MSBuild]::IsOSPlatform('Windows'))">10.0.19041.0</SupportedOSPlatformVersion>
     <EnableWindowsTargeting Condition="!$([MSBuild]::IsOSPlatform('Windows'))">true</EnableWindowsTargeting>
     <Nullable>enable</Nullable>
@@ -22,6 +22,9 @@
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ApplicationIcon>icon.ico</ApplicationIcon>
     <PublishAot>true</PublishAot>
+    <!-- An optimized publish skips the full Build target, and with it the Build-hooked targets below
+         (web bundle, firmware check, Linux update key pin). Off is the SDK 11 default; pinned so it stays off. -->
+    <UseOptimizedPublish>false</UseOptimizedPublish>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
@@ -104,6 +107,11 @@
   <PropertyGroup Condition="$(RuntimeIdentifier.StartsWith('linux')) OR ('$(RuntimeIdentifier)' == '' AND $([MSBuild]::IsOSPlatform('Linux')))">
     <DefineConstants>$(DefineConstants);LINUX</DefineConstants>
   </PropertyGroup>
+  <!-- LINUX_SOURCES: the Linux-only files are compiled (the inverse of their Compile Remove
+       group below). A RID-less Mac or Windows dev/test build has them but not LINUX. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == '' OR $(RuntimeIdentifier.StartsWith('linux'))">
+    <DefineConstants>$(DefineConstants);LINUX_SOURCES</DefineConstants>
+  </PropertyGroup>
 
   <!-- OFFICIAL_BUILD: derived, never set by hand. The build credential is the
        single input - CI mints a signed token into $(NEXUS_CLIENT_TOKEN); a lab
@@ -151,9 +159,8 @@
     <ProjectReference Include="external/LibreHardwareMonitor/LibreHardwareMonitorLib/LibreHardwareMonitorLib.csproj"
                       AdditionalProperties="GeneratePackageOnBuild=false" />
     <!-- The DiskInfoToolkit pulled in transitively by LHM predates the USB overlapped-I/O and timeout fixes, so it is pinned directly.
-         The newer one needs BlackSharp.Core 1.2.5, which LHM's RAMSPDToolkit-NDD only supports from its pinned version on. -->
+         RAMSPDToolkit-NDD and BlackSharp.Core come transitively from the vendored projects in external/LibreHardwareMonitor/third_party/. -->
     <PackageReference Include="DiskInfoToolkit" Version="2.2.2" />
-    <PackageReference Include="RAMSPDToolkit-NDD" Version="1.6.4" />
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="3.1.13" />
     <PackageReference Include="Microsoft.Win32.SystemEvents" Version="9.0.0" />
     <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
@@ -182,7 +189,7 @@
        Windows package brings native serial helpers; on Linux we read /dev/ttyACM
        directly. AOT-compatible since .NET 7. -->
   <ItemGroup>
-    <PackageReference Include="System.IO.Ports" Version="10.0.12" />
+    <PackageReference Include="System.IO.Ports" Version="11.0.1" />
   </ItemGroup>
 
   <!-- QRCoder: pure-managed QR code SVG generation for the panel phone pairing flow. -->
@@ -191,15 +198,15 @@
   </ItemGroup>
 
   <!-- OpenAPI document generation for docs/openapi.json (the REST-route
-       inventory). The .NET 10 stack is AOT-compatible; the doc is produced by
+       inventory). The .NET 11 stack is AOT-compatible; the doc is produced by
        the emit-openapi CLI path. The generator, MapOpenApi() and both packages
        are Debug-only, so a release build carries none of them.
        AspNetCore.OpenApi tracks the ASP.NET runtime;
-       Microsoft.OpenApi is pinned directly to 2.7.5 (overriding the 2.0.0 the
-       former pulls transitively) to clear advisory GHSA-v5pm-xwqc-g5wc. -->
+       Microsoft.OpenApi is pinned directly to a 3.x release (overriding the
+       version the former pulls transitively) to clear advisory GHSA-v5pm-xwqc-g5wc. -->
   <ItemGroup Condition="'$(Configuration)' == 'Debug'">
-    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.8" />
-    <PackageReference Include="Microsoft.OpenApi" Version="2.7.5" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="11.0.1" />
+    <PackageReference Include="Microsoft.OpenApi" Version="3.11.1" />
   </ItemGroup>
 
   <!-- SIPSorcery: WebRTC DataChannel direct P2P transport for the phone panel
@@ -804,6 +811,17 @@
     </Content>
   </ItemGroup>
 
+  <!-- Linux dfu-util: static musl build, committed like the Windows one.
+       Copied to {output}/tools/dfu-util/ on `dotnet publish -r linux-x64`;
+       provenance in Bundled/linux-x64/dfu-util/README.md. -->
+  <ItemGroup Condition="('$(RuntimeIdentifier)' == 'linux-x64' OR ('$(RuntimeIdentifier)' == '' AND $([MSBuild]::IsOSPlatform('Linux')))) AND Exists('Bundled/linux-x64/dfu-util')">
+    <Content Include="Bundled/linux-x64/dfu-util/**/*.*">
+      <Link>tools/dfu-util/%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
   <!-- WinUSB driver (signed .inf + .cat + coinstallers) bound to the DFU
        bootloader (VID 3402/PID 0A00) via pnputil before flashing. Committed.
        Ships in release alongside dfu-util - the WinUSB install is part of the
@@ -1080,6 +1098,10 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(RuntimeIdentifier)' != '' AND !$(RuntimeIdentifier.StartsWith('linux'))">
+    <Compile Remove="src/Activity/BeatsProvider.cs" />
+    <Compile Remove="src/Activity/LinuxAudioDeviceProvider.cs" />
+    <Compile Remove="src/Activity/PulseAudioGraph.cs" />
+    <Compile Remove="src/Activity/SessionAudioCli.cs" />
     <Compile Remove="src/Activity/LinuxMediaProvider.cs" />
     <Compile Remove="src/Activity/LinuxNetworkProvider.cs" />
     <Compile Remove="src/Activity/LinuxScreenTimeProvider.cs" />
@@ -1102,7 +1124,7 @@
     <Compile Remove="src/Peripherals/Hid/LinuxHidEnumerator.cs" />
     <Compile Remove="src/Peripherals/Hyte/Cnvs/LinuxCnvsPortDiscovery.cs" />
     <Compile Remove="src/Peripherals/Hyte/LinuxSerialDiscovery.cs" />
-    <Compile Remove="src/Peripherals/Hyte/MiniHub/LinuxMiniHubPortDiscovery.cs" />
+    <Compile Remove="src/Peripherals/Ibp/MiniHub/LinuxMiniHubPortDiscovery.cs" />
     <Compile Remove="src/Peripherals/Hyte/Np50/LinuxNp50PortDiscovery.cs" />
     <Compile Remove="src/Peripherals/Hyte/QSeriesCooler/LinuxQSeriesCoolerPortDiscovery.cs" />
     <Compile Remove="src/Peripherals/Hyte/SmartHub/LinuxSmartHubPortDiscovery.cs" />

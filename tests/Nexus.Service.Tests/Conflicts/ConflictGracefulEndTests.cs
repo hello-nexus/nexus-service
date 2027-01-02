@@ -366,4 +366,137 @@ public class ConflictGracefulEndTests
         Assert.Contains("iCUE", icue.GracefulProcessNames);
         Assert.All(icue.GracefulProcessNames, n => Assert.Contains(n, icue.ProcessNames));
     }
+
+    private static readonly ConflictAppDefinition SmbusApp = new()
+    {
+        Id = "smbus",
+        DisplayName = "SMBus App",
+        ProcessNames = new[] { "SmbusApp" },
+        UsesSmbus = true,
+    };
+
+    private static ConflictGracefulEnd Recording(
+        List<string> events,
+        Action<ConflictAppDefinition>? kill = null) => new(
+            _ => Array.Empty<int>(),
+            _ => 0,
+            (_, _) => SessionEndOutcome.Delivered,
+            _ => false,
+            _ => false,
+            kill ?? (def => events.Add($"kill:{def.Id}")),
+            () => 0,
+            _ => { },
+            pauseSpd: () =>
+            {
+                events.Add("pause");
+                return new ActionDisposable(() => events.Add("unpause"));
+            },
+            waitOutsideSmbus: () => events.Add("wait"),
+            reclaimSmbus: (reason, _) => events.Add($"reclaim:{reason}"),
+            enterSmbusKillGate: () =>
+            {
+                events.Add("gate:enter");
+                return new ActionDisposable(() => events.Add("gate:exit"));
+            },
+            runUnderSmbusKillLock: (_, run) =>
+            {
+                events.Add("lock:enter");
+                try { run(); }
+                finally { events.Add("lock:exit"); }
+            });
+
+    [Fact]
+    public void An_smbus_app_is_killed_under_the_lock_and_gate_then_the_mutex_is_reclaimed()
+    {
+        var events = new List<string>();
+
+        Recording(events).End(SmbusApp);
+
+        Assert.Equal(
+            new[] { "pause", "wait", "gate:enter", "lock:enter", "kill:smbus", "lock:exit", "reclaim:after conflict kill (smbus)", "gate:exit", "unpause" },
+            events);
+    }
+
+    [Fact]
+    public void A_kill_that_throws_still_reclaims_and_releases()
+    {
+        var events = new List<string>();
+
+        Assert.Throws<InvalidOperationException>(() => Recording(events, _ => throw new InvalidOperationException("boom")).End(SmbusApp));
+
+        Assert.Equal(
+            new[] { "pause", "wait", "gate:enter", "lock:enter", "lock:exit", "reclaim:after conflict kill (smbus)", "gate:exit", "unpause" },
+            events);
+    }
+
+    [Fact]
+    public void An_app_that_does_not_use_the_smbus_is_only_killed()
+    {
+        var events = new List<string>();
+
+        Recording(events).End(Plain);
+
+        Assert.Equal(new[] { "kill:plain" }, events);
+    }
+
+    [Fact]
+    public void An_smbus_app_that_closes_itself_has_the_mutex_reclaimed_with_no_kill()
+    {
+        var now = 0L;
+        var events = new List<string>();
+        var end = new ConflictGracefulEnd(
+            _ => now >= 1000 ? Array.Empty<int>() : new[] { 7 },
+            _ => 60_000 + now,
+            (_, _) => SessionEndOutcome.Delivered,
+            _ => now < 1000,
+            _ => false,
+            def => events.Add($"kill:{def.Id}"),
+            () => now,
+            ms => now += ms,
+            pauseSpd: () => new ActionDisposable(() => { }),
+            waitOutsideSmbus: () => { },
+            reclaimSmbus: (reason, _) => events.Add($"reclaim:{reason}"));
+
+        end.End(new ConflictAppDefinition
+        {
+            Id = "app",
+            DisplayName = "App",
+            ProcessNames = new[] { "App" },
+            GracefulProcessNames = new[] { "App" },
+            UsesSmbus = true,
+        });
+
+        Assert.Equal(new[] { "reclaim:after conflict close (app)" }, events);
+    }
+
+    [Theory]
+    [InlineData("msi-center", true)]
+    [InlineData("msi-led-keeper", true)]
+    [InlineData("msi-mystic-light", true)]
+    [InlineData("icue", true)]
+    [InlineData("windows-dynamic-lighting", false)]
+    [InlineData("logitech-ghub", false)]
+    [InlineData("elgato-stream-deck", false)]
+    public void The_catalog_marks_the_apps_that_use_the_smbus(string id, bool usesSmbus)
+    {
+        Assert.Equal(usesSmbus, Assert.Single(ConflictAppCatalog.All, d => d.Id == id).UsesSmbus);
+    }
+
+    // Renaming one of these processes or dropping the mark loses the lock, pause and reclaim around its kill.
+    [Theory]
+    [InlineData("msi-center", "MSI.CentralServer", "MSI Center")]
+    [InlineData("msi-led-keeper", "LedKeeper", "LEDKeeper2")]
+    [InlineData("msi-mystic-light", "Mystic_Light", "MysticLight", "MysticLight_x64")]
+    public void The_msi_lighting_processes_are_ended_as_smbus_users(string id, params string[] processes)
+    {
+        var def = Assert.Single(ConflictAppCatalog.All, d => d.Id == id);
+
+        Assert.True(def.UsesSmbus);
+        Assert.Equal(processes, def.ProcessNames);
+    }
+
+    private sealed class ActionDisposable(Action onDispose) : IDisposable
+    {
+        public void Dispose() => onDispose();
+    }
 }

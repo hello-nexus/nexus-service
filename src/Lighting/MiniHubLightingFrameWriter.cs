@@ -5,9 +5,9 @@ using Microsoft.Extensions.Hosting;
 using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Lighting.Zones;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Nexus.Service.Persistence;
-using MiniHubColor = Nexus.Service.Peripherals.Hyte.MiniHub.RgbColor;
+using MiniHubColor = Nexus.Service.Peripherals.Ibp.MiniHub.RgbColor;
 
 namespace Nexus.Service.Lighting;
 

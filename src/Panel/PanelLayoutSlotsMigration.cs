@@ -51,10 +51,10 @@ public static class PanelLayoutSlotsMigration
     /// <summary>
     /// A copy of the layout with its own page and widget ids so each slot is fully independent: a widget's
     /// settings are found by id, and a deck widget's mode and preset live in a row keyed by id, which the copy
-    /// gets as well, unless it already has one. The ids derive from the old ones, so the same input always gives
-    /// the same copy.
+    /// gets as well, unless it already has one. The ids derive from the old ones and <paramref name="salt"/>, so the
+    /// same input always gives the same copy.
     /// </summary>
-    private static PanelLayoutDto? CopyWithFreshIds(NexusSettings doc, PanelLayoutDto? source)
+    internal static PanelLayoutDto? CopyWithFreshIds(NexusSettings doc, PanelLayoutDto? source, string salt = "/portrait")
     {
         var copy = PanelPresets.CloneLayout(source);
         if (copy is null)
@@ -65,7 +65,7 @@ public static class PanelLayoutSlotsMigration
         void ReidentifyWidget(PanelWidgetDto widget)
         {
             var old = widget.Id;
-            widget.Id = FreshId(old);
+            widget.Id = FreshId(old, salt);
             widgetIds[old] = widget.Id;
             var oldRow = Deck.DeckInstanceResolver.WidgetInstanceId(old);
             var newRow = Deck.DeckInstanceResolver.WidgetInstanceId(widget.Id);
@@ -82,7 +82,7 @@ public static class PanelLayoutSlotsMigration
         }
         foreach (var page in copy.Pages)
         {
-            var newPage = FreshId(page.Id);
+            var newPage = FreshId(page.Id, salt);
             if (copy.ActivePageId == page.Id)
             {
                 copy.ActivePageId = newPage;
@@ -104,8 +104,8 @@ public static class PanelLayoutSlotsMigration
         return copy;
     }
 
-    private static string FreshId(string id) =>
-        new System.Guid(System.Security.Cryptography.MD5.HashData(System.Text.Encoding.UTF8.GetBytes(id + "/portrait"))).ToString();
+    private static string FreshId(string id, string salt) =>
+        new System.Guid(System.Security.Cryptography.MD5.HashData(System.Text.Encoding.UTF8.GetBytes(id + salt))).ToString();
 
     /// <summary>
     /// Non-square glass takes quarter turns from this version on, so a quarter stored on one before it was

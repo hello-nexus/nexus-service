@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Linq;
 using Nexus.Service.Lighting.Mappings;
 
@@ -16,6 +17,7 @@ public class HyteChainArtifactsTests
     [InlineData("product:hyte-fr12", "FR12", 33)]
     [InlineData("product:hyte-fr12-trio", "FR12 Trio", 68)]
     [InlineData("product:hyte-ln80", "LN80", 45)]
+    [InlineData("product:hyte-r80-se", "R80 SE", 32)]
     [InlineData("product:hyte-y50-solo", "Y50 Solo Fan", 8)]
     [InlineData("product:hyte-y50-trio", "Y50 Trio Fan", 24)]
     public void Each_product_keeps_its_validated_led_count(string key, string name, int ledCount)
@@ -39,6 +41,19 @@ public class HyteChainArtifactsTests
             var result = MappingLint.Validate(artifact!);
             Assert.True(result.Ok, $"{product.Key}: {string.Join("; ", result.Errors)}");
             Assert.False(result.AutoApplyIneligible, product.Key);
+        }
+    }
+
+    [Fact]
+    public void Every_product_lays_out_exactly_its_led_count()
+    {
+        // A layout that splits the count into equal parts (fans, ring sides)
+        // must not drop the remainder.
+        foreach (var product in HyteChainArtifacts.All)
+        {
+            var zone = HyteChainArtifacts.Build(product.Key)!.Zones[0];
+            Assert.Equal(product.LedCount, zone.Leds.Count);
+            Assert.Equal(Enumerable.Range(0, product.LedCount), zone.Leds.Select(l => l.I));
         }
     }
 
@@ -79,6 +94,80 @@ public class HyteChainArtifactsTests
         // Cell-centred and strictly increasing, so no two LEDs stack.
         Assert.Equal(leds.Select(l => l.U).OrderBy(u => u).ToArray(), leds.Select(l => l.U).ToArray());
         Assert.Equal(leds.Count, leds.Select(l => l.U).Distinct().Count());
+    }
+
+    [Fact]
+    public void The_r80_se_runs_its_outer_ring_then_its_inner_ring_as_wired()
+    {
+        // Both rings run right along the bottom, up the right, left across the
+        // top and down the left, from the start cells measured on hardware.
+        var r80 = HyteChainArtifacts.Build("product:hyte-r80-se")!;
+        var zone = r80.Zones[0];
+        var leds = zone.Leds;
+        Assert.Equal(1f, zone.AspectRatio);
+
+        AssertRing(Cells(leds.Take(16).ToList(), start: 2));
+        AssertRing(Cells(leds.Skip(16).ToList(), start: 0));
+        Assert.Equal((0.6125f, 0.95f), (leds[0].U, leds[0].V));
+        Assert.Equal((0.1625f, 0.95f), (leds[14].U, leds[14].V));
+        Assert.Equal((0.3875f, 0.95f), (leds[15].U, leds[15].V));
+
+        float MinU(IEnumerable<MappingLed> r) => r.Min(l => l.U);
+        float MaxU(IEnumerable<MappingLed> r) => r.Max(l => l.U);
+        float MinV(IEnumerable<MappingLed> r) => r.Min(l => l.V);
+        float MaxV(IEnumerable<MappingLed> r) => r.Max(l => l.V);
+        var outer = leds.Take(16).ToList();
+        var inner = leds.Skip(16).ToList();
+
+        // The inner ring sits strictly inside the outer one, on the same center.
+        Assert.True(MinU(inner) > MinU(outer) && MaxU(inner) < MaxU(outer));
+        Assert.True(MinV(inner) > MinV(outer) && MaxV(inner) < MaxV(outer));
+        Assert.Equal((MinU(outer) + MaxU(outer)) / 2, (MinU(inner) + MaxU(inner)) / 2, 4);
+        Assert.Equal((MinV(outer) + MaxV(outer)) / 2, (MinV(inner) + MaxV(inner)) / 2, 4);
+        Assert.Equal(32, leds.Select(l => (l.U, l.V)).Distinct().Count());
+    }
+
+    /// <summary>A ring's LEDs in cell order from the bottom-left cell, given the cell its wire starts in.</summary>
+    private static List<MappingLed> Cells(List<MappingLed> wired, int start)
+        => Enumerable.Range(0, wired.Count).Select(c => wired[(c - start + wired.Count) % wired.Count]).ToList();
+
+    private static void AssertRing(List<MappingLed> ring)
+    {
+        var bottom = ring.Take(4).ToList();
+        var right = ring.Skip(4).Take(4).ToList();
+        var top = ring.Skip(8).Take(4).ToList();
+        var left = ring.Skip(12).Take(4).ToList();
+
+        // V grows downward. Each side is one straight row or column.
+        Assert.Single(bottom.Select(l => l.V).Distinct());
+        Assert.Single(right.Select(l => l.U).Distinct());
+        Assert.Single(top.Select(l => l.V).Distinct());
+        Assert.Single(left.Select(l => l.U).Distinct());
+        Assert.True(bottom[0].V > top[0].V);
+        Assert.True(right[0].U > left[0].U);
+
+        // Directions of travel.
+        Assert.Equal(bottom.Select(l => l.U).OrderBy(u => u), bottom.Select(l => l.U));
+        Assert.Equal(right.Select(l => l.V).OrderByDescending(v => v), right.Select(l => l.V));
+        Assert.Equal(top.Select(l => l.U).OrderByDescending(u => u), top.Select(l => l.U));
+        Assert.Equal(left.Select(l => l.V).OrderBy(v => v), left.Select(l => l.V));
+
+        // The first cell is the bottom side's leftmost; the last sits on the
+        // left side just above it.
+        Assert.Equal(ring.Min(l => l.U), left[3].U);
+        Assert.True(ring[0].U < bottom[1].U && ring[0].U > left[3].U);
+        Assert.True(left[3].V < ring[0].V && left[3].V > left[2].V);
+    }
+
+    [Fact]
+    public void The_r80_se_is_listed_with_aio_lighting_not_fans()
+    {
+        // It is an AIO RGB block, so it files with the pump heads.
+        var aio = BuiltInMappingsCatalog.Search("R80", "AIO", 50);
+        var fans = BuiltInMappingsCatalog.Search("R80", "Fan", 50);
+
+        Assert.Contains(aio, r => r.Key == "product:hyte-r80-se");
+        Assert.DoesNotContain(fans, r => r.Key == "product:hyte-r80-se");
     }
 
     [Fact]

@@ -255,6 +255,42 @@ public class UmbraConnectionWorkerTests
     }
 
     [Fact]
+    public async Task V1_publishes_ports_that_appear_after_connect_without_a_restart()
+    {
+        var fake = new UmbraDeviceFake(productId: UmbraProtocol.ProductIdV1);
+        var lighting = new AsiahorseUmbraLightingDeviceProvider(_hub, _store);
+        using var worker = new UmbraConnectionWorker(new FakeEnumerator(fake), _hub, lighting,
+            new AsiahorseUmbraCoolingProvider(_hub, _store), _gate, new HardwarePresence(new FakeUsb(fake.ProductId)), _store);
+        var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lighting.DevicesChanged += () =>
+        {
+            if (!_hub.IsConnected) return;
+            if (_hub.Snapshot.TotalLeds() == 0)
+            {
+                fake.Ports[2][0] = 12;
+            }
+            else
+            {
+                recovered.TrySetResult();
+            }
+        };
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            await recovered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(1, _hub.ConnectEpoch);
+            Assert.Equal(12, Assert.Single(lighting.GetAll().Devices).LedCount);
+            Assert.Equal("asiahorse-umbra:port:3", Assert.Single(lighting.BuildFrames(0)).Id);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            _hub.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task Fe05_connect_publishes_fan_channel_and_handback_returns_fans_to_mb_pwm()
     {
         var store = new InMemoryConfigStore();

@@ -491,11 +491,13 @@ public class DevSimEventsTests
         settings.Components.Gpu = false;
         var shown = DiagnosticsHealthModel.ApplySimulation(real, sim, settings);
 
-        Assert.Equal(new[] { "storage:sim-smart" }, shown.Components.Select(c => c.Id));
-        Assert.Equal(HealthStatuses.Watch, shown.Overall);
+        // The GPU toggle is retired: real GPU components ignore it, so the simulated one does too.
+        Assert.Equal(new[] { "gpu:sim-tdr", "storage:sim-smart" }, shown.Components.Select(c => c.Id));
+        Assert.Equal(HealthStatuses.Act, shown.Overall);
 
-        var alerts = DiagnosticsHealthModel.FilterSimulated(sim.AlertComponentsFor("health.gpuTdr"), settings);
-        Assert.Empty(alerts);
+        Assert.Single(DiagnosticsHealthModel.FilterSimulated(sim.AlertComponentsFor("health.gpuTdr"), settings));
+        settings.IgnoredComponents.Add("gpu:sim-tdr");
+        Assert.Empty(DiagnosticsHealthModel.FilterSimulated(sim.AlertComponentsFor("health.gpuTdr"), settings));
     }
 
     [Fact]

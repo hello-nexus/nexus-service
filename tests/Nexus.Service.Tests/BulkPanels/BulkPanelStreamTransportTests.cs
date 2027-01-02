@@ -32,6 +32,162 @@ public class BulkPanelStreamTransportTests
     }
 
     [Fact]
+    public void A_reattached_panel_gets_the_backlight_command_again()
+    {
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver(ZMatricesModel.Lmk100));
+        Assert.True(hub.Attach(new RecordingPipe(), null));
+        using var transport = new BulkPanelStreamTransport(hub, "serial");
+        transport.BindBrightness(() => 40);
+        transport.ApplyBrightness();
+
+        hub.Detach();
+        var pipe = new RecordingPipe();
+        Assert.True(hub.Attach(pipe, null));
+        var frame = new byte[hub.FrameBytes];
+        transport.Write(frame);
+        // An explicit apply skips the re-read delay, so only the sent-attach guard holds the command back.
+        transport.ApplyBrightness();
+
+        var command = Assert.Single(pipe.PipeWrites, w => w.Data[2] == 0x04).Data;
+        Assert.Equal(0, command[3]);
+        Assert.Equal(40, command[4]);
+    }
+
+    [Fact]
+    public void A_static_page_still_re_sends_the_backlight_after_a_reattach()
+    {
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver(ZMatricesModel.Lmk100));
+        Assert.True(hub.Attach(new RecordingPipe(), null));
+        using var transport = new BulkPanelStreamTransport(hub, "serial");
+        transport.BindBrightness(() => 40);
+        transport.ApplyBrightness();
+        transport.Open();
+
+        hub.Detach();
+        var pipe = new RecordingPipe();
+        Assert.True(hub.Attach(pipe, null));
+
+        Assert.True(SpinWait.SpinUntil(() => pipe.PipeWrites.ToArray().Any(w => w.Data[2] == 0x04), 5000));
+    }
+
+    [Fact]
+    public void The_lmk100_gets_picture_mode_before_its_first_backlight_frame_on_every_attach()
+    {
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver(ZMatricesModel.Lmk100));
+        using var transport = new BulkPanelStreamTransport(hub, "serial");
+        transport.BindBrightness(() => 40);
+        foreach (var pipe in new[] { new RecordingPipe(), new RecordingPipe() })
+        {
+            hub.Detach();
+            Assert.True(hub.Attach(pipe, null));
+            transport.ApplyBrightness();
+
+            // As captured from the vendor app on firmware 1.0.3, with the level at 40.
+            var commands = pipe.PipeWrites.Select(w => Convert.ToHexString(w.Data)).ToArray();
+            Assert.Equal(new[] { "AA2E0501" + new string('0', 74) + "DE00", "AA2E040028" + new string('0', 78) + "2C00" }, commands);
+        }
+    }
+
+    // Firmware 1.0.3 shows no picture while the level is 0, and applies a later level only once a picture is shown again.
+    [Fact]
+    public void Waking_an_lmk100_from_0_keeps_pictures_flowing_after_the_new_level()
+    {
+        var pipe = new RecordingPipe();
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver(ZMatricesModel.Lmk100));
+        Assert.True(hub.Attach(pipe, null));
+        using var transport = new BulkPanelStreamTransport(hub, "serial");
+        int? wanted = 0;
+        transport.BindBrightness(() => wanted);
+        transport.Open();
+        transport.Write(new byte[hub.FrameBytes]);
+        transport.ApplyBrightness();
+
+        wanted = 100;
+        Assert.True(transport.ApplyBrightness());
+
+        // No new frame comes from the page: the keepalive alone must follow the wake with a picture.
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var writes = pipe.Sequence.ToArray();
+            int wake = Array.FindIndex(writes, w => w.Pipe == ZMatricesProtocol.CommandPipe && w.Data.Length == 46 && w.Data[2] == 0x04 && w.Data[4] == 100);
+            return wake >= 0 && writes.Skip(wake + 1).Any(w => w.Pipe == 0 && w.Data.AsSpan().StartsWith("Start"u8));
+        }, 5000));
+        var levels = pipe.PipeWrites.Where(w => w.Data[2] == 0x04).Select(w => w.Data[4]).ToArray();
+        Assert.Equal(new byte[] { 0, 100 }, levels);
+    }
+
+    [Theory]
+    [InlineData("lmk100")]
+    [InlineData("zmatrices-max-e87")]
+    [InlineData("zmatrices-lcd")]
+    [InlineData("arc")]
+    public void A_replugged_panel_on_a_static_page_gets_a_picture_after_its_backlight(string handlerId)
+    {
+        var model = new[] { ZMatricesModel.Lmk100, ZMatricesModel.MaxE87, ZMatricesModel.GlacierMatrix, ZMatricesModel.Arc }.Single(m => m.HandlerId == handlerId);
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver(model));
+        Assert.True(hub.Attach(new RecordingPipe(), null));
+        using var transport = new BulkPanelStreamTransport(hub, "serial");
+        transport.BindBrightness(() => 40);
+        transport.Open();
+        transport.Write(new byte[hub.FrameBytes]);
+
+        hub.Detach();
+        var pipe = new RecordingPipe();
+        Assert.True(hub.Attach(pipe, null));
+
+        // The page renders nothing after the replug: the picture has to come from the transport itself.
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var writes = pipe.Sequence.ToArray();
+            int backlight = Array.FindIndex(writes, w => w.Pipe == ZMatricesProtocol.CommandPipe && w.Data[2] == 0x04 && w.Data[4] == 40);
+            return backlight >= 0 && writes.Skip(backlight + 1).Any(w => w.Pipe == 0 && w.Data.AsSpan().StartsWith("Start"u8));
+        }, 5000));
+        Assert.Equal(0x05, pipe.Sequence.First().Data[2]);
+    }
+
+    [Theory]
+    [InlineData(true, 100)]
+    [InlineData(false, null)]
+    public void An_unset_backlight_is_sent_only_to_the_lmk100(bool lmk100, int? expected)
+    {
+        var pipe = new RecordingPipe();
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver(lmk100 ? ZMatricesModel.Lmk100 : ZMatricesModel.MaxE87));
+        Assert.True(hub.Attach(pipe, null));
+        using var transport = new BulkPanelStreamTransport(hub, "serial");
+        transport.BindBrightness(() => null);
+
+        transport.ApplyBrightness();
+
+        var sent = pipe.PipeWrites.Where(w => w.Data[2] == 0x04).Select(w => (int?)w.Data[4]).SingleOrDefault();
+        Assert.Equal(expected, sent);
+    }
+
+    [Fact]
+    public void The_hub_reports_each_connection_flip_once()
+    {
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver());
+        var seen = new List<bool>();
+        new BulkPanelDiscovery(hub).ConnectionChanged += () => seen.Add(hub.IsConnected);
+
+        Assert.True(hub.Attach(new RecordingPipe(), null));
+        hub.Renegotiate();
+        hub.Detach();
+        hub.Detach();
+
+        Assert.Equal(new[] { true, false }, seen);
+    }
+
+    [Fact]
+    public void A_throwing_connection_handler_does_not_replace_the_attach_result()
+    {
+        using var hub = new BulkPanelHub(new ZMatricesPanelDriver());
+        hub.ConnectionChanged += () => throw new InvalidOperationException("handler");
+
+        Assert.True(hub.Attach(new RecordingPipe(), null));
+        hub.Detach();
+    }
+
+    [Fact]
     public void Panel_without_a_backlight_command_never_gets_one()
     {
         var pipe = new RecordingPipe();
@@ -247,6 +403,33 @@ public class BulkPanelStreamTransportTests
         Assert.False(new BulkPanelDiscovery(hub, new NullVirtualMonitorHost()).Discover().Single().Profile.SupportsSecondaryMonitor);
     }
 
+    [Fact]
+    public async Task StreamSerial_returns_while_the_hub_lock_is_held()
+    {
+        var driver = new UndimmableDriver();
+        using var hub = new BulkPanelHub(driver);
+        Assert.True(hub.Attach(new RecordingPipe(), null));
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var hold = Task.Run(() => hub.Exchange(_ =>
+        {
+            entered.Set();
+            release.Wait(TimeSpan.FromSeconds(5));
+            return true;
+        }, false));
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        try
+        {
+            var serial = await Task.Run(() => hub.StreamSerial).WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(driver.HandlerId, serial);
+        }
+        finally
+        {
+            release.Set();
+            await hold.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     private sealed class FakeMonitorHost : IVirtualMonitorHost
     {
         public bool IsAvailable => true;
@@ -327,6 +510,8 @@ public class BulkPanelStreamTransportTests
     {
         public List<(byte Pipe, byte[] Data)> PipeWrites { get; } = new();
         public ConcurrentBag<byte[]> FrameWrites { get; } = new();
+        /// <summary>Every write in order: frame-pipe writes as 0, command writes as their pipe id.</summary>
+        public ConcurrentQueue<(byte Pipe, byte[] Data)> Sequence { get; } = new();
         public ConcurrentQueue<byte[]> Input { get; } = new();
 
         public int RejectWrites;
@@ -338,12 +523,14 @@ public class BulkPanelStreamTransportTests
                 return false;
             }
             FrameWrites.Add(data.ToArray());
+            Sequence.Enqueue((0, data.ToArray()));
             return true;
         }
 
         public bool Write(byte pipeId, ReadOnlySpan<byte> data)
         {
             PipeWrites.Add((pipeId, data.ToArray()));
+            Sequence.Enqueue((pipeId, data.ToArray()));
             return true;
         }
 

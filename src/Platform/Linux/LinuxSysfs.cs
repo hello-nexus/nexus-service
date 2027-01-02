@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -131,6 +132,56 @@ internal static partial class LinuxSysfs
         var leaf = ReadLinkLeaf(Path.Combine(dir, "device"));
         return string.IsNullOrEmpty(leaf) ? Sanitize(name) : $"{Sanitize(name)}-{Sanitize(leaf)}";
     }
+
+    /// <summary>
+    /// The HID devices a hwmon chip with fan inputs is bound to, so the Linux sensor list already
+    /// shows their fans. A HID driver's <c>hwmonN/device</c> links to its HID device, named
+    /// <c>BBBB:VVVV:PPPP.NNNN</c> in hex. Empty on any read failure.
+    /// </summary>
+    internal static HashSet<string> HidDevicesWithHwmonFans(string sysRoot = "/sys")
+    {
+        var bound = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(Path.Combine(sysRoot, "class", "hwmon")))
+            {
+                var leaf = ReadLinkLeaf(Path.Combine(dir, "device"));
+                if (!string.IsNullOrEmpty(leaf) && Directory.EnumerateFiles(dir, "fan*_input").Any())
+                {
+                    bound.Add(leaf);
+                }
+            }
+        }
+        catch { }
+        return bound;
+    }
+
+    /// <summary>True when one of <paramref name="hidDevices"/> is a USB HID device of this vendor and one of these products.</summary>
+    internal static bool AnyUsbHid(IEnumerable<string> hidDevices, int vendorId, int[] productIds)
+    {
+        foreach (var leaf in hidDevices)
+        {
+            var parts = leaf.Split(':');
+            if (parts.Length != 3)
+            {
+                continue;
+            }
+            var dot = parts[2].IndexOf('.');
+            var pid = dot < 0 ? parts[2] : parts[2][..dot];
+            if (int.TryParse(parts[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var v) && v == vendorId
+                && int.TryParse(pid, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var p) && Array.IndexOf(productIds, p) >= 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>The HID device behind a <c>/dev/hidrawN</c> path, or null.</summary>
+    internal static string? HidDeviceOfHidraw(string hidrawPath, string sysRoot = "/sys") =>
+        hidrawPath.StartsWith("/dev/hidraw", StringComparison.Ordinal)
+            ? ReadLinkLeaf(Path.Combine(sysRoot, "class", "hidraw", Path.GetFileName(hidrawPath), "device"))
+            : null;
 
     /// <summary>Lowercase + non-alphanumerics → '-', for single-segment route-safe ids.</summary>
     internal static string Sanitize(string raw)

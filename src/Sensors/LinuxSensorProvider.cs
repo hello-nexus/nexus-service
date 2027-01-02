@@ -324,11 +324,9 @@ public sealed class LinuxSensorProvider : ISensorProvider
 
     public IReadOnlyList<HardwareSensor> GetGpuSensors() => GetGpus().SelectMany(g => g.Sensors).ToList();
 
-    public IReadOnlyList<GpuReadout> GetGpus()
+    internal static List<GpuReadout> ParseNvidiaSmiCsv(string csv)
     {
         var gpus = new List<GpuReadout>();
-        var csv = GetNvidiaSmiCsv();
-
         int gpuIndex = 0;
         foreach (var line in csv.Split('\n'))
         {
@@ -348,8 +346,6 @@ public sealed class LinuxSensorProvider : ISensorProvider
             var name = cols[0];
             var tempGpu = ParseFloat(cols[1]);
             var tempMem = ParseFloat(cols[2]);
-            var utilGpu = ParseFloat(cols[3]);
-            var utilMem = ParseFloat(cols[4]);
             var memUsed = ParseFloat(cols[5]);
             var memTotal = ParseFloat(cols[6]);
             var memFree = ParseFloat(cols[7]);
@@ -366,9 +362,10 @@ public sealed class LinuxSensorProvider : ISensorProvider
                 sensors.Add(MakeSensor($"gpu/{gpuIndex}/temp", "GPU Temperature", "Temperature", tempGpu, "°C", name));
             if (tempMem > 0)
                 sensors.Add(MakeSensor($"gpu/{gpuIndex}/memory-temp", "GPU Memory Temp", "Temperature", tempMem, "°C", name));
-            if (utilGpu > 0)
+            // Keep the load sensors whenever the field parses, so an idle GPU does not drop them between samples.
+            if (TryParseFloat(cols[3], out var utilGpu))
                 sensors.Add(MakeSensor($"gpu/{gpuIndex}/load", "GPU Core", "Load", utilGpu, "%", name));
-            if (utilMem > 0)
+            if (TryParseFloat(cols[4], out var utilMem))
                 sensors.Add(MakeSensor($"gpu/{gpuIndex}/memory-util", "GPU Memory Util", "Load", utilMem, "%", name));
             if (memTotal > 0)
             {
@@ -405,6 +402,12 @@ public sealed class LinuxSensorProvider : ISensorProvider
             });
             gpuIndex++;
         }
+        return gpus;
+    }
+
+    public IReadOnlyList<GpuReadout> GetGpus()
+    {
+        var gpus = ParseNvidiaSmiCsv(GetNvidiaSmiCsv());
 
         // No nvidia-smi telemetry: try amdgpu sysfs (no vendor CLI tool the
         // way NVIDIA has nvidia-smi) before falling back to a name-only row.
@@ -1420,6 +1423,12 @@ public sealed class LinuxSensorProvider : ISensorProvider
     private static float ParseFloat(string raw)
     {
         return float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0f;
+    }
+
+    // nvidia-smi writes "[N/A]" or "[Not Supported]" for a field the card lacks; those fail the parse.
+    private static bool TryParseFloat(string raw, out float value)
+    {
+        return float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
     }
 
     private static long ParseMemLineKb(string line)

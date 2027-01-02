@@ -37,6 +37,7 @@ public class DeviceControlPolicyTests
     [InlineData("nzxt-kraken")]
     [InlineData("zmatrices-lcd")]
     [InlineData("zmatrices-max-e87")]
+    [InlineData("lmk100")]
     public void DefaultOn_HintOnlyConflictHandler_WhoseAppStartsWhitelisted_IsFalse(string handlerId)
     {
         Assert.False(DeviceControlPolicy.DefaultOn(handlerId));
@@ -54,6 +55,7 @@ public class DeviceControlPolicyTests
     [InlineData("nzxt-kraken")]
     [InlineData("zmatrices-lcd")]
     [InlineData("zmatrices-max-e87")]
+    [InlineData("lmk100")]
     [InlineData("deepcool-mystique")]
     public void ConflictAppFor_KnownHandlers_ReturnsANonEmptyId(string handlerId)
     {

@@ -117,6 +117,8 @@ public sealed class Slv3LcdMediaLibrary
         return new Slv3LcdImageData { Id = id, Frames = frames.ToArray() };
     }
 
+    public string RootDir => _rootDir;
+
     /// <summary>Absolute path to the item's first frame (its thumbnail), or null if absent.</summary>
     public string? GetThumbnailPath(string id)
     {

@@ -145,7 +145,7 @@ public static partial class DevicesRoutes
             {
                 return DeviceFail(StatusCodes.Status400BadRequest, "mode must be 1 (Software), 2 (Motherboard), or 3 (Static/Firmware)");
             }
-            hub.SetDesiredCoolingMode((byte)body.Mode);
+            hub.SetDesiredCoolingMode((byte)body.Mode, pin: true);
             return Results.Ok(ApiResponse.Ok());
         });
 
@@ -159,7 +159,7 @@ public static partial class DevicesRoutes
         {
             if (!hub.IsConnected)
                 return DeviceFail(StatusCodes.Status409Conflict, "NP50 not connected");
-            if (!hub.ApplyFirmwareStandaloneMode())
+            if (!hub.ApplyFirmwareStandaloneMode(pin: true))
                 return Results.Problem("Failed to apply firmware control mode to NP50.");
             return Results.Ok(ApiResponse.Ok());
         });

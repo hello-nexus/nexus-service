@@ -37,6 +37,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     private readonly Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdDialsHub? _galleonDials;
     private readonly Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? _aio;
     private readonly Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? _ryujin;
+    private readonly Nexus.Service.Peripherals.Ibp.IbpPeripheralHub? _ibp;
     private readonly GalleonResumeGate _galleonResume = new();
 #if WINDOWS
     private const uint DeviceNotifyCallback = 2;
@@ -66,8 +67,9 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     public static event Action? SystemStandbyResumed;
 #endif
 
-    public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null, Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? ryujin = null, Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdHub? galleon = null, Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdDialsHub? galleonDials = null)
+    public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null, Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? ryujin = null, Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdHub? galleon = null, Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdDialsHub? galleonDials = null, Nexus.Service.Peripherals.Ibp.IbpPeripheralHub? ibp = null)
     {
+        _ibp = ibp;
         _ryujin = ryujin;
         _curveEngine = curveEngine;
         _galleon = galleon;
@@ -120,6 +122,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
                 Volatile.Write(ref s_nativeSuspendRyujin, _ryujin);
                 SystemStandbyResumed += _ryujin.OnStandbyResumed;
             }
+            if (_ibp is not null) SystemStandbyResumed += _ibp.OnSystemResumed;
         }
 #endif
         return Task.CompletedTask;
@@ -171,6 +174,9 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             _bridge.OnSystemResume();
             _lianLi?.OnSystemResumed();
             _slv3?.OnSystemResumed();
+            // Ahead of the Galleon handlers, which run last below.
+            try { _ibp?.OnSystemResumed(); }
+            catch (Exception ex) { ServiceLog.Warn($"[power-events] iBUYPOWER resume failed: {ex.Message}"); }
             RunSystemEventsPeripheralResume(
                 _galleonResume,
                 _galleon is null ? null : _galleon.OnSystemResumed,
@@ -265,6 +271,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
                 Interlocked.CompareExchange(ref s_nativeSuspendRyujin, null, _ryujin);
                 SystemStandbyResumed -= _ryujin.OnStandbyResumed;
             }
+            if (_ibp is not null) SystemStandbyResumed -= _ibp.OnSystemResumed;
             var handle = Interlocked.Exchange(ref _suspendResumeHandle, IntPtr.Zero);
             if (handle != IntPtr.Zero)
             {

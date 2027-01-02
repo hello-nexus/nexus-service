@@ -118,6 +118,14 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
         return brand is not null && _drivers.ContainsKey(brand);
     }
 
+    private static string? RetailBrand(string brandKey) => brandKey switch
+    {
+        "hue" => "Philips Hue",
+        "nanoleaf" => "Nanoleaf",
+        "govee" => "Govee",
+        _ => null,
+    };
+
     private static string? BrandOf(string id)
     {
         var c = id.IndexOf(':');
@@ -172,6 +180,7 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
 
             resp.Devices.Add(new LightingDevice
             {
+                Brand = RetailBrand(cfg.Brand),
                 Id = cfg.Id,
                 Name = cfg.Name,
                 Type = "ledstrip",

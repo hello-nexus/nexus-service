@@ -284,7 +284,7 @@ public sealed class GlacialLcdPanelDriver : IBulkPanelDriver
     }
 
     public string HandlerId => GlacialLcdWorker.HandlerId;
-    public string Name => "ROG Crosshair X870E Glacial LCD";
+    public string Name => "ASUS ROG Crosshair X870E Glacial LCD";
     public int VendorId => 0x0B05;
     public IReadOnlyList<int> ProductIds { get; } = new[] { GlacialLcdProtocol.ProductId };
     public string Surface => Models.Panel.PanelSurfaces.LcdSquare;

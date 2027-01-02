@@ -226,7 +226,7 @@ public class ApkFlasherTests : IDisposable
         // versionCode=20 installed, manifest says 10 => no-downgrade gate fires (non-DEV_TOOLS)
         var registry = new FakeRegistry();
         var gate = new FlashGate();
-        var device = MakeDevice(oldCode: 20, newCode: 20);
+        var device = MakeDevice(oldCode: 20, newCode: 10);
         registry.Register(device);
 
         var runnerCalled = 0;

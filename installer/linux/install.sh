@@ -89,6 +89,7 @@ for entry in "$HERE"/* "$HERE"/.[!.]*; do
 done
 sudo chmod +x "$APP_DIR/Nexus"
 [ -f "$APP_DIR/openrgb/openrgb-headless" ] && sudo chmod +x "$APP_DIR/openrgb/openrgb-headless" || true
+[ -f "$APP_DIR/tools/dfu-util/dfu-util" ] && sudo chmod +x "$APP_DIR/tools/dfu-util/dfu-util" || true
 # SELinux: a system service can't exec from a user home (user_home_t). restorecon
 # stamps the default context so systemd can launch it - except on ostree distros
 # (Bazzite/Silverblue), where /opt is a symlink to /var/opt and the default there
@@ -245,25 +246,45 @@ if [ -n "$MISSING_RENDER_LIBS" ]; then
   echo "  Arch:               sudo pacman -S fontconfig"
 fi
 
-# Mirrors LinuxBrowsers.SearchDirs/BinaryNames/FirefoxNames: a narrower list
-# here would warn about a browser the service goes on to find.
+# Mirrors LinuxBrowsers.FixedSearchDirs and the DesktopBrowserCatalog Linux
+# lists (InstallShBrowserListTests): a narrower list here would warn about a
+# browser the service goes on to find.
 HAVE_BROWSER=0
+# Streamed panels render only in a non-Flatpak Chromium-family browser
+# (LinuxStreamRenderHost); Firefox, its forks and Flatpaks serve the kiosks alone.
+HAVE_PANEL_RENDERER=0
 BROWSER_DIRS=(
   "$TARGET_HOME/.local/share/flatpak/exports/bin" /var/lib/flatpak/exports/bin
   /usr/bin /usr/local/bin /bin /opt/bin /snap/bin /var/lib/snapd/snap/bin
   "$TARGET_HOME/.local/bin"
 )
-BROWSER_NAMES=(
+CHROMIUM_NAMES=(
   org.chromium.Chromium com.google.Chrome com.brave.Browser com.microsoft.Edge
   chromium chromium-browser chromium-freeworld ungoogled-chromium
   google-chrome google-chrome-stable brave brave-browser
+  brave-browser-stable brave-browser-beta brave-browser-nightly
+  brave-origin brave-origin-stable brave-origin-beta brave-origin-nightly
   microsoft-edge microsoft-edge-stable vivaldi vivaldi-stable
-  thorium-browser helium
+  thorium-browser helium yandex-browser yandex-browser-stable
+)
+FIREFOX_NAMES=(
   org.mozilla.firefox firefox firefox-esr
+  zen-browser zen librewolf floorp cachy-browser waterfox
+  app.zen_browser.zen io.gitlab.librewolf-community one.ablaze.floorp
+  net.waterfox.waterfox
 )
 for dir in "${BROWSER_DIRS[@]}"; do
-  for name in "${BROWSER_NAMES[@]}"; do
-    [ -e "$dir/$name" ] && HAVE_BROWSER=1 && break 2
+  for name in "${CHROMIUM_NAMES[@]}"; do
+    [ -e "$dir/$name" ] || continue
+    HAVE_BROWSER=1
+    case "$dir" in
+      */flatpak/exports/bin) ;;
+      *) HAVE_PANEL_RENDERER=1 ;;
+    esac
+  done
+  for name in "${FIREFOX_NAMES[@]}"; do
+    [ -e "$dir/$name" ] || continue
+    HAVE_BROWSER=1
   done
 done
 if [ "$HAVE_BROWSER" = 0 ]; then
@@ -271,6 +292,12 @@ if [ "$HAVE_BROWSER" = 0 ]; then
   echo "  monitor run as a browser kiosk window and cannot open without one."
   echo "  Install firefox, chromium, chrome, brave, edge or vivaldi (package,"
   echo "  flatpak or snap), then: sudo systemctl restart nexus"
+fi
+if [ "$HAVE_PANEL_RENDERER" = 0 ]; then
+  echo "WARNING: no Chromium-family browser installed as a package or snap, so"
+  echo "  streamed panels (fan, AIO and LCD screens) stay dark. Firefox and"
+  echo "  Flatpak browsers cannot draw them. Install chromium, chrome, brave,"
+  echo "  edge or vivaldi as a package or snap."
 fi
 
 echo

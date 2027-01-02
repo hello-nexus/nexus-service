@@ -5,7 +5,7 @@ using Nexus.Service.Cooling;
 using Nexus.Service.Peripherals.Hyte.Np50;          // INp50Transport, Np50PortInfo
 using Nexus.Service.Peripherals.Hyte.QSeriesCooler;
 using Nexus.Service.Tests;
-using RgbColor = Nexus.Service.Peripherals.Hyte.MiniHub.RgbColor;
+using RgbColor = Nexus.Service.Peripherals.Ibp.MiniHub.RgbColor;
 
 namespace Nexus.Service.Tests.QSeriesCooler;
 

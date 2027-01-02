@@ -109,14 +109,18 @@ public sealed class WindowsHidDevice : IHidDevice, IHidFeatureCaps
     }
 
     /// <summary>Feature value caps via HidP_GetValueCaps; HIDP_VALUE_CAPS fields are read at their fixed offsets.</summary>
-    public IReadOnlyList<HidValueCap>? ReadFeatureValueCaps()
+    public IReadOnlyList<HidValueCap>? ReadFeatureValueCaps() => ReadValueCaps(NativeApi.HidP_Feature);
+
+    public IReadOnlyList<HidValueCap>? ReadOutputValueCaps() => ReadValueCaps(NativeApi.HidP_Output);
+
+    private IReadOnlyList<HidValueCap>? ReadValueCaps(int reportType)
     {
         if (!_gate.TryEnter()) return null;
-        try { return ReadFeatureValueCapsCore(); }
+        try { return ReadValueCapsCore(reportType); }
         finally { _gate.Exit(); }
     }
 
-    private IReadOnlyList<HidValueCap>? ReadFeatureValueCapsCore()
+    private IReadOnlyList<HidValueCap>? ReadValueCapsCore(int reportType)
     {
         if (_handle == IntPtr.Zero) return null;
         if (!NativeApi.HidD_GetPreparsedData(_handle, out var preparsed)) return null;
@@ -124,10 +128,10 @@ public sealed class WindowsHidDevice : IHidDevice, IHidFeatureCaps
         {
             var caps = new NativeApi.HIDP_CAPS();
             if (NativeApi.HidP_GetCaps(preparsed, ref caps) != NativeApi.HIDP_STATUS_SUCCESS) return null;
-            var count = caps.NumberFeatureValueCaps;
+            var count = reportType == NativeApi.HidP_Output ? caps.NumberOutputValueCaps : caps.NumberFeatureValueCaps;
             if (count == 0) return Array.Empty<HidValueCap>();
             var raw = new byte[count * NativeApi.ValueCapsSize];
-            if (NativeApi.HidP_GetValueCaps(NativeApi.HidP_Feature, raw, ref count, preparsed) != NativeApi.HIDP_STATUS_SUCCESS) return null;
+            if (NativeApi.HidP_GetValueCaps(reportType, raw, ref count, preparsed) != NativeApi.HIDP_STATUS_SUCCESS) return null;
             var list = new List<HidValueCap>(count);
             for (var i = 0; i < count; i++)
             {
