@@ -1,4 +1,4 @@
-#if LINUX
+#if LINUX_SOURCES
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -11,7 +11,8 @@ namespace Nexus.Service.Peripherals.Tryx.Panorama;
 /// <summary>
 /// Linux sysfs-based discovery for Tryx Panorama (VID 0x18D1). Reads
 /// idVendor/idProduct/serial from /sys/class/tty for each ttyACM/ttyUSB node.
-/// Also resolves the ADB serial via <c>adb devices -l</c>.
+/// Also resolves the ADB serial via <c>adb devices -l</c>, only once a Panorama
+/// node matched, so a PC without one never runs adb from here.
 /// Returns empty off-Linux.
 /// </summary>
 public sealed class LinuxTryxPanoramaPortDiscovery : ITryxPanoramaPanelDiscovery
@@ -19,16 +20,20 @@ public sealed class LinuxTryxPanoramaPortDiscovery : ITryxPanoramaPanelDiscovery
     public IReadOnlyList<TryxPanoramaPortInfo> Discover()
     {
         if (!OperatingSystem.IsLinux()) return Array.Empty<TryxPanoramaPortInfo>();
+        return Discover("/dev", "/sys/class/tty", ResolveAdbSerial);
+    }
 
+    internal static IReadOnlyList<TryxPanoramaPortInfo> Discover(string devRoot, string ttyClassRoot, Func<string> resolveAdbSerial)
+    {
         var matches = new List<TryxPanoramaPortInfo>();
-        var adbSerial = ResolveAdbSerial();
+        string? adbSerial = null;
 
-        foreach (var devPath in EnumerateSerialNodes("/dev"))
+        foreach (var devPath in EnumerateSerialNodes(devRoot))
         {
             try
             {
                 var name = Path.GetFileName(devPath);
-                var usbDir = ResolveUsbDeviceDir(Path.Combine("/sys/class/tty", name, "device"));
+                var usbDir = ResolveUsbDeviceDir(Path.Combine(ttyClassRoot, name, "device"));
                 if (usbDir is null) continue;
 
                 if (LinuxSysfs.ReadHex(Path.Combine(usbDir, "idVendor")) != TryxPanoramaProtocol.VendorId) continue;
@@ -37,6 +42,7 @@ public sealed class LinuxTryxPanoramaPortDiscovery : ITryxPanoramaPanelDiscovery
                 if (Array.IndexOf(TryxPanoramaProtocol.KnownProductIds, pid.Value) < 0) continue;
 
                 var serial = LinuxSysfs.ReadText(Path.Combine(usbDir, "serial")) ?? "";
+                adbSerial ??= resolveAdbSerial();
                 matches.Add(new TryxPanoramaPortInfo
                 {
                     PortName = devPath,
