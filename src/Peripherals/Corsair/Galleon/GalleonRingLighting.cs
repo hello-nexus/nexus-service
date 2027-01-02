@@ -50,7 +50,7 @@ public sealed class GalleonRingLighting
         set => _deckAsleep = value;
     }
 
-    /// <summary>A level meter is on a ring through 0x24; the LampArray writer sends nothing meanwhile.</summary>
+    /// <summary>A level meter is on a ring through 0x24; the LampArray writer hands the lamps to the firmware meanwhile.</summary>
     public bool MeterShowing
     {
         get => _meterShowing;
@@ -62,7 +62,7 @@ public sealed class GalleonRingLighting
 
     public void NoteWriterTickSawMeter() => Interlocked.Increment(ref _writerTicksSawMeter);
 
-    /// <summary>Bumped on every LampArray open, close and release to hardware; part of the 0x24 ring cache key so those transitions re-send the ring.</summary>
+    /// <summary>Bumped on every LampArray open, close and release to hardware, but not on the hand-back during a meter; part of the 0x24 ring cache key so those transitions re-send the ring.</summary>
     public int Epoch => Volatile.Read(ref _epoch);
 
     public void BumpEpoch() => Interlocked.Increment(ref _epoch);

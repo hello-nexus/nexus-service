@@ -12,7 +12,7 @@ using Nexus.Service.Platform;
 
 namespace Nexus.Service.Lighting;
 
-/// <summary>Pushes engine output to the Galleon 100 SD dial lamps on a timer while a software effect runs; with no effect (or the unit uncontrolled) the lamps are returned to autonomous mode once. With the deck's ring mode Adjusting or Off, or the deck asleep, the lamps are held black instead; while a level meter shows on a ring nothing is sent so the meter is not painted over. Uncontrolled dials are never taken, in any mode; while the engine has no frame for the dials the last frame stays.</summary>
+/// <summary>Pushes engine output to the Galleon 100 SD dial lamps on a timer while a software effect runs; with no effect (or the unit uncontrolled) the lamps are returned to autonomous mode once. With the deck's ring mode Adjusting or Off, or the deck asleep, the lamps are held black instead; while a level meter shows on a ring the lamps are handed to the firmware and retaken with the next frame once it ends. Uncontrolled dials are never taken, in any mode; while the engine has no frame for the dials the last frame stays.</summary>
 public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
 {
     private const int TickPeriodMs = 33;
@@ -133,7 +133,7 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
             _wasStreaming = true;
             if (_black.Length != unit.LampCount) _black = new RgbColor[unit.LampCount];
             _heldBlack = true;
-            Write(_black, remember: false);
+            Write(_black, remember: false, overMeter: held.DeckMode is GalleonRingLighting.Off || held.DeckAsleep);
             return;
         }
 
@@ -174,18 +174,22 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
         {
             Write(_last);
         }
-        else if (_heldBlack && _ring?.MeterShowing != true)
+        else if (_heldBlack)
         {
             ReleaseIfStreaming();
         }
     }
 
-    // Nothing is sent while a level meter shows, so a frame cannot paint over it; a resend waits for the meter to end. Hold frames are not remembered.
-    private void Write(RgbColor[] frame, bool remember = true)
+    // A 0x24 meter stays hidden on hardware while the LampArray holds the lamps (black or engine color), so a meter hands them to the firmware instead; Off and sleep stay dark over it. Hold frames are not remembered.
+    private void Write(RgbColor[] frame, bool remember = true, bool overMeter = false)
     {
         if (_ring is { } ring)
         {
-            if (ring.MeterShowing) return;
+            if (ring.MeterShowing && !overMeter)
+            {
+                _hub.ReleaseToHardware();
+                return;
+            }
             if (ring.TakeResendRequest()) _hub.Resend();
         }
         _hub.WriteFrame(frame);

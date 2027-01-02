@@ -1795,6 +1795,24 @@ public sealed class StreamDeckDialTests : IDisposable
     }
 
     [Fact]
+    public void Galleon_SessionLockDuringAMeter_ClearsTheHoldAndBlanksTheRingAtOnce()
+    {
+        Build(Galleon, Dials(Volume("a", 10)));
+        SetRingMode(GalleonRingLighting.Adjusting);
+        _values.Set("volume:a", 50);
+        _worker!.Tick();
+        _sim!.PokeRotate(0, 1);
+        Drain();
+        Assert.True(_ring.MeterShowing);
+
+        _worker.OnSessionLockChanged(true);
+
+        Assert.False(_ring.MeterShowing);
+        Assert.True(_ring.DeckAsleep);
+        Assert.All(_sim.PeekRing(0)!, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
     public void Galleon_SwitchingToOffDuringAMeter_ClearsTheHoldAndBlanksTheRingAtOnce()
     {
         Build(Galleon, Dials(Volume("a", 10)));

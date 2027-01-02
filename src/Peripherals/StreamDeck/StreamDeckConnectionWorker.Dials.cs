@@ -1810,7 +1810,7 @@ public sealed partial class StreamDeckConnectionWorker
         }
     }
 
-    /// <summary>Lighting mode reads each ring's engine color at most every <see cref="GalleonRingFollowMs"/>, and at once after a LampArray open, close or release.</summary>
+    /// <summary>Lighting mode reads each ring's engine color at most every <see cref="GalleonRingFollowMs"/>, and at once after a LampArray open, close or release (not the hand-back during a meter).</summary>
     private void SampleGalleonRingFollow(DialDeckState state, int rings, DateTimeOffset now)
     {
         var epoch = _galleonRing?.Epoch ?? 0;
