@@ -1832,7 +1832,7 @@ public sealed class PanelPhonePairingService
         };
     }
 
-    private static string DescribeDevice(string userAgent)
+    internal static string DescribeDevice(string userAgent)
     {
         if (string.IsNullOrWhiteSpace(userAgent))
             return "Phone remote";
