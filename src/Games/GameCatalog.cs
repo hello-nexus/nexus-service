@@ -229,10 +229,14 @@ internal static class InstalledGameCollectors
 #endif
     }
 
+    private const int MaxListedEpicNames = 10;
+
     internal static string DescribeEpicSources(int manifests, bool manifestsMissing, EpicLauncherSources.Counts? counts) =>
         $"epic sources: manifests {manifests}{(manifestsMissing ? " (no folder)" : "")}, "
         + (counts is { } c
             ? $"launcher {c.Launcher} ({c.Lists} {(c.Lists == 1 ? "list" : "lists")}), install helper {c.InstallHelper}{(c.InstallHelperMissing ? " (no folder)" : "")}"
+                + (c.Names.Count == 0 ? "" : ": " + string.Join(", ", c.Names.Take(MaxListedEpicNames))
+                    + (c.Names.Count > MaxListedEpicNames ? ", ..." : ""))
             : "launcher unavailable");
 
     internal static void CollectEpicManifests(string manifestDir, List<(string, string, string, string)> candidates, List<string> failures)

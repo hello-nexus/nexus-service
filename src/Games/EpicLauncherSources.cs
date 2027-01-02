@@ -10,8 +10,8 @@ internal static class EpicLauncherSources
 {
     public readonly record struct Install(string Dir, string LaunchExe);
 
-    /// <summary>Accepted installs per source; a Missing source had no file or folder to read.</summary>
-    public readonly record struct Counts(int Launcher, int Lists, int InstallHelper, bool InstallHelperMissing);
+    /// <summary>Accepted installs per source and the names they got; a Missing source had no folder to read.</summary>
+    public sealed record Counts(int Launcher, int Lists, int InstallHelper, bool InstallHelperMissing, IReadOnlyList<string> Names);
 
     internal const string InstallationsFileName = "installations.jsonl";
     internal const string InstallHelperDir = @"C:\ProgramData\Epic\EpicOnlineServicesShared\InstallHelper\InstalledItems";
@@ -38,15 +38,23 @@ internal static class EpicLauncherSources
             ReadInstallHelperItems(installHelperDir, helper, failures);
         }
 
+        // Names list only the entry dedupe keeps: the first per install dir, manifests and earlier stores included.
+        var seenDirs = new HashSet<string>(
+            candidates.Select(c => InstalledGameCollectors.CanonicalDirKey(c.Item2)), StringComparer.OrdinalIgnoreCase);
+        var names = new List<string>();
         foreach (var install in launcher.Concat(helper))
         {
             var gameName = name(install);
             if (gameName.Length > 0)
             {
                 candidates.Add((gameName, install.Dir, "epic", ""));
+                if (seenDirs.Add(InstalledGameCollectors.CanonicalDirKey(install.Dir)))
+                {
+                    names.Add(gameName);
+                }
             }
         }
-        return new Counts(launcher.Count, installationFiles.Count, helper.Count, helperMissing);
+        return new Counts(launcher.Count, installationFiles.Count, helper.Count, helperMissing, names);
     }
 
     // One JSON object per line; a later line for the same installationId replaces an earlier one.
@@ -55,6 +63,7 @@ internal static class EpicLauncherSources
         var latest = new Dictionary<string, (bool Keep, Install Install)>(StringComparer.Ordinal);
         var order = new List<string>();
         var lineNo = 0;
+        string? unreadLine = null;
         try
         {
             foreach (var line in ReadSharedLines(path))
@@ -63,6 +72,11 @@ internal static class EpicLauncherSources
                 if (string.IsNullOrWhiteSpace(line))
                 {
                     continue;
+                }
+                if (unreadLine is not null)
+                {
+                    failures.Add(unreadLine);
+                    unreadLine = null;
                 }
                 try
                 {
@@ -88,7 +102,8 @@ internal static class EpicLauncherSources
                 }
                 catch (JsonException ex)
                 {
-                    failures.Add($"{InstallationsFileName} line {lineNo} ({ex.GetType().Name})");
+                    // Held until another line follows: the last line may be one the launcher is still appending.
+                    unreadLine = $"{InstallationsFileName} line {lineNo} ({ex.GetType().Name})";
                 }
             }
         }
@@ -109,7 +124,18 @@ internal static class EpicLauncherSources
 
     internal static void ReadInstallHelperItems(string dir, List<Install> installs, List<string> failures)
     {
-        foreach (var file in Directory.EnumerateFiles(dir, "*.egi"))
+        string[] files;
+        try
+        {
+            files = Directory.GetFiles(dir, "*.egi");
+        }
+        catch (Exception ex)
+        {
+            failures.Add($"{Path.GetFileName(dir)} ({ex.GetType().Name})");
+            return;
+        }
+
+        foreach (var file in files)
         {
             try
             {

@@ -90,10 +90,10 @@ public sealed class EpicLauncherSourcesTests : IDisposable
     }
 
     [Fact]
-    public void An_unreadable_installations_line_is_reported_by_line_number_and_the_rest_still_read()
+    public void An_unreadable_installations_line_is_reported_by_line_number_except_a_half_written_last_line()
     {
         var fortnite = Game("Fortnite");
-        var path = WriteJsonl("{ not json", Line("a1", fortnite));
+        var path = WriteJsonl("{ not json", Line("a1", fortnite), "{\"installationId\":\"half", "  ");
         var installs = new List<EpicLauncherSources.Install>();
         var failures = new List<string>();
 
@@ -146,7 +146,25 @@ public sealed class EpicLauncherSourcesTests : IDisposable
             [WriteJsonl(Line("a1", fortnite))], items, candidates, [], i => Path.GetFileName(i.Dir));
 
         Assert.Equal([("Fortnite", fortnite, "epic", ""), ("MarvelRivals", rivals, "epic", "")], candidates);
-        Assert.Equal(new EpicLauncherSources.Counts(1, 1, 1, false), counts);
+        Assert.Equal((1, 1, 1, false), (counts.Launcher, counts.Lists, counts.InstallHelper, counts.InstallHelperMissing));
+        Assert.Equal(["Fortnite", "MarvelRivals"], counts.Names);
+    }
+
+    [Fact]
+    public void Collect_names_each_install_dir_once_and_not_one_an_earlier_entry_holds()
+    {
+        var fortnite = Game("Fortnite");
+        var rivals = Game("MarvelRivals");
+        var items = Path.Combine(_root, "InstalledItems");
+        Directory.CreateDirectory(items);
+        File.WriteAllText(Path.Combine(items, "r.egi"), JsonSerializer.Serialize(new Dictionary<string, object> { ["dir"] = rivals }));
+        var candidates = new List<(string, string, string, string)> { ("Fortnite", fortnite, "epic", "") };
+
+        var counts = EpicLauncherSources.Collect(
+            [WriteJsonl(Line("a1", fortnite), Line("a2", rivals))], items, candidates, [], i => Path.GetFileName(i.Dir));
+
+        Assert.Equal(["MarvelRivals"], counts.Names);
+        Assert.Equal(4, candidates.Count);
     }
 
     [Fact]
@@ -157,7 +175,8 @@ public sealed class EpicLauncherSourcesTests : IDisposable
         var counts = EpicLauncherSources.Collect([], Path.Combine(_root, "missing"), candidates, [], _ => "x");
 
         Assert.Empty(candidates);
-        Assert.Equal(new EpicLauncherSources.Counts(0, 0, 0, true), counts);
+        Assert.Equal((0, 0, 0, true), (counts.Launcher, counts.Lists, counts.InstallHelper, counts.InstallHelperMissing));
+        Assert.Empty(counts.Names);
     }
 
     [Fact]
@@ -289,7 +308,7 @@ public sealed class EpicLauncherSourcesTests : IDisposable
     {
         var logger = new ListLogger();
         var catalog = new GameCatalog(logger, new List<(string, GameIdentity)>());
-        var sources = InstalledGameCollectors.DescribeEpicSources(0, true, new EpicLauncherSources.Counts(1, 1, 0, true));
+        var sources = InstalledGameCollectors.DescribeEpicSources(0, true, new EpicLauncherSources.Counts(1, 1, 0, true, ["Fortnite"]));
 
         catalog.ApplyRefresh([], [], sources);
         catalog.ApplyRefresh([], [], sources);
@@ -298,7 +317,7 @@ public sealed class EpicLauncherSourcesTests : IDisposable
         Assert.Equal(
             [
                 (LogLevel.Information, "[game-catalog] 0 games: steam 0, epic 0, ubisoft 0, battlenet 0"),
-                (LogLevel.Information, "[game-catalog] epic sources: manifests 0 (no folder), launcher 1 (1 list), install helper 0 (no folder)"),
+                (LogLevel.Information, "[game-catalog] epic sources: manifests 0 (no folder), launcher 1 (1 list), install helper 0 (no folder): Fortnite"),
             ],
             logger.Entries);
     }
@@ -307,7 +326,10 @@ public sealed class EpicLauncherSourcesTests : IDisposable
     public void Epic_sources_describe_each_source()
     {
         Assert.Equal("epic sources: manifests 3, launcher 0 (2 lists), install helper 4",
-            InstalledGameCollectors.DescribeEpicSources(3, false, new EpicLauncherSources.Counts(0, 2, 4, false)));
+            InstalledGameCollectors.DescribeEpicSources(3, false, new EpicLauncherSources.Counts(0, 2, 4, false, [])));
+        Assert.EndsWith("install helper 12: g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, ...",
+            InstalledGameCollectors.DescribeEpicSources(0, false,
+                new EpicLauncherSources.Counts(0, 1, 12, false, Enumerable.Range(1, 12).Select(i => $"g{i}").ToList())));
         Assert.Equal("epic sources: manifests 0 (no folder), launcher unavailable",
             InstalledGameCollectors.DescribeEpicSources(0, true, null));
     }
