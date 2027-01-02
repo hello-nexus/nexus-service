@@ -2229,6 +2229,18 @@ public class GalleonSdOnboardTests
     }
 
     [Fact]
+    public void A_saved_colors_create_keeps_the_short_reply_wait()
+    {
+        var rig = new Rig();
+        rig.Board.QuietAfterCreate = _ => 500;
+
+        rig.Settle(Solid(Blue));
+
+        Assert.Single(rig.Board.Tokens(), t => t.StartsWith("CREATE:", StringComparison.Ordinal));
+        Assert.DoesNotContain("WRITE:h1", rig.Board.Tokens());
+    }
+
+    [Fact]
     public void A_still_that_fails_after_a_good_one_keeps_the_good_one_and_removes_only_what_it_created()
     {
         var rig = AnimatedRig();
