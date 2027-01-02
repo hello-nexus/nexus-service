@@ -62,7 +62,7 @@ public sealed class GalleonRingLighting
 
     public void NoteWriterTickSawMeter() => Interlocked.Increment(ref _writerTicksSawMeter);
 
-    /// <summary>Bumped on every LampArray open, close and release to hardware; part of the 0x24 ring cache key so those transitions re-send the ring.</summary>
+    /// <summary>Bumped on every LampArray open, close and release to hardware, but not on the hand-back during a meter; part of the 0x24 ring cache key so those transitions re-send the ring.</summary>
     public int Epoch => Volatile.Read(ref _epoch);
 
     public void BumpEpoch() => Interlocked.Increment(ref _epoch);

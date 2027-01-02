@@ -506,6 +506,7 @@ public class GalleonSdWriterAndWorkerTests
         rig.Hid.Device.Sets.Clear();
 
         rig.Ring.MeterShowing = true;
+        rig.Ring.ClearColors();
         for (var i = 0; i < 5; i++) TickAfter(rig);
         Assert.Equal(new byte[] { FakeLampArrayDevice.Ctrl, 1 }, Assert.Single(rig.Hid.Device.Sets));
         Assert.True(rig.Ring.TryGetRingColor(0, 2, out _));
@@ -515,6 +516,51 @@ public class GalleonSdWriterAndWorkerTests
         TickAfter(rig);
         Assert.Equal(new byte[] { FakeLampArrayDevice.Ctrl, 0 }, rig.Hid.Device.Sets[0]);
         Assert.Equal(1, ColorSends(rig.Hid.Device));
+        rig.Engine.Stop();
+    }
+
+    [Fact]
+    public void Dials_writer_retakes_the_lamps_with_the_last_frame_after_a_meter_while_the_engine_has_none_for_the_dials()
+    {
+        var rig = new DialsRig();
+        rig.Ring.DeckMode = GalleonRingLighting.Lighting;
+        rig.Engine.SetEffect(new PaintEffect());
+        TickAfter(rig);
+        var sent = LastColorSend(rig.Hid.Device);
+
+        rig.Ring.MeterShowing = true;
+        TickAfter(rig);
+        rig.Engine.UpdateDevices(Array.Empty<DeviceFrame>());
+        rig.Hid.Device.Sets.Clear();
+        rig.Ring.MeterShowing = false;
+        TickAfter(rig);
+
+        Assert.Equal(new byte[] { FakeLampArrayDevice.Ctrl, 0 }, rig.Hid.Device.Sets[0]);
+        Assert.Equal(sent, LastColorSend(rig.Hid.Device));
+        Assert.Equal(1, ColorSends(rig.Hid.Device));
+        rig.Engine.Stop();
+    }
+
+    [Theory]
+    [InlineData(GalleonRingLighting.Off, false)]
+    [InlineData(GalleonRingLighting.Adjusting, true)]
+    [InlineData(GalleonRingLighting.Lighting, true)]
+    public void Dials_writer_keeps_the_lamps_held_black_over_a_meter_in_off_mode_and_while_the_deck_sleeps(string mode, bool asleep)
+    {
+        var rig = new DialsRig();
+        rig.Ring.DeckMode = mode;
+        rig.Engine.SetEffect(new FillEffect());
+        TickAfter(rig);
+        rig.Hid.Device.Sets.Clear();
+
+        rig.Ring.MeterShowing = true;
+        rig.Ring.DeckAsleep = asleep;
+        rig.Ring.RequestResend();
+        TickAfter(rig);
+
+        Assert.DoesNotContain(rig.Hid.Device.Sets, s => s[0] == FakeLampArrayDevice.Ctrl);
+        Assert.Equal(1, ColorSends(rig.Hid.Device));
+        Assert.False(rig.Ring.TryGetRingColor(0, 2, out _));
         rig.Engine.Stop();
     }
 

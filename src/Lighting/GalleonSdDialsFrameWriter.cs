@@ -127,20 +127,13 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
             return;
         }
 
-        // A 0x24 meter stays hidden on hardware while the LampArray holds the lamps (black or engine color); with the lamps autonomous it shows.
-        if (_ring?.MeterShowing == true)
-        {
-            _hub.ReleaseToHardware();
-            return;
-        }
-
         if (_ring is { } held && (held.DeckMode is GalleonRingLighting.Adjusting or GalleonRingLighting.Off || (held.DeckMode is not null && held.DeckAsleep)))
         {
             held.ClearColors();
             _wasStreaming = true;
             if (_black.Length != unit.LampCount) _black = new RgbColor[unit.LampCount];
             _heldBlack = true;
-            Write(_black, remember: false);
+            Write(_black, remember: false, overMeter: held.DeckMode is GalleonRingLighting.Off || held.DeckAsleep);
             return;
         }
 
@@ -181,18 +174,22 @@ public sealed class GalleonSdDialsFrameWriter : IHostedService, IDisposable
         {
             Write(_last);
         }
-        else if (_heldBlack && _ring?.MeterShowing != true)
+        else if (_heldBlack)
         {
             ReleaseIfStreaming();
         }
     }
 
-    // A meter flag set mid-tick stops the frame here too; a resend waits for the meter to end. Hold frames are not remembered.
-    private void Write(RgbColor[] frame, bool remember = true)
+    // A 0x24 meter stays hidden on hardware while the LampArray holds the lamps (black or engine color), so a meter hands them to the firmware instead; Off and sleep stay dark over it. Hold frames are not remembered.
+    private void Write(RgbColor[] frame, bool remember = true, bool overMeter = false)
     {
         if (_ring is { } ring)
         {
-            if (ring.MeterShowing) return;
+            if (ring.MeterShowing && !overMeter)
+            {
+                _hub.ReleaseToHardware();
+                return;
+            }
             if (ring.TakeResendRequest()) _hub.Resend();
         }
         _hub.WriteFrame(frame);
