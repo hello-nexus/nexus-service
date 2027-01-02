@@ -73,11 +73,11 @@ public sealed class WindowsInputter : IInputterProvider
 
     private static bool SendKey(ushort vk, bool down)
     {
+        var (wVk, wScan, flags) = WindowsKeyEvent.Fields(vk, down);
         var input = new INPUT { type = INPUT_KEYBOARD };
-        input.ki.wVk = (ushort)(vk & 0xFF);
-        // The right-hand Ctrl, Alt and Win are extended keys; without the flag Windows maps them to the left-hand keys.
-        var extended = vk is VK_RCONTROL or VK_RMENU or VK_RWIN || (vk & ExtendedKeyBit) != 0 ? KEYEVENTF_EXTENDEDKEY : 0u;
-        input.ki.dwFlags = extended | (down ? 0u : KEYEVENTF_KEYUP);
+        input.ki.wVk = wVk;
+        input.ki.wScan = wScan;
+        input.ki.dwFlags = flags;
         return SendInput(1, ref input, Marshal.SizeOf<INPUT>()) == 1;
     }
 
@@ -118,7 +118,7 @@ public sealed class WindowsInputter : IInputterProvider
             "ArrowLeft" => 0x25,
             "ArrowRight" => 0x27,
             "CapsLock" => 0x14,
-            "NumLock" => 0x90,
+            "NumLock" => 0x90 | ExtendedKeyBit,
             "Numpad0" => 0x60,
             "Numpad1" => 0x61,
             "Numpad2" => 0x62,
@@ -164,18 +164,15 @@ public sealed class WindowsInputter : IInputterProvider
 
     // P/Invoke constants
     private const uint INPUT_KEYBOARD = 1;
-    private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
-    /// <summary>Above the 8-bit VK range: marks a key (keypad Divide, keypad Enter) that SendInput needs flagged extended.</summary>
-    private const ushort ExtendedKeyBit = 0x100;
-    private const uint KEYEVENTF_KEYUP = 0x0002;
+    private const ushort ExtendedKeyBit = WindowsKeyEvent.ExtendedKeyBit;
     private const ushort VK_CONTROL = 0x11;
     private const ushort VK_SHIFT = 0x10;
     private const ushort VK_MENU = 0x12;
     private const ushort VK_LWIN = 0x5B;
-    private const ushort VK_RWIN = 0x5C;
+    private const ushort VK_RWIN = WindowsKeyEvent.VK_RWIN;
     private const ushort VK_RSHIFT = 0xA1;
-    private const ushort VK_RCONTROL = 0xA3;
-    private const ushort VK_RMENU = 0xA5;
+    private const ushort VK_RCONTROL = WindowsKeyEvent.VK_RCONTROL;
+    private const ushort VK_RMENU = WindowsKeyEvent.VK_RMENU;
     private const ushort VK_NOOP = 0xE8;
 
     // SendInput validates cbSize against the OS INPUT layout: 40 bytes on
