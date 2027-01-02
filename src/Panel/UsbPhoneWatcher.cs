@@ -62,10 +62,13 @@ public sealed class UsbPhoneWatcher : BackgroundService
     private readonly IConfigStore _store;
     private readonly Func<CancellationToken, Task<IEnumerable<DeviceData>>> _listDevices;
     private readonly Func<bool> _startAdbServer;
+    private readonly Func<DeviceData, string, string, CancellationToken, Task> _createReverse;
 
     internal readonly Dictionary<string, bool> _reverseAppliedBySerial = new(StringComparer.Ordinal);
     internal readonly HashSet<string> _reverseRefreshedThisRun = new(StringComparer.Ordinal);
     private readonly HashSet<string> _noTunnelWarned = new(StringComparer.Ordinal);
+    // (serial, device port) whose reverse failure is already logged; the retry still runs every tick.
+    internal readonly HashSet<(string Serial, string Remote)> _reverseFailLogged = new();
     internal readonly HashSet<string> _launchedThisRun = new(StringComparer.Ordinal);
     // Serials confirmed to have the panel app; skips the per-tick pm-list shell.
     internal readonly HashSet<string> _panelAppConfirmedBySerial = new(StringComparer.Ordinal);
@@ -85,7 +88,8 @@ public sealed class UsbPhoneWatcher : BackgroundService
         HardwarePresence presence,
         IConfigStore store,
         Func<CancellationToken, Task<IEnumerable<DeviceData>>>? listDevices,
-        Func<bool>? startAdbServer)
+        Func<bool>? startAdbServer,
+        Func<DeviceData, string, string, CancellationToken, Task>? createReverse = null)
     {
         _tunnelPorts = tunnelPorts;
         _presence = presence;
@@ -93,6 +97,7 @@ public sealed class UsbPhoneWatcher : BackgroundService
         _client = new AdbClient();
         _listDevices = listDevices ?? (ct => _client.GetDevicesAsync(ct));
         _startAdbServer = startAdbServer ?? TryStartAdbServer;
+        _createReverse = createReverse ?? ((device, remote, local, ct) => _client.CreateReverseForwardAsync(device, remote, local, true, ct));
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -169,6 +174,7 @@ public sealed class UsbPhoneWatcher : BackgroundService
             _reverseRefreshedThisRun.Clear();
             _launchedThisRun.Clear();
             _panelAppConfirmedBySerial.Clear();
+            _reverseFailLogged.Clear();
             return;
         }
 
@@ -262,6 +268,7 @@ public sealed class UsbPhoneWatcher : BackgroundService
         {
             _panelAppConfirmedBySerial.Remove(key);
         }
+        _reverseFailLogged.RemoveWhere(k => !seenSerials.Contains(k.Serial));
     }
 
     private async Task<bool> HasPanelAppAsync(DeviceData device, CancellationToken ct)
@@ -279,7 +286,7 @@ public sealed class UsbPhoneWatcher : BackgroundService
         return receiver.ToString().Contains(PanelPackage, StringComparison.Ordinal);
     }
 
-    private async Task EnsureReverseAsync(DeviceData device, CancellationToken ct)
+    internal async Task EnsureReverseAsync(DeviceData device, CancellationToken ct)
     {
         if (!_reverseRefreshedThisRun.Contains(device.Serial))
         {
@@ -315,13 +322,15 @@ public sealed class UsbPhoneWatcher : BackgroundService
             var localSpec = $"tcp:{hostPort}";
             try
             {
-                await _client.CreateReverseForwardAsync(device, remoteSpec, localSpec, true, ct);
+                await _createReverse(device, remoteSpec, localSpec, ct);
+                _reverseFailLogged.Remove((device.Serial, remoteSpec));
             }
             catch (Exception ex)
             {
                 allApplied = false;
                 _reverseAppliedBySerial.Remove(device.Serial);
-                ServiceLog.Info($"[usb-phone-watcher] {device.Serial}: reverse apply failed for {remoteSpec}->{localSpec}: {ex.GetType().Name}: {ex.Message}");
+                if (_reverseFailLogged.Add((device.Serial, remoteSpec)))
+                    ServiceLog.Info($"[usb-phone-watcher] {device.Serial}: reverse apply failed for {remoteSpec}->{localSpec}: {ex.GetType().Name}: {ex.Message}");
             }
         }
 

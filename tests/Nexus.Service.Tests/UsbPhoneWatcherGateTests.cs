@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
@@ -8,6 +9,7 @@ using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Panel;
 using Nexus.Service.Persistence;
+using Nexus.Service.Platform;
 using Xunit;
 
 namespace Nexus.Service.Tests;
@@ -184,6 +186,49 @@ public class UsbPhoneWatcherGateTests
     }
 
     [Fact]
+    public async Task ReverseFailure_LogsOncePerPort_UntilItSucceeds()
+    {
+        var serial = "REVFAIL-" + Guid.NewGuid().ToString("N");
+        var fail = true;
+        var attempts = 0;
+        var watcher = new UsbPhoneWatcher(
+            new PhoneTunnelPorts(19400, null),
+            new HardwarePresence(new FixedUsb(OnePlusVid)),
+            Store(AndroidAppSession()),
+            new AdbCounter().List,
+            new AdbCounter().Start,
+            (_, _, _, _) =>
+            {
+                attempts++;
+                return fail ? throw new InvalidOperationException("cannot bind listener: Address already in use") : Task.CompletedTask;
+            });
+        var device = new DeviceData { Serial = serial, State = DeviceState.Online };
+        // Skips the first-sighting pre-refresh, which goes to the real adb client.
+        watcher._reverseRefreshedThisRun.Add(serial);
+
+        var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        void Note(string line) { if (line.Contains(serial, StringComparison.Ordinal)) lines.Enqueue(line); }
+        ServiceLog.LineWritten += Note;
+        try
+        {
+            for (var i = 0; i < 5; i++)
+                await watcher.EnsureReverseAsync(device, CancellationToken.None);
+            Assert.Equal(5, attempts);
+            Assert.Single(lines, l => l.Contains("reverse apply failed", StringComparison.Ordinal));
+
+            fail = false;
+            await watcher.EnsureReverseAsync(device, CancellationToken.None);
+            fail = true;
+            await watcher.EnsureReverseAsync(device, CancellationToken.None);
+            Assert.Equal(2, lines.Count(l => l.Contains("reverse apply failed", StringComparison.Ordinal)));
+        }
+        finally
+        {
+            ServiceLog.LineWritten -= Note;
+        }
+    }
+
+    [Fact]
     public async Task Tick_GateClosed_ForgetsPhones()
     {
         var watcher = Watcher(Store(), new[] { OnePlusVid });
@@ -191,6 +236,7 @@ public class UsbPhoneWatcherGateTests
         watcher._reverseRefreshedThisRun.Add("S1");
         watcher._launchedThisRun.Add("S1");
         watcher._panelAppConfirmedBySerial.Add("S1");
+        watcher._reverseFailLogged.Add(("S1", "tcp:9400"));
 
         await watcher.TickAsync(CancellationToken.None);
 
@@ -198,5 +244,6 @@ public class UsbPhoneWatcherGateTests
         Assert.Empty(watcher._reverseRefreshedThisRun);
         Assert.Empty(watcher._launchedThisRun);
         Assert.Empty(watcher._panelAppConfirmedBySerial);
+        Assert.Empty(watcher._reverseFailLogged);
     }
 }
