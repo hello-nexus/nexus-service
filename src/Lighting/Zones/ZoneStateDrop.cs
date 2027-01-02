@@ -13,7 +13,8 @@ namespace Nexus.Service.Lighting.Zones;
 public static class ZoneStateDrop
 {
     /// <param name="keepLayouts">Leaves the canvas layouts, for a caller that just loaded them from a profile file.</param>
-    public static void Drop(NexusSettings settings, IEnumerable<string> zoneIds, bool keepLayouts = false)
+    /// <param name="keepControl">Leaves the uncontrolled list, for a caller that swaps in its final value itself so the frame writers never see a controlled gap.</param>
+    public static void Drop(NexusSettings settings, IEnumerable<string> zoneIds, bool keepLayouts = false, bool keepControl = false)
     {
         foreach (var id in zoneIds)
         {
@@ -52,7 +53,7 @@ public static class ZoneStateDrop
                 }
                 settings.Devices.DisabledLightingDevices = next;
             }
-            if (settings.Devices.UncontrolledLightingDevices.Contains(id))
+            if (!keepControl && settings.Devices.UncontrolledLightingDevices.Contains(id))
             {
                 var next = new List<string>(settings.Devices.UncontrolledLightingDevices.Count);
                 foreach (var d in settings.Devices.UncontrolledLightingDevices)

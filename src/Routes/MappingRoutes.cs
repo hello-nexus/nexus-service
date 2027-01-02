@@ -196,28 +196,28 @@ public static partial class DevicesRoutes
                     // also its unchained default zone id; only the slots go.
                     if (zoneId != deviceId) s.Lighting.DeviceNames.Remove(zoneId);
                 }
-                Nexus.Service.Lighting.Zones.ZoneStateDrop.Drop(s, oldZoneIds);
+                Nexus.Service.Lighting.Zones.ZoneStateDrop.Drop(s, oldZoneIds, keepControl: true);
                 RestoreChainState(s, carried);
+                List<string> newZoneIds;
                 if (plan.Entries.Count == 0)
                 {
                     // Clearing: the port goes back to one whole-segment zone
                     // sized by whatever the user last set.
                     s.Devices.PortChains.Remove(chainKey);
                     s.Devices.ZonePartitions.Remove(deviceId);
-                    if (portUncontrolled) MarkUncontrolled(s, structure.DefaultZones.ConvertAll(z => z.Id));
-                    return;
+                    newZoneIds = structure.DefaultZones.Count > 0 ? structure.DefaultZones.ConvertAll(z => z.Id) : [deviceId];
                 }
-
-                s.Devices.PortChains[chainKey] = plan.Entries;
-                s.Devices.ZoneLedCounts[defaultCardId] = plan.Total;
-                s.Devices.ZonePartitions[deviceId] = plan.Defs;
-                if (portUncontrolled)
+                else
                 {
-                    var newZoneIds = new List<string>(plan.Defs.Count);
+                    s.Devices.PortChains[chainKey] = plan.Entries;
+                    s.Devices.ZoneLedCounts[defaultCardId] = plan.Total;
+                    s.Devices.ZonePartitions[deviceId] = plan.Defs;
+                    newZoneIds = new List<string>(plan.Defs.Count);
                     for (int i = 0; i < plan.Defs.Count; i++)
                         newZoneIds.Add(Nexus.Service.Lighting.Zones.ZoneResolution.CustomZoneId(deviceId, i));
-                    MarkUncontrolled(s, newZoneIds);
                 }
+                if (portUncontrolled) SwapUncontrolled(s, oldZoneIds, newZoneIds);
+                if (plan.Entries.Count == 0) return;
 
                 // Assign each product to the zone it just created. Written here
                 // rather than through MappingApplyService because those cards do
@@ -238,6 +238,9 @@ public static partial class DevicesRoutes
                 // whose MOS bit tracks the GPU harness) needs a separate push.
                 nollie.PushLedCountHandshakeFor(defaultCardId);
             }
+            // The active preset lists the old zone ids; without this its next
+            // activation would hand the new zones back to Nexus.
+            CaptureDeviceStateIntoActive(store);
             bridge?.RequestTopologyRefresh();
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             response.LedCount = plan.Total;
@@ -497,7 +500,7 @@ public static partial class DevicesRoutes
         };
     }
 
-    /// <summary>Per-slot state a moved chain link takes with it. Applied mappings are excluded: the route rewrites one per ordinal straight after.</summary>
+    /// <summary>Per-slot state a moved chain link takes with it. Applied mappings and Nexus Control are excluded: the route rewrites those for the whole chain.</summary>
     internal sealed class CarriedSlot
     {
         public required string ZoneId { get; init; }
@@ -506,17 +509,16 @@ public static partial class DevicesRoutes
         public Nexus.Service.Persistence.DeviceLayout? Layout { get; init; }
         public List<Nexus.Service.Lighting.Mappings.MappingGroup>? Groups { get; init; }
         public bool Disabled { get; init; }
-        public bool Uncontrolled { get; init; }
         public bool AutoApplyDeclined { get; init; }
         public string? Sampling { get; init; }
         public string? ColorSampling { get; init; }
     }
 
-    /// <summary>Adds the ids to the uncontrolled list, replacing the list: the frame writers read it lock-free.</summary>
-    private static void MarkUncontrolled(Nexus.Service.Persistence.NexusSettings settings, List<string> zoneIds)
+    /// <summary>Moves the port's uncontrolled mark from its old zones to its new ones in one list swap: the frame writers read it lock-free.</summary>
+    private static void SwapUncontrolled(Nexus.Service.Persistence.NexusSettings settings, List<string> oldZoneIds, List<string> newZoneIds)
     {
-        var next = new List<string>(settings.Devices.UncontrolledLightingDevices);
-        foreach (var id in zoneIds)
+        var next = settings.Devices.UncontrolledLightingDevices.FindAll(id => !oldZoneIds.Contains(id) || newZoneIds.Contains(id));
+        foreach (var id in newZoneIds)
             if (!next.Contains(id)) next.Add(id);
         settings.Devices.UncontrolledLightingDevices = next;
     }
@@ -572,7 +574,6 @@ public static partial class DevicesRoutes
                 Layout = layout,
                 Groups = sameProduct ? groups : null,
                 Disabled = settings.Devices.DisabledLightingDevices.Contains(fromId),
-                Uncontrolled = settings.Devices.UncontrolledLightingDevices.Contains(fromId),
                 AutoApplyDeclined = sameProduct && settings.Devices.MappingAutoApplyDeclined.Contains(fromId),
                 Sampling = settings.Devices.SamplingModes.GetValueOrDefault(fromId),
                 ColorSampling = settings.Devices.ColorSamplingModes.GetValueOrDefault(fromId),
@@ -608,8 +609,6 @@ public static partial class DevicesRoutes
             // lock-free at frame rate.
             if (slot.Disabled && !settings.Devices.DisabledLightingDevices.Contains(slot.ZoneId))
                 settings.Devices.DisabledLightingDevices = [.. settings.Devices.DisabledLightingDevices, slot.ZoneId];
-            if (slot.Uncontrolled && !settings.Devices.UncontrolledLightingDevices.Contains(slot.ZoneId))
-                settings.Devices.UncontrolledLightingDevices = [.. settings.Devices.UncontrolledLightingDevices, slot.ZoneId];
             if (slot.AutoApplyDeclined && !settings.Devices.MappingAutoApplyDeclined.Contains(slot.ZoneId))
                 settings.Devices.MappingAutoApplyDeclined.Add(slot.ZoneId);
             if (slot.Sampling is { } sampling)

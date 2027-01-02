@@ -822,4 +822,25 @@ public sealed class ChainRouteTests : IDisposable
 
         Assert.Equal("GRB", Store.Load().Devices.LightingDevicePrefs[z0].ColorOrder);
     }
+
+    [Fact]
+    public async Task The_active_preset_keeps_a_chain_uncontrolled_across_its_next_activation()
+    {
+        Store.Update(s =>
+        {
+            s.Lighting.LayoutPresets.Add(new LayoutPreset { Id = "p1", Name = "Desk", UncontrolledDevices = new List<string> { PortId } });
+            s.Lighting.ActiveLayoutPresetId = "p1";
+            s.Devices.UncontrolledLightingDevices = new List<string> { PortId };
+        });
+
+        (await PostChain(
+            new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20, FromOrdinal = 0 },
+            new SetChainEntry { Key = "product:hyte-fr12" })).EnsureSuccessStatusCode();
+        (await _client.PostAsync("/devices/lighting-devices/layout-presets/p1/activate", null)).EnsureSuccessStatusCode();
+
+        var uncontrolled = Store.Load().Devices.UncontrolledLightingDevices;
+        Assert.Contains(ZoneResolution.CustomZoneId(PortId, 0), uncontrolled);
+        Assert.Contains(ZoneResolution.CustomZoneId(PortId, 1), uncontrolled);
+        Assert.DoesNotContain(PortId, uncontrolled);
+    }
 }
