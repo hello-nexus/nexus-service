@@ -181,7 +181,8 @@ public class WindowsKeyEventTests
     public void InputterBody_UnknownFieldsAreIgnored()
     {
         // An older helper meets the new field the same way this build meets any field it does not know.
-        var body = System.Text.Json.JsonSerializer.Deserialize("{\"strokes\":[],\"someNewerField\":true}", Nexus.Service.Serialization.AppJsonContext.Default.InputterBody);
-        Assert.NotNull(body);
+        var body = System.Text.Json.JsonSerializer.Deserialize("{\"strokes\":[{\"key\":\"Numpad7\"}],\"someNewerField\":true}", Nexus.Service.Serialization.AppJsonContext.Default.InputterBody)!;
+        Assert.Equal("Numpad7", body.Strokes[0].Key);
+        Assert.False(body.KeypadFollowsNumLock);
     }
 }

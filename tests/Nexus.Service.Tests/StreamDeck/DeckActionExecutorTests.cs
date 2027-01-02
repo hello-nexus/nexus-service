@@ -289,13 +289,49 @@ public sealed class DeckActionExecutorTests : IDisposable
         Assert.Equal(("ok", (string?)null), _executor.LastOutcome);
     }
 
-    [InteractiveSessionFact]
-    public async Task Hotkey_OptsTheKeypadIntoFollowingNumLock()
+    /// <summary>The Windows virtual key the body's first stroke sends with Num Lock off, and how many times Num Lock was read for it.</summary>
+    internal static (int Vk, int Reads) SentWithNumLockOff(Nexus.Service.Models.Peripherals.Keeb.InputterBody body, ushort parsedKey)
     {
-        await Run(new DeckAction { Type = "hotkey", Keys = "numpad7" });
+        bool? numLockOn = null;
+        var reads = 0;
+        var key = Nexus.Service.Peripherals.Keeb.WindowsKeyEvent.StrokeKey(parsedKey, body.KeypadFollowsNumLock, ref numLockOn, () => { reads++; return false; });
+        return (Nexus.Service.Peripherals.Keeb.WindowsKeyEvent.Fields(key, down: true).Vk, reads);
+    }
+
+    [InteractiveSessionFact]
+    public async Task Hotkey_FromAPhysicalKeyPress_OptsTheKeypadIntoFollowingNumLock()
+    {
+        await _executor.ExecuteAsync(new DeckAction { Type = "hotkey", Keys = "numpad7" }, "SERIAL1", 0, "latch-0", CancellationToken.None, keypadFollowsNumLock: true);
         Assert.NotNull(_inputter.Last);
         Assert.Equal("Numpad7", _inputter.Last!.Strokes[0].Key);
         Assert.True(_inputter.Last.KeypadFollowsNumLock);
+        Assert.Equal((0x24, 1), SentWithNumLockOff(_inputter.Last, 0x67));
+    }
+
+    [InteractiveSessionFact]
+    public async Task Hotkey_WithoutTheOptIn_SendsTheKeypadKey()
+    {
+        await Run(new DeckAction { Type = "hotkey", Keys = "numpad7" });
+        Assert.False(_inputter.Last!.KeypadFollowsNumLock);
+        Assert.Equal((0x67, 0), SentWithNumLockOff(_inputter.Last, 0x67));
+    }
+
+    [InteractiveSessionFact]
+    public async Task Hotkey_FromAGlobalHotkey_SendsTheKeypadKey()
+    {
+        _store.Update(s => s.Hotkeys.Bindings.Add(new Nexus.Service.Hotkeys.HotkeyBinding
+        {
+            Id = "np7",
+            Combo = "ctrl+alt+f9",
+            Enabled = true,
+            Target = new Nexus.Service.Hotkeys.HotkeyTarget { Kind = Nexus.Service.Hotkeys.HotkeyTarget.KindAction, Action = new DeckAction { Type = "hotkey", Keys = "numpad7" } },
+        }));
+        var hotkeys = new Nexus.Service.Hotkeys.HotkeyService(_store, new Nexus.Service.Tests.Hotkeys.FakeHotkeyRegistrar(), _executor, _hub, macos: false, windows: true);
+        await hotkeys.FireAsync("np7");
+
+        Assert.Equal("Numpad7", _inputter.Last!.Strokes[^1].Key);
+        Assert.False(_inputter.Last.KeypadFollowsNumLock);
+        Assert.Equal((0x67, 0), SentWithNumLockOff(_inputter.Last, 0x67));
     }
 
     [Fact]

@@ -39,7 +39,7 @@ public sealed class SpyDeckExecutor : IDeckActionExecutor
 {
     public List<(DeckAction? Action, string Serial, string LatchKey)> Calls { get; } = new();
 
-    public Task ExecuteAsync(DeckAction? action, string serial, int keyIndex, string latchKey, CancellationToken ct)
+    public Task ExecuteAsync(DeckAction? action, string serial, int keyIndex, string latchKey, CancellationToken ct, bool keypadFollowsNumLock = false)
     {
         Calls.Add((action, serial, latchKey));
         return Task.CompletedTask;

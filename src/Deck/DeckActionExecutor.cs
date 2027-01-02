@@ -117,7 +117,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
     /// <summary>Test seam: the most recent dispatch's outcome ("ok" | "unknown" | "failed") and, for a failure, its error text - mirrors the [streamdeck] dispatch log line without needing a console-capture harness.</summary>
     internal (string Outcome, string? Error) LastOutcome { get; private set; }
 
-    public async Task ExecuteAsync(DeckAction? action, string serial, int keyIndex, string latchKey, CancellationToken ct)
+    public async Task ExecuteAsync(DeckAction? action, string serial, int keyIndex, string latchKey, CancellationToken ct, bool keypadFollowsNumLock = false)
     {
         if (action is null || string.IsNullOrEmpty(action.Type))
         {
@@ -129,7 +129,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         string outcome;
         try
         {
-            var result = await DispatchAsync(action, serial, latchKey, ct).ConfigureAwait(false);
+            var result = await DispatchAsync(action, serial, latchKey, ct, keypadFollowsNumLock).ConfigureAwait(false);
             outcome = result == DispatchOutcome.Unknown ? "unknown" : "ok";
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -155,7 +155,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
 
     public void OpenApp() => _system.OpenDashboard();
 
-    private async Task<DispatchOutcome> DispatchAsync(DeckAction action, string serial, string latchKey, CancellationToken ct)
+    private async Task<DispatchOutcome> DispatchAsync(DeckAction action, string serial, string latchKey, CancellationToken ct, bool keypadFollowsNumLock)
     {
         switch (action.Type)
         {
@@ -185,7 +185,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                 }
                 return DispatchOutcome.Ok;
             case "hotkey":
-                await DispatchHotkeyAsync(action.Keys ?? "").ConfigureAwait(false);
+                await DispatchHotkeyAsync(action.Keys ?? "", keypadFollowsNumLock).ConfigureAwait(false);
                 return DispatchOutcome.Ok;
             case "text":
             {
@@ -222,10 +222,10 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                 }
                 return DispatchOutcome.Ok;
             case "sequence":
-                await DispatchSequenceAsync(action.Steps, serial, latchKey, ct).ConfigureAwait(false);
+                await DispatchSequenceAsync(action.Steps, serial, latchKey, ct, keypadFollowsNumLock).ConfigureAwait(false);
                 return DispatchOutcome.Ok;
             case "toggle":
-                return await DispatchToggleAsync(action, serial, latchKey, ct).ConfigureAwait(false);
+                return await DispatchToggleAsync(action, serial, latchKey, ct, keypadFollowsNumLock).ConfigureAwait(false);
             case "panelPage":
                 DispatchPanelPage(action, serial);
                 return DispatchOutcome.Ok;
@@ -239,7 +239,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                 }
                 return DispatchOutcome.Ok;
             case "hotkeySwitch":
-                await DispatchHotkeySwitchAsync(action, latchKey).ConfigureAwait(false);
+                await DispatchHotkeySwitchAsync(action, latchKey, keypadFollowsNumLock).ConfigureAwait(false);
                 return DispatchOutcome.Ok;
             case "monitoring":
                 DispatchMonitoringPress(action.Press);
@@ -383,18 +383,18 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
     /// per-key in-memory latch the "internal" toggle state uses, then sends
     /// the chosen combo through the same path the "hotkey" action uses.
     /// </summary>
-    private async Task DispatchHotkeySwitchAsync(DeckAction action, string latchKey)
+    private async Task DispatchHotkeySwitchAsync(DeckAction action, string latchKey, bool keypadFollowsNumLock)
     {
         var sendB = _latches.TryGetValue(latchKey, out var flip) && flip;
         _latches[latchKey] = !sendB;
         var keys = sendB ? action.KeysB : action.KeysA;
         if (!string.IsNullOrEmpty(keys))
         {
-            await DispatchHotkeyAsync(keys).ConfigureAwait(false);
+            await DispatchHotkeyAsync(keys, keypadFollowsNumLock).ConfigureAwait(false);
         }
     }
 
-    private async Task<DispatchOutcome> DispatchToggleAsync(DeckAction action, string serial, string latchKey, CancellationToken ct)
+    private async Task<DispatchOutcome> DispatchToggleAsync(DeckAction action, string serial, string latchKey, CancellationToken ct, bool keypadFollowsNumLock)
     {
         if (action.On is null || action.Off is null)
         {
@@ -405,10 +405,10 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         {
             _latches[latchKey] = target;
         }
-        return await DispatchAsync(target ? action.On : action.Off, serial, latchKey, ct).ConfigureAwait(false);
+        return await DispatchAsync(target ? action.On : action.Off, serial, latchKey, ct, keypadFollowsNumLock).ConfigureAwait(false);
     }
 
-    private async Task DispatchSequenceAsync(List<DeckSequenceStep>? steps, string serial, string latchKey, CancellationToken ct)
+    private async Task DispatchSequenceAsync(List<DeckSequenceStep>? steps, string serial, string latchKey, CancellationToken ct, bool keypadFollowsNumLock)
     {
         if (steps is null)
         {
@@ -418,7 +418,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         {
             try
             {
-                await DispatchAsync(step.Action, serial, latchKey, ct).ConfigureAwait(false);
+                await DispatchAsync(step.Action, serial, latchKey, ct, keypadFollowsNumLock).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -433,7 +433,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         }
     }
 
-    private async Task DispatchHotkeyAsync(string keys)
+    private async Task DispatchHotkeyAsync(string keys, bool keypadFollowsNumLock)
     {
         var parsed = ParseHotkey(keys);
         if (parsed is null)
@@ -447,7 +447,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
             Shift = parsed.Value.Shift,
             Alt = parsed.Value.Alt,
             Meta = parsed.Value.Meta,
-        }, keypadFollowsNumLock: true).ConfigureAwait(false);
+        }, keypadFollowsNumLock: keypadFollowsNumLock).ConfigureAwait(false);
         if (response.Error)
         {
             throw new InvalidOperationException(response.Msg);
