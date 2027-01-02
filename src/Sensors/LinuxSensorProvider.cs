@@ -362,7 +362,7 @@ public sealed class LinuxSensorProvider : ISensorProvider
                 sensors.Add(MakeSensor($"gpu/{gpuIndex}/temp", "GPU Temperature", "Temperature", tempGpu, "°C", name));
             if (tempMem > 0)
                 sensors.Add(MakeSensor($"gpu/{gpuIndex}/memory-temp", "GPU Memory Temp", "Temperature", tempMem, "°C", name));
-            // An idle GPU reads 0%: keep the load sensors so they do not come and go sample to sample.
+            // Keep the load sensors whenever the field parses, so an idle GPU does not drop them between samples.
             if (TryParseFloat(cols[3], out var utilGpu))
                 sensors.Add(MakeSensor($"gpu/{gpuIndex}/load", "GPU Core", "Load", utilGpu, "%", name));
             if (TryParseFloat(cols[4], out var utilMem))
