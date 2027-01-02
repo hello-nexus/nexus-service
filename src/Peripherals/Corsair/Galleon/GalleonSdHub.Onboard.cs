@@ -29,8 +29,6 @@ public sealed partial class GalleonSdHub
     // A frame still changing this long after its change run began animates; the writer marks known animated looks sooner.
     private const double AnimatedMs = 15_000;
     private const int MaxOnboardFailures = 5;
-    // Each step waits for its own reply; flash-writing steps (create, delete, commits) can take the board this long, and a fast reply ends the wait at once.
-    private const int OnboardReplyMs = SlowReplyMs;
     private const int MaxLogLines = 700;
     private const int MaxObjectBytes = 2048;
     private const int ReadChunkBytes = GalleonSdProtocol.WireLength - 5;
@@ -91,6 +89,8 @@ public sealed partial class GalleonSdHub
         public int UndoFailures;
         public long NextUndoStamp;
         public bool LastDeterministic;
+        /// <summary>Reply window of a step in the running transaction.</summary>
+        public int ReplyMs = ProbeReplyMs;
 
         public void BeginSaved()
         {
@@ -191,6 +191,8 @@ public sealed partial class GalleonSdHub
         ob.RunActive = false;
         ClearAnimatedBlock();
         if (ob.DoneVersion == ob.FrameVersion || now < ob.NextTxStamp) return;
+        // Deferred, not blocked. Bounded by the quiet window: the saved-mode check that ends the episode runs after this on the same call.
+        if (IsAnotherAppActive && StampsToMs(now - slot.LastForeignStamp) < ForeignQuietMs) return;
 
         var desired = GalleonSdOnboardCodec.Quantize(ob.LastFrame);
         if (ob.LastLayers is not null && SameLayers(desired, ob.LastLayers))
@@ -281,6 +283,8 @@ public sealed partial class GalleonSdHub
         if (!ob.UndoPending || ob.UndoGaveUp) return;
         if (slot.NegotiationFailures > 0 || slot.ForeignHandle) return;
         var now = _clock();
+        // Bounded by the quiet window: with no effect running, nothing else clears the flag once saving is off.
+        if (IsAnotherAppActive && StampsToMs(now - slot.LastForeignStamp) < ForeignQuietMs) return;
         if (now < ob.NextUndoStamp) return;
 
         var ok = RunOnboardTx(slot, "undo", () => UndoTxBody(slot));
@@ -299,9 +303,10 @@ public sealed partial class GalleonSdHub
         }
     }
 
-    private bool RunOnboardTx(Slot slot, string kind, Func<bool> body, double budgetMs = TxBudgetMs)
+    private bool RunOnboardTx(Slot slot, string kind, Func<bool> body, double budgetMs = TxBudgetMs, int replyMs = ProbeReplyMs)
     {
         var ob = slot.Ob;
+        ob.ReplyMs = replyMs;
         SettleInput(slot);
         ob.OpenHandle = -1;
         ob.InTail = false;
@@ -330,7 +335,7 @@ public sealed partial class GalleonSdHub
                 ob.Unsettled = true;
                 if (ob.OpenHandle >= 0)
                 {
-                    try { Exchange(slot, GalleonSdProtocol.StopTransaction((byte)ob.OpenHandle), $"onboard abort close h={ob.OpenHandle}", OnboardReplyMs, log: true, expectedContinuationCmd: GalleonSdProtocol.CmdBlockNext); }
+                    try { Exchange(slot, GalleonSdProtocol.StopTransaction((byte)ob.OpenHandle), $"onboard abort close h={ob.OpenHandle}", ob.ReplyMs, log: true, expectedContinuationCmd: GalleonSdProtocol.CmdBlockNext); }
                     catch (Exception) { /* the device is gone; the failure count below handles it */ }
                     ob.OpenHandle = -1;
                 }
@@ -392,10 +397,10 @@ public sealed partial class GalleonSdHub
         if (!slot.Ob.InTail && _clock() > slot.Ob.TxDeadline) throw new TxAbort("time budget exceeded");
     }
 
-    private GalleonReply TxEx(Slot slot, byte[] wire, string label, bool force = false, int replyMs = OnboardReplyMs)
+    private GalleonReply TxEx(Slot slot, byte[] wire, string label, bool force = false, int? replyMs = null)
     {
         Step(slot);
-        return Exchange(slot, wire, $"onboard {label}", replyMs, Lg(slot) || force, check: true, drainFirst: true);
+        return Exchange(slot, wire, $"onboard {label}", replyMs ?? slot.Ob.ReplyMs, Lg(slot) || force, check: true, drainFirst: true);
     }
 
     private static ReadOnlySpan<byte> Wire(Slot slot) => GalleonSdOnboardProbe.Strip(slot.ParsedReply.AsSpan(0, slot.ParsedReplyLength));
@@ -411,7 +416,7 @@ public sealed partial class GalleonSdHub
     private OpenOutcome TxOpen(Slot slot, byte handle, ushort res, string tag, bool force = false)
     {
         Step(slot);
-        var reply = Exchange(slot, GalleonSdProtocol.StartTransaction(handle, res), $"onboard {tag} open", OnboardReplyMs, Lg(slot) || force, check: true, drainFirst: true);
+        var reply = Exchange(slot, GalleonSdProtocol.StartTransaction(handle, res), $"onboard {tag} open", slot.Ob.ReplyMs, Lg(slot) || force, check: true, drainFirst: true);
         if (reply.IsOk)
         {
             slot.Ob.OpenHandle = handle;
@@ -426,9 +431,10 @@ public sealed partial class GalleonSdHub
         if (outcome != OpenOutcome.Ok) throw new TxAbort($"{tag} open {outcome.ToString().ToLowerInvariant()}", refusalIsFinal && outcome == OpenOutcome.Refused);
     }
 
-    private void TxClose(Slot slot, byte handle, string tag, int replyMs = OnboardReplyMs, byte expectedContinuationCmd = 0)
+    // A close after a write commits it, and the board can answer it long after a normal reply window.
+    private void TxClose(Slot slot, byte handle, string tag, int? replyMs = null, byte expectedContinuationCmd = 0)
     {
-        var reply = Exchange(slot, GalleonSdProtocol.StopTransaction(handle), $"onboard {tag} close", replyMs, Lg(slot), check: true, drainFirst: true, expectedContinuationCmd: expectedContinuationCmd);
+        var reply = Exchange(slot, GalleonSdProtocol.StopTransaction(handle), $"onboard {tag} close", replyMs ?? slot.Ob.ReplyMs, Lg(slot), check: true, drainFirst: true, expectedContinuationCmd: expectedContinuationCmd);
         slot.Ob.OpenHandle = -1;
         if (!reply.IsOk) throw new TxAbort($"{tag} close not confirmed (parsed={reply.Parsed} status={reply.Status:X2})");
     }
@@ -496,7 +502,7 @@ public sealed partial class GalleonSdHub
             var log = Lg(slot);
             var chunks = GalleonSdProtocol.BlockWrite(handle, data);
             Step(slot);
-            var ack = Exchange(slot, chunks[0], $"onboard {tag} write first", OnboardReplyMs, log, check: true, drainFirst: true);
+            var ack = Exchange(slot, chunks[0], $"onboard {tag} write first", slot.Ob.ReplyMs, log, check: true, drainFirst: true);
             for (var i = 1; i < chunks.Count; i++)
             {
                 if (!SendWire(slot, chunks[i], $"onboard {tag} write next {i}", log)) throw new InvalidOperationException($"write failed: {tag}");
@@ -504,7 +510,7 @@ public sealed partial class GalleonSdHub
             }
             DrainInput(slot);
             if (!ack.IsOk) throw new TxAbort($"{tag} write not acknowledged (parsed={ack.Parsed} status={ack.Status:X2})");
-            TxClose(slot, handle, tag, expectedContinuationCmd: GalleonSdProtocol.CmdBlockNext);
+            TxClose(slot, handle, tag, SlowReplyMs, GalleonSdProtocol.CmdBlockNext);
         }
         catch (Exception)
         {
@@ -762,7 +768,8 @@ public sealed partial class GalleonSdHub
                 assigned[d] = fresh;
             }
         }
-        catch (TxAbort) when (freshLayers)
+        // A block write the transport refuses throws InvalidOperationException rather than TxAbort.
+        catch (Exception ex) when (freshLayers && ex is TxAbort or InvalidOperationException)
         {
             RollBackCreated(slot, rec, createdNow);
             throw;
@@ -800,7 +807,7 @@ public sealed partial class GalleonSdHub
             if (_stopRequested || _clock() > deadline) return;
             try
             {
-                var reply = Exchange(slot, GalleonSdProtocol.DeleteResource(id), $"onboard rollback delete {id:X4}", OnboardReplyMs, log: true, check: true, drainFirst: true);
+                var reply = Exchange(slot, GalleonSdProtocol.DeleteResource(id), $"onboard rollback delete {id:X4}", slot.Ob.ReplyMs, log: true, check: true, drainFirst: true);
                 if (!reply.IsOk) return;
             }
             catch (Exception)
@@ -937,7 +944,7 @@ public sealed partial class GalleonSdHub
         var stamp = (uint)Math.Max(UtcNow().ToUnixTimeSeconds(), (long)oldStamp + 1);
         TxWrite(slot, ProfileHandle, view.ProfileRes, GalleonSdOnboardCodec.WithTimestamp(profile, stamp), "profile");
 
-        var hw = TxEx(slot, GalleonSdProtocol.SetMode(GalleonSdProtocol.ModeHardware), "mode->hardware");
+        var hw = TxEx(slot, GalleonSdProtocol.SetMode(GalleonSdProtocol.ModeHardware), "mode->hardware", replyMs: SlowReplyMs);
         if (hw.Parsed && hw.Status != 0) throw new TxAbort($"hardware mode refused (status {hw.Status:X2})");
         TxWrite(slot, LayerHandle, GalleonSdOnboardProbe.RegistryResource, view.Registry, "registry");
         RestoreHardwareLocked(slot, "done");

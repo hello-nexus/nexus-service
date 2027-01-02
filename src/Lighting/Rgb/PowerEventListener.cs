@@ -67,7 +67,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
     public static event Action? SystemStandbyResumed;
 #endif
 
-    public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null, Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? ryujin = null, Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdHub? galleon = null, Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdDialsHub? galleonDials = null, Nexus.Service.Peripherals.Ibp.IbpPeripheralHub? ibp = null)
+    public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null, Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? ryujin = null, Nexus.Service.Peripherals.Ibp.IbpPeripheralHub? ibp = null, Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdHub? galleon = null, Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdDialsHub? galleonDials = null)
     {
         _ibp = ibp;
         _ryujin = ryujin;
@@ -174,16 +174,15 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
             _bridge.OnSystemResume();
             _lianLi?.OnSystemResumed();
             _slv3?.OnSystemResumed();
-            // Ahead of the Galleon handlers, which run last below.
-            try { _ibp?.OnSystemResumed(); }
-            catch (Exception ex) { ServiceLog.Warn($"[power-events] iBUYPOWER resume failed: {ex.Message}"); }
             RunSystemEventsPeripheralResume(
                 _galleonResume,
                 _galleon is null ? null : _galleon.OnSystemResumed,
                 _galleonDials is null ? null : _galleonDials.OnSystemResumed,
                 _curve is null ? null : _curve.OnSystemResumed,
                 _aio is null ? null : _aio.OnSystemResumed,
-                _ryujin is null ? null : _ryujin.OnSystemResumed);
+                _ryujin is null ? null : _ryujin.OnSystemResumed,
+                work => _ = Task.Run(work),
+                _ibp is null ? null : _ibp.OnSystemResumed);
         }
     }
 #endif
@@ -195,11 +194,14 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
         return dials is null ? galleon.FirstConnected : Task.WhenAny(galleon.FirstConnected, dials.FirstConnected);
     }
 
-    /// <summary>The SystemEvents resume runs every handler, a resume with no suspend before it (critical battery) included, except the Galleon handlers when the native path already ran them for this wake.</summary>
-    internal static void RunSystemEventsPeripheralResume(GalleonResumeGate gate, Action? galleon, Action? galleonDials, Action? curve, Action? aio, Action? ryujin)
+    /// <summary>The SystemEvents resume runs every handler, a resume with no suspend before it (critical battery) included, except the Galleon handlers when the native path already ran them for this wake.
+    /// The Galleon handlers can wait on the hub lock, so they go through <paramref name="dispatch"/>, off the shared SystemEvents thread.</summary>
+    internal static void RunSystemEventsPeripheralResume(GalleonResumeGate gate, Action? galleon, Action? galleonDials, Action? curve, Action? aio, Action? ryujin, Action<Action> dispatch, Action? ibp = null)
     {
         var galleonDue = gate.TakeForSystemEvents();
-        RunPeripheralResume(galleonDue ? galleon : null, galleonDue ? galleonDials : null, curve, aio, ryujin);
+        RunPeripheralResume(null, null, curve, aio, ryujin, ibp);
+        if (galleonDue && (galleon is not null || galleonDials is not null))
+            dispatch(() => RunPeripheralResume(galleon, galleonDials, curve: null, aio: null));
     }
 
     internal static void RunPeripheralResume(
@@ -207,11 +209,13 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
         Action? galleonDials,
         Action? curve,
         Action? aio,
-        Action? ryujin = null)
+        Action? ryujin = null,
+        Action? ibp = null)
     {
         TryResume("HydroShift II Curve", curve);
         TryResume("HydroShift II", aio);
         TryResume("Ryujin", ryujin);
+        TryResume("iBUYPOWER peripherals", ibp);
         // Galleon handlers take the HID I/O lock, which a stalled transfer can hold; run them last.
         TryResume("Galleon", galleon);
         TryResume("Galleon dials", galleonDials);

@@ -8,6 +8,15 @@ namespace Nexus.Service.Panel;
 /// </summary>
 internal static class AdbLocator
 {
+    public const string MdnsEnvVar = "ADB_MDNS";
+
+    /// <summary>
+    /// Turns off adb mDNS discovery (UDP 5353, a firewall prompt) for every adb this
+    /// process spawns: any adb command can start the shared server, and the first one
+    /// decides for all. Nothing Nexus does uses it.
+    /// </summary>
+    public static void DisableMdnsForChildProcesses() => Environment.SetEnvironmentVariable(MdnsEnvVar, "0");
+
     public static string? ResolveAdbPath()
     {
         var exe = OperatingSystem.IsWindows() ? "adb.exe" : "adb";

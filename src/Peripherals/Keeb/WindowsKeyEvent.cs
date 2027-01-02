@@ -60,8 +60,7 @@ internal static class WindowsKeyEvent
         return ForNumLock(key, numLockOn);
     }
 
-    // Scan 1 make codes from learn.microsoft.com/windows/win32/inputdev/about-keyboard-input (Scan Codes table); the E0 prefix is the ExtendedKeyBit.
-    /// <summary>Scan code a real keypad key carries in WM_KEYDOWN's lParam (0 for every other key); without it apps see scan 0, which no keyboard sends.</summary>
+    /// <summary>Scan 1 make code a real keypad key carries (0 for every other key), per learn.microsoft.com/windows/win32/inputdev/about-keyboard-input; the E0 prefix is ExtendedKeyBit.</summary>
     internal static ushort KeypadScanCode(ushort key) => key switch
     {
         0x60 => 0x52, // VK_NUMPAD0
@@ -90,7 +89,7 @@ internal static class WindowsKeyEvent
         0x2E | KeypadNavBit => 0x53, // keypad Delete
         0x6F | ExtendedKeyBit => 0x35, // VK_DIVIDE
         0x0D | ExtendedKeyBit => 0x1C, // keypad Enter
-        0x90 | ExtendedKeyBit => 0x45, // VK_NUMLOCK; kept extended because SendInput toggles Num Lock reliably only with the flag
+        0x90 | ExtendedKeyBit => 0x45, // VK_NUMLOCK; Windows classes it as an extended key
         _ => 0,
     };
 }

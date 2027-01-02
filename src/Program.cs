@@ -37,6 +37,9 @@ if (args.Length > 0
 
 Nexus.Service.Lifecycle.BootTimer.Mark("process entry");
 
+// Before anything can spawn adb: every adb child inherits it, whichever starts the server.
+Nexus.Service.Panel.AdbLocator.DisableMdnsForChildProcesses();
+
 // Early-exit CLI flags (install/uninstall/tray/--open-app/protocol URLs,
 // or no-args double-click on Windows). Each handler short-circuits the
 // daemon startup. Runs before the single-instance mutex because

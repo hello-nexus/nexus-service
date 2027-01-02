@@ -131,15 +131,16 @@ public sealed partial class GalleonSdHub
                     if (!slot.HardwareHeld) return GalleonStillSaveResult.WriteFailed;
                     if (slot.ParsedReplyLength > 0) slot.TimedOutReplies.Clear();
                 }
+                // A still's steps wait out the slow window: a create or commit can take the board about half a second, and a fast reply ends the wait at once.
                 var bodies = still.Layers.Select(GalleonSdOnboardCodec.BuildLayerBody).ToList();
                 ob.ReRun = false;
-                var ok = RunOnboardTx(slot, "still", () => UpdateTxBody(slot, bodies, freshLayers: true), StillTxBudgetMs);
+                var ok = RunOnboardTx(slot, "still", () => UpdateTxBody(slot, bodies, freshLayers: true), StillTxBudgetMs, SlowReplyMs);
                 // A profile switch undid the old layers first; the still goes onto the active profile now.
                 if (ok && ob.ReRun)
                 {
                     if (!CapAllows(ob, _clock(), record: true)) return GalleonStillSaveResult.WriteCap;
                     ob.ReRun = false;
-                    ok = RunOnboardTx(slot, "still", () => UpdateTxBody(slot, bodies, freshLayers: true), StillTxBudgetMs) && !ob.ReRun;
+                    ok = RunOnboardTx(slot, "still", () => UpdateTxBody(slot, bodies, freshLayers: true), StillTxBudgetMs, SlowReplyMs) && !ob.ReRun;
                 }
                 if (!ok) return GalleonStillSaveResult.WriteFailed;
                 ob.LastLayers = still.Layers;

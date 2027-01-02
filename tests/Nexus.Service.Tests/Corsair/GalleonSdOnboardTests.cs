@@ -64,6 +64,8 @@ public class GalleonSdOnboardTests
         /// <summary>The next start of the direct resource on handle 0 answers one stale, unparsed reply and nothing else (a late reply to the earlier mode set).</summary>
         public bool StaleOnHandle0Start { get; set; }
         public bool DropContinuation { get; set; }
+        /// <summary>The transport refuses every continuation packet.</summary>
+        public bool RefuseContinuationWrite { get; set; }
         /// <summary>Close of a handle that has a write pending answers an error status (the write still commits).</summary>
         public bool FailWriteClose { get; set; }
         /// <summary>A handle turns busy once the total number of opens passes the count.</summary>
@@ -171,6 +173,7 @@ public class GalleonSdOnboardTests
                 _replies.Enqueue(Reply(cmd, GalleonSdProtocol.StatusHandleError));
                 return true;
             }
+            if (cmd == GalleonSdProtocol.CmdBlockNext && RefuseContinuationWrite) return false;
             var forced = ErrorStatusOn?.Invoke(cmd) == true;
             switch (cmd)
             {
@@ -429,6 +432,10 @@ public class GalleonSdOnboardTests
         rig.Settle(Solid(Blue));
 
         Assert.Null(rig.Hub.SavedBlockedReason);
+        // The stale reply reads as another app, so the write waits for the quiet window.
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
         Assert.NotEmpty(OnboardWrites(rig));
         Assert.NotNull(rig.Record);
     }
@@ -1279,7 +1286,9 @@ public class GalleonSdOnboardTests
         Assert.Equal(0, rig.Board.StrayCloses);
 
         rig.Board.GarbleCreateReply = false;
-        rig.Advance(5.1);
+        // The garbled reply reads as another app, so the retry waits for the quiet window.
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000 + 0.1);
+        rig.Hub.SetSavedToDevice(true, Solid(Red));
         rig.Hub.SetSavedToDevice(true, Solid(Red));
 
         Assert.Equal(1, rig.Board.Tokens().Count(t => t.StartsWith("CREATE:", StringComparison.Ordinal)));
@@ -2223,6 +2232,34 @@ public class GalleonSdOnboardTests
     }
 
     [Fact]
+    public void A_saved_colors_create_keeps_the_short_reply_wait()
+    {
+        var rig = new Rig();
+        rig.Board.QuietAfterCreate = _ => 500;
+
+        rig.Settle(Solid(Blue));
+
+        Assert.Single(rig.Board.Tokens(), t => t.StartsWith("CREATE:", StringComparison.Ordinal));
+        Assert.DoesNotContain("WRITE:h1", rig.Board.Tokens());
+    }
+
+    [Fact]
+    public void A_still_whose_layer_write_the_transport_refuses_removes_the_layer_it_created()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, Solid(Blue));
+        var capture = rig.Hub.CaptureStill(out _)!;
+        rig.Board.RefuseContinuationWrite = true;
+        rig.Board.Writes.Clear();
+
+        Assert.Equal(GalleonStillSaveResult.WriteFailed, rig.Hub.SaveStill(capture.Token));
+
+        var created = Assert.Single(rig.Board.Tokens(), t => t.StartsWith("CREATE:", StringComparison.Ordinal));
+        Assert.False(rig.Board.Store.ContainsKey(Convert.ToUInt16(created[7..], 16)));
+        Assert.Empty(rig.Record!.Owned);
+    }
+
+    [Fact]
     public void A_still_that_fails_after_a_good_one_keeps_the_good_one_and_removes_only_what_it_created()
     {
         var rig = AnimatedRig();
@@ -2485,5 +2522,76 @@ public class GalleonSdOnboardTests
         Assert.Equal("#ff0000", preview.Keys[0].Live);
         Assert.Equal("#ff0000", preview.Keys[0].Saved);
         Assert.All(preview.Keys, k => Assert.Contains(k.Saved, preview.Colors));
+    }
+
+    private static byte[] ForeignReport()
+    {
+        var foreign = new byte[GalleonSdProtocol.WireLength];
+        foreign[2] = 0x01;
+        foreign[3] = GalleonSdProtocol.CmdGet;
+        return foreign;
+    }
+
+    [Fact]
+    public void Saved_colors_are_not_written_while_another_app_is_active_and_are_written_once_it_is_quiet()
+    {
+        var rig = new Rig();
+        rig.Board.InjectReply(ForeignReport());
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        rig.Advance(2);
+        rig.Board.InjectReply(ForeignReport());
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+
+        // Past the debounce, but the last foreign report is still inside the quiet window.
+        rig.Advance(3.1);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.Empty(OnboardWrites(rig));
+        Assert.Null(rig.Hub.SavedBlockedReason);
+
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.False(rig.Hub.IsAnotherAppActive);
+        Assert.NotEmpty(OnboardWrites(rig));
+    }
+
+    [Fact]
+    public void A_mode_readback_that_throws_leaves_an_episode_that_the_quiet_window_ends()
+    {
+        var rig = new Rig();
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+        rig.Board.InjectReply(ForeignReport());
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000 + 0.1);
+        rig.Board.OnAnyWrite = () => throw new IOException("write failed");
+        rig.Hub.WriteFrame(Solid(Red));
+        rig.Board.OnAnyWrite = null;
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        rig.Hub.SetSavedToDevice(true);
+        Assert.False(rig.Hub.IsAnotherAppActive);
+
+        rig.Settle(Solid(Blue));
+        Assert.NotEmpty(OnboardWrites(rig));
+    }
+
+    [Fact]
+    public void Turning_saving_off_does_not_undo_while_another_app_is_active_and_undoes_once_it_is_quiet()
+    {
+        var rig = new Rig();
+        rig.Settle(Solid(Blue));
+        rig.Board.InjectReply(ForeignReport());
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+        rig.Board.Written.Clear();
+
+        rig.Hub.SetSavedToDevice(false);
+        Assert.Empty(OnboardWrites(rig));
+
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000 + 0.5);
+        rig.Hub.SetSavedToDevice(false);
+        Assert.NotEmpty(OnboardWrites(rig));
     }
 }

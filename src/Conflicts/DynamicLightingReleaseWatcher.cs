@@ -28,7 +28,7 @@ internal sealed class DynamicLightingReleaseTracker
 }
 
 /// <summary>Why a watch ended.</summary>
-public enum DynamicLightingWatchEnd { SessionChanged, LoggedOff, Refused, Failed, Cancelled }
+public enum DynamicLightingWatchEnd { SessionChanged, LoggedOff, Refused, Failed, Canceled }
 
 /// <summary>What a session event asks of the running watch.</summary>
 public enum DynamicLightingSessionWake { None, SessionChanged, LoggedOff }
@@ -106,7 +106,7 @@ internal sealed class DynamicLightingWatchState
     /// </summary>
     public static DynamicLightingWatchPlan Plan(DynamicLightingWatchEnd end, bool hiveArmed) => end switch
     {
-        DynamicLightingWatchEnd.Cancelled => DynamicLightingWatchPlan.Stop,
+        DynamicLightingWatchEnd.Canceled => DynamicLightingWatchPlan.Stop,
         DynamicLightingWatchEnd.SessionChanged => DynamicLightingWatchPlan.Resolve,
         DynamicLightingWatchEnd.Failed when hiveArmed => DynamicLightingWatchPlan.WaitSessionOrHive,
         _ => DynamicLightingWatchPlan.WaitSession,
@@ -253,10 +253,10 @@ public sealed partial class DynamicLightingReleaseWatcher : BackgroundService
             {
                 case 1: return DynamicLightingWatchEnd.LoggedOff;
                 case 2: return DynamicLightingWatchEnd.SessionChanged;
-                case 3: return DynamicLightingWatchEnd.Cancelled;
+                case 3: return DynamicLightingWatchEnd.Canceled;
             }
         }
-        return DynamicLightingWatchEnd.Cancelled;
+        return DynamicLightingWatchEnd.Canceled;
     }
 #else
     private Task WatchSettingAsync(CancellationToken stoppingToken) => Task.CompletedTask;
