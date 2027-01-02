@@ -2540,7 +2540,12 @@ public class GalleonSdOnboardTests
         rig.Hub.SetSavedToDevice(true, Solid(Blue));
         Assert.True(rig.Hub.IsAnotherAppActive);
 
-        rig.Advance(5.1);
+        rig.Advance(2);
+        rig.Board.InjectReply(ForeignReport());
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+
+        // Past the debounce, but the last foreign report is still inside the quiet window.
+        rig.Advance(3.1);
         rig.Hub.SetSavedToDevice(true, Solid(Blue));
         Assert.Empty(OnboardWrites(rig));
         Assert.Null(rig.Hub.SavedBlockedReason);
@@ -2549,6 +2554,25 @@ public class GalleonSdOnboardTests
         rig.Hub.SetSavedToDevice(true, Solid(Blue));
         rig.Hub.SetSavedToDevice(true, Solid(Blue));
         Assert.False(rig.Hub.IsAnotherAppActive);
+        Assert.NotEmpty(OnboardWrites(rig));
+    }
+
+    [Fact]
+    public void Saved_colors_are_written_after_the_quiet_window_when_a_failed_readback_left_the_flag_set()
+    {
+        var rig = new Rig();
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+        rig.Board.InjectReply(ForeignReport());
+        Assert.True(rig.Hub.WriteFrame(Solid(Red)));
+
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000 + 0.1);
+        rig.Board.OnAnyWrite = () => throw new IOException("write failed");
+        rig.Hub.WriteFrame(Solid(Red));
+        rig.Board.OnAnyWrite = null;
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        rig.Settle(Solid(Blue));
+
         Assert.NotEmpty(OnboardWrites(rig));
     }
 

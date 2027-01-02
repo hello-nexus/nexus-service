@@ -97,7 +97,7 @@ public class DynamicLightingWatchStateTests
     }
 
     [Theory]
-    [InlineData(DynamicLightingWatchEnd.Cancelled, true, DynamicLightingWatchPlan.Stop)]
+    [InlineData(DynamicLightingWatchEnd.Canceled, true, DynamicLightingWatchPlan.Stop)]
     [InlineData(DynamicLightingWatchEnd.LoggedOff, true, DynamicLightingWatchPlan.WaitSession)]
     [InlineData(DynamicLightingWatchEnd.Failed, true, DynamicLightingWatchPlan.WaitSessionOrHive)]
     [InlineData(DynamicLightingWatchEnd.Failed, false, DynamicLightingWatchPlan.WaitSession)]

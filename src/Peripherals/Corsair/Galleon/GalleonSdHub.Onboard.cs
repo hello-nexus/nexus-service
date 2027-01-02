@@ -191,8 +191,8 @@ public sealed partial class GalleonSdHub
         ob.RunActive = false;
         ClearAnimatedBlock();
         if (ob.DoneVersion == ob.FrameVersion || now < ob.NextTxStamp) return;
-        // Deferred, not blocked: the saved-mode quiet check clears the flag and this frame is written then.
-        if (IsAnotherAppActive) return;
+        // Deferred, not blocked. Bounded by the quiet window: a failed mode readback can leave the flag set with no episode for the saved-mode check to end.
+        if (IsAnotherAppActive && StampsToMs(now - slot.LastForeignStamp) < ForeignQuietMs) return;
 
         var desired = GalleonSdOnboardCodec.Quantize(ob.LastFrame);
         if (ob.LastLayers is not null && SameLayers(desired, ob.LastLayers))
