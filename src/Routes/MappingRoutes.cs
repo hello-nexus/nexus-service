@@ -516,7 +516,7 @@ public static partial class DevicesRoutes
     }
 
     /// <summary>
-    /// Moves the live pins and static looks, and every preset's entries, for a carried link to its new zone id and
+    /// Moves the live pins, and every preset's entries, for a carried link to its new zone id and
     /// drops those of an old zone with no successor, as the carried state does. A re-modelled link's preset prefs lose
     /// their color order; a preset that left any of the port uncontrolled leaves all of it uncontrolled.
     /// </summary>
@@ -542,8 +542,6 @@ public static partial class DevicesRoutes
 
         // DevicePinTracker re-hydrates from the store on change, so this is what moves the live pins.
         settings.Lighting.DevicePins = Nexus.Service.Persistence.SettingsKeyRemap.RemapDict(settings.Lighting.DevicePins, remap);
-        if (settings.Lighting.StaticDeviceLooks is not null)
-            settings.Lighting.StaticDeviceLooks = Nexus.Service.Persistence.SettingsKeyRemap.RemapDict(settings.Lighting.StaticDeviceLooks, remap);
 
         var presets = settings.Lighting.LayoutPresets;
         var uncontrolled = presets.ConvertAll(p => p.UncontrolledDevices?.Exists(oldZoneIds.Contains) == true);

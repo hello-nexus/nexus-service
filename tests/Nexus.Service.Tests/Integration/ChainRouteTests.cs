@@ -970,16 +970,16 @@ public sealed class ChainRouteTests : IDisposable
             new SetChainEntry { Key = "product:hyte-y50-solo" },
             new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20 })).EnsureSuccessStatusCode();
         string Z(int i) => ZoneResolution.CustomZoneId(PortId, i);
-        DevicePin Red() => new() { Kind = DevicePinKinds.Static, Color = "#ff0000" };
+        DevicePin Pin(string color) => new() { Kind = DevicePinKinds.Static, Color = color };
         Store.Update(s =>
         {
-            s.Lighting.DevicePins = new Dictionary<string, DevicePin> { [Z(2)] = Red(), [Z(0)] = Red() };
+            s.Lighting.DevicePins = new Dictionary<string, DevicePin> { [Z(2)] = Pin("#ff0000"), [Z(0)] = Pin("#0000ff") };
             s.Lighting.LayoutPresets.Add(new LayoutPreset { Id = "p1", Name = "Active" });
             s.Lighting.LayoutPresets.Add(new LayoutPreset
             {
                 Id = "p2",
                 Name = "Other",
-                DevicePins = new Dictionary<string, DevicePin> { [Z(2)] = Red() },
+                DevicePins = new Dictionary<string, DevicePin> { [Z(2)] = Pin("#ff0000"), [Z(0)] = Pin("#0000ff") },
             });
             s.Lighting.ActiveLayoutPresetId = "p1";
         });
@@ -989,11 +989,17 @@ public sealed class ChainRouteTests : IDisposable
             new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20, FromOrdinal = 2 },
             new SetChainEntry { Key = "product:hyte-y50-solo", FromOrdinal = 1 })).EnsureSuccessStatusCode();
 
-        Assert.Equal(new[] { Z(0) }, Store.Load().Lighting.DevicePins.Keys.ToArray());
-        Assert.Equal(new[] { Z(0) }, Preset("p1").DevicePins!.Keys.ToArray());
-        Assert.Equal(new[] { Z(0) }, Preset("p2").DevicePins!.Keys.ToArray());
+        // The old z2 pin (red) lands on z0; the removed link's blue pin is gone.
+        static void AssertRedOnZ0Only(Dictionary<string, DevicePin> pins, string z0)
+        {
+            var only = Assert.Single(pins);
+            Assert.Equal((z0, "#ff0000"), (only.Key, only.Value.Color));
+        }
+        AssertRedOnZ0Only(Store.Load().Lighting.DevicePins, Z(0));
+        AssertRedOnZ0Only(Preset("p1").DevicePins!, Z(0));
+        AssertRedOnZ0Only(Preset("p2").DevicePins!, Z(0));
 
         (await _client.PostAsync("/devices/lighting-devices/layout-presets/p2/activate", null)).EnsureSuccessStatusCode();
-        Assert.Equal(new[] { Z(0) }, Store.Load().Lighting.DevicePins.Keys.ToArray());
+        AssertRedOnZ0Only(Store.Load().Lighting.DevicePins, Z(0));
     }
 }
