@@ -99,7 +99,7 @@ public class PowerEventListenerTests
         var gate = new GalleonResumeGate();
         var order = new List<string>();
 
-        PowerEventListener.RunSystemEventsPeripheralResume(gate, () => order.Add("galleon"), () => order.Add("galleonDials"), null, null, null);
+        PowerEventListener.RunSystemEventsPeripheralResume(gate, () => order.Add("galleon"), () => order.Add("galleonDials"), null, null, null, dispatch: work => work());
 
         Assert.Equal(new[] { "galleon", "galleonDials" }, order);
     }
@@ -112,7 +112,7 @@ public class PowerEventListenerTests
         var systemRuns = 0;
         PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmSuspend, gate, null, () => nativeRuns++, null, work => work());
 
-        PowerEventListener.RunSystemEventsPeripheralResume(gate, () => systemRuns++, null, null, null, null);
+        PowerEventListener.RunSystemEventsPeripheralResume(gate, () => systemRuns++, null, null, null, null, dispatch: work => work());
         PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmResumeSuspend, gate, null, () => nativeRuns++, null, work => work());
 
         Assert.Equal(1, systemRuns);
@@ -180,13 +180,27 @@ public class PowerEventListenerTests
         gate.Arm();
 
         PowerEventListener.HandleNativePowerEvent(PowerEventListener.NativePbtApmResumeSuspend, gate, null, () => galleonRuns++, null, work => work());
-        PowerEventListener.RunSystemEventsPeripheralResume(gate, () => galleonRuns++, null, () => curveRuns++, null, null);
+        PowerEventListener.RunSystemEventsPeripheralResume(gate, () => galleonRuns++, null, () => curveRuns++, null, null, dispatch: work => work());
 
         Assert.Equal(1, galleonRuns);
         Assert.Equal(1, curveRuns);
 
         // The next resume with no suspend before it (critical battery) runs the Galleon handlers again.
-        PowerEventListener.RunSystemEventsPeripheralResume(gate, () => galleonRuns++, null, null, null, null);
+        PowerEventListener.RunSystemEventsPeripheralResume(gate, () => galleonRuns++, null, null, null, null, dispatch: work => work());
         Assert.Equal(2, galleonRuns);
+    }
+
+    [Fact]
+    public void SystemEvents_resume_hands_the_galleon_handlers_to_the_dispatcher_after_the_other_handlers()
+    {
+        var gate = new GalleonResumeGate();
+        var order = new List<string>();
+        Action? dispatched = null;
+
+        PowerEventListener.RunSystemEventsPeripheralResume(gate, () => order.Add("galleon"), () => order.Add("galleonDials"), () => order.Add("curve"), null, null, dispatch: work => dispatched = work, ibp: () => order.Add("ibp"));
+
+        Assert.Equal(new[] { "curve", "ibp" }, order);
+        dispatched!();
+        Assert.Equal(new[] { "curve", "ibp", "galleon", "galleonDials" }, order);
     }
 }
