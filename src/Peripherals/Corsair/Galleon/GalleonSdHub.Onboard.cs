@@ -180,6 +180,8 @@ public sealed partial class GalleonSdHub
         if (StampsToMs(now - ob.ChangedStamp) < DebounceMs) return;
         ob.RunActive = false;
         if (ob.DoneVersion == ob.FrameVersion || now < ob.NextTxStamp) return;
+        // Deferred, not blocked: the saved-mode quiet check clears the flag and this frame is written then.
+        if (IsAnotherAppActive) return;
 
         var desired = GalleonSdOnboardCodec.Quantize(ob.LastFrame);
         if (ob.LastLayers is not null && SameLayers(desired, ob.LastLayers))
@@ -270,6 +272,8 @@ public sealed partial class GalleonSdHub
         if (!ob.UndoPending || ob.UndoGaveUp) return;
         if (slot.NegotiationFailures > 0 || slot.ForeignHandle) return;
         var now = _clock();
+        // Bounded by the quiet window: with no effect running, nothing else clears the flag once saving is off.
+        if (IsAnotherAppActive && StampsToMs(now - slot.LastForeignStamp) < ForeignQuietMs) return;
         if (now < ob.NextUndoStamp) return;
 
         var ok = RunOnboardTx(slot, "undo", () => UndoTxBody(slot));

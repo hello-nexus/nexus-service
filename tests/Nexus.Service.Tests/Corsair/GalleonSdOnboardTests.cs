@@ -421,6 +421,10 @@ public class GalleonSdOnboardTests
         rig.Settle(Solid(Blue));
 
         Assert.Null(rig.Hub.SavedBlockedReason);
+        // The stale reply reads as another app, so the write waits for the quiet window.
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
         Assert.NotEmpty(OnboardWrites(rig));
         Assert.NotNull(rig.Record);
     }
@@ -1158,7 +1162,9 @@ public class GalleonSdOnboardTests
         Assert.Equal(0, rig.Board.StrayCloses);
 
         rig.Board.GarbleCreateReply = false;
-        rig.Advance(5.1);
+        // The garbled reply reads as another app, so the retry waits for the quiet window.
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000 + 0.1);
+        rig.Hub.SetSavedToDevice(true, Solid(Red));
         rig.Hub.SetSavedToDevice(true, Solid(Red));
 
         Assert.Equal(1, rig.Board.Tokens().Count(t => t.StartsWith("CREATE:", StringComparison.Ordinal)));
@@ -1901,5 +1907,51 @@ public class GalleonSdOnboardTests
             rig.Hub.SetSavedToDevice(true, Solid(Blue));
             Assert.True(rig.Hub.IsAnotherAppActive);
         }
+    }
+
+    private static byte[] ForeignReport()
+    {
+        var foreign = new byte[GalleonSdProtocol.WireLength];
+        foreign[2] = 0x01;
+        foreign[3] = GalleonSdProtocol.CmdGet;
+        return foreign;
+    }
+
+    [Fact]
+    public void Saved_colors_are_not_written_while_another_app_is_active_and_are_written_once_it_is_quiet()
+    {
+        var rig = new Rig();
+        rig.Board.InjectReply(ForeignReport());
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+
+        rig.Advance(5.1);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.Empty(OnboardWrites(rig));
+        Assert.Null(rig.Hub.SavedBlockedReason);
+
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000);
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.False(rig.Hub.IsAnotherAppActive);
+        Assert.NotEmpty(OnboardWrites(rig));
+    }
+
+    [Fact]
+    public void Turning_saving_off_does_not_undo_while_another_app_is_active_and_undoes_once_it_is_quiet()
+    {
+        var rig = new Rig();
+        rig.Settle(Solid(Blue));
+        rig.Board.InjectReply(ForeignReport());
+        rig.Hub.SetSavedToDevice(true, Solid(Blue));
+        Assert.True(rig.Hub.IsAnotherAppActive);
+        rig.Board.Written.Clear();
+
+        rig.Hub.SetSavedToDevice(false);
+        Assert.Empty(OnboardWrites(rig));
+
+        rig.Advance(GalleonSdHub.ForeignQuietMs / 1000 + 0.5);
+        rig.Hub.SetSavedToDevice(false);
+        Assert.NotEmpty(OnboardWrites(rig));
     }
 }
