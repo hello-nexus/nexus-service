@@ -64,6 +64,8 @@ public class GalleonSdOnboardTests
         /// <summary>The next start of the direct resource on handle 0 answers one stale, unparsed reply and nothing else (a late reply to the earlier mode set).</summary>
         public bool StaleOnHandle0Start { get; set; }
         public bool DropContinuation { get; set; }
+        /// <summary>The transport refuses every continuation packet.</summary>
+        public bool RefuseContinuationWrite { get; set; }
         /// <summary>Close of a handle that has a write pending answers an error status (the write still commits).</summary>
         public bool FailWriteClose { get; set; }
         /// <summary>A handle turns busy once the total number of opens passes the count.</summary>
@@ -171,6 +173,7 @@ public class GalleonSdOnboardTests
                 _replies.Enqueue(Reply(cmd, GalleonSdProtocol.StatusHandleError));
                 return true;
             }
+            if (cmd == GalleonSdProtocol.CmdBlockNext && RefuseContinuationWrite) return false;
             var forced = ErrorStatusOn?.Invoke(cmd) == true;
             switch (cmd)
             {
@@ -2238,6 +2241,22 @@ public class GalleonSdOnboardTests
 
         Assert.Single(rig.Board.Tokens(), t => t.StartsWith("CREATE:", StringComparison.Ordinal));
         Assert.DoesNotContain("WRITE:h1", rig.Board.Tokens());
+    }
+
+    [Fact]
+    public void A_still_whose_layer_write_the_transport_refuses_removes_the_layer_it_created()
+    {
+        var rig = AnimatedRig();
+        StreamLive(rig, Solid(Blue));
+        var capture = rig.Hub.CaptureStill(out _)!;
+        rig.Board.RefuseContinuationWrite = true;
+        rig.Board.Writes.Clear();
+
+        Assert.Equal(GalleonStillSaveResult.WriteFailed, rig.Hub.SaveStill(capture.Token));
+
+        var created = Assert.Single(rig.Board.Tokens(), t => t.StartsWith("CREATE:", StringComparison.Ordinal));
+        Assert.False(rig.Board.Store.ContainsKey(Convert.ToUInt16(created[7..], 16)));
+        Assert.Empty(rig.Record!.Owned);
     }
 
     [Fact]

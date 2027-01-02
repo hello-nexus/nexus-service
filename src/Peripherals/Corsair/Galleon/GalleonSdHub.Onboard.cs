@@ -768,7 +768,8 @@ public sealed partial class GalleonSdHub
                 assigned[d] = fresh;
             }
         }
-        catch (TxAbort) when (freshLayers)
+        // A block write the transport refuses throws InvalidOperationException rather than TxAbort.
+        catch (Exception ex) when (freshLayers && ex is TxAbort or InvalidOperationException)
         {
             RollBackCreated(slot, rec, createdNow);
             throw;
