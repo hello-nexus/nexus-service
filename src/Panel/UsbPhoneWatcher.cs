@@ -12,6 +12,7 @@ using AdvancedSharpAdbClient.Models;
 using AdvancedSharpAdbClient.Receivers;
 using Microsoft.Extensions.Hosting;
 using Nexus.Service.Devices.Detection;
+using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 
 namespace Nexus.Service.Panel;
@@ -42,7 +43,7 @@ public sealed class UsbPhoneWatcher : BackgroundService
         0x0FCE, // Sony
         0x12D1, // Huawei
         0x0BB4, // HTC
-        0x0B05, // Asus
+        // 0x0B05 (Asus) excluded: ASUS motherboard lighting controllers share it.
         // 0x0E8D (MediaTek) intentionally excluded: it is the Q-series panel's
         // own ADB-interface VID, so including it would make the presence gate
         // fire on a Q-series host with no phone attached. Q-series is owned by
@@ -58,6 +59,7 @@ public sealed class UsbPhoneWatcher : BackgroundService
     private readonly PhoneTunnelPorts _tunnelPorts;
     private readonly AdbClient _client;
     private readonly HardwarePresence _presence;
+    private readonly IConfigStore _store;
 
     private readonly Dictionary<string, bool> _reverseAppliedBySerial = new(StringComparer.Ordinal);
     private readonly HashSet<string> _reverseRefreshedThisRun = new(StringComparer.Ordinal);
@@ -70,10 +72,11 @@ public sealed class UsbPhoneWatcher : BackgroundService
     private bool _adbNotFoundLogged;
     private bool _serverUnavailableLogged;
 
-    public UsbPhoneWatcher(PhoneTunnelPorts tunnelPorts, HardwarePresence presence)
+    public UsbPhoneWatcher(PhoneTunnelPorts tunnelPorts, HardwarePresence presence, IConfigStore store)
     {
         _tunnelPorts = tunnelPorts;
         _presence = presence;
+        _store = store;
         _client = new AdbClient();
     }
 
@@ -99,25 +102,36 @@ public sealed class UsbPhoneWatcher : BackgroundService
         }
     }
 
-    private async Task TickAsync(CancellationToken ct)
+    internal bool ShouldEngageAdb() => ShouldEngageAdb(HasPairedPhone(), _presence);
+
+    /// <summary>
+    /// No adb call of any kind (listing, start-server) unless a phone is paired on
+    /// this PC AND a listed Android maker is on USB, so a PC that never paired a
+    /// phone never runs adb, and a charging phone raises no authorization prompt.
+    /// </summary>
+    internal static bool ShouldEngageAdb(bool hasPairedPhone, HardwarePresence presence)
     {
-        // Skip adb only when USB enumeration is populated AND contains no Android OEM VID.
-        // An empty enumeration means the platform enumerator is unavailable (macOS
-        // system_profiler returns [] with a phone connected); blocking on empty would
-        // prevent the watcher from engaging on macOS entirely.
-        var anyAndroidPresent = false;
+        if (!hasPairedPhone) return false;
         foreach (var vid in AndroidOemVendorIds)
         {
-            if (_presence.UsbPresent(vid))
-            {
-                anyAndroidPresent = true;
-                break;
-            }
+            if (presence.UsbPresent(vid)) return true;
         }
-        if (!anyAndroidPresent && _presence.AnyUsbEnumerated())
-        {
-            return;
-        }
+        // An empty enumeration means the platform enumerator is unavailable (macOS
+        // system_profiler returns [] with a phone connected); blocking on empty would
+        // keep the watcher from ever engaging there.
+        return !presence.AnyUsbEnumerated();
+    }
+
+    private bool HasPairedPhone()
+    {
+        var paired = false;
+        _store.Read(s => paired = s.Auth?.PanelPhoneSessions is { Count: > 0 });
+        return paired;
+    }
+
+    private async Task TickAsync(CancellationToken ct)
+    {
+        if (!ShouldEngageAdb()) return;
 
         IEnumerable<DeviceData> devices;
         try
