@@ -48,15 +48,11 @@ public sealed class WindowsInputter : IInputterProvider
                 allOk = false;
                 continue;
             }
-            if (WindowsKeyEvent.FollowsNumLock(vk))
+            // Num Lock is read in the sending process's session, which holds the user's keyboard state.
+            vk = WindowsKeyEvent.StrokeKey(vk, body.KeypadFollowsNumLock, ref numLockOn, ReadNumLock);
+            if (vk == 0)
             {
-                // Read in the sending process's session, once per body, so a key's down and up agree.
-                numLockOn ??= Nexus.Service.Platform.Windows.NumLockKey.IsOn();
-                vk = WindowsKeyEvent.ForNumLock(vk, numLockOn);
-                if (vk == 0)
-                {
-                    continue;
-                }
+                continue;
             }
 
             bool isDown = string.Equals(stroke.Type, "keydown", StringComparison.OrdinalIgnoreCase);
@@ -81,6 +77,8 @@ public sealed class WindowsInputter : IInputterProvider
         }
         return allOk;
     }
+
+    private static readonly Func<bool> ReadNumLock = Nexus.Service.Platform.Windows.NumLockKey.IsOn;
 
     private static bool SendKey(ushort vk, bool down)
     {

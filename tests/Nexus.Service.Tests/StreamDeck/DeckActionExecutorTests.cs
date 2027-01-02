@@ -289,6 +289,15 @@ public sealed class DeckActionExecutorTests : IDisposable
         Assert.Equal(("ok", (string?)null), _executor.LastOutcome);
     }
 
+    [InteractiveSessionFact]
+    public async Task Hotkey_OptsTheKeypadIntoFollowingNumLock()
+    {
+        await Run(new DeckAction { Type = "hotkey", Keys = "numpad7" });
+        Assert.NotNull(_inputter.Last);
+        Assert.Equal("Numpad7", _inputter.Last!.Strokes[0].Key);
+        Assert.True(_inputter.Last.KeypadFollowsNumLock);
+    }
+
     [Fact]
     public async Task Hotkey_NoKeyToken_IsANoOp()
     {

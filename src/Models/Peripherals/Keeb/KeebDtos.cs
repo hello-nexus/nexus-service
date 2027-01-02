@@ -116,6 +116,9 @@ public class SetMacroBody
 public class InputterBody
 {
     public List<MacroStroke> Strokes { get; set; } = new();
+
+    /// <summary>Set only by deck hotkeys: a keypad digit or Decimal sends its navigation key while Num Lock is off (Windows). Not part of any HTTP body; an older helper ignores it and sends the keypad key.</summary>
+    public bool KeypadFollowsNumLock { get; set; }
 }
 
 public class MacroStroke

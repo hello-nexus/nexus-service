@@ -1,3 +1,5 @@
+using System;
+
 namespace Nexus.Service.Peripherals.Keeb;
 
 /// <summary>KEYBDINPUT fields for a WindowsInputter.ParseKey code; OS-independent so its tests run on every host.</summary>
@@ -45,6 +47,17 @@ internal static class WindowsKeyEvent
             _ => 0,
         };
         return nav == 0 ? (ushort)0 : (ushort)(nav | KeypadNavBit);
+    }
+
+    /// <summary>The key a stroke sends; 0 sends nothing. Only with <paramref name="followNumLock"/> does a keypad digit or Decimal go through <see cref="ForNumLock"/>, reading Num Lock at most once per body into <paramref name="numLockOn"/> so a key's down and up agree.</summary>
+    internal static ushort StrokeKey(ushort key, bool followNumLock, ref bool? numLockOn, Func<bool> readNumLock)
+    {
+        if (!followNumLock || !FollowsNumLock(key))
+        {
+            return key;
+        }
+        numLockOn ??= readNumLock();
+        return ForNumLock(key, numLockOn);
     }
 
     // Scan 1 make codes from learn.microsoft.com/windows/win32/inputdev/about-keyboard-input (Scan Codes table); the E0 prefix is the ExtendedKeyBit.

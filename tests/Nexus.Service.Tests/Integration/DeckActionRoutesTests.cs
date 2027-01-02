@@ -114,6 +114,20 @@ public class DeckActionRoutesTests
             Assert.True(_inputter.Last.Strokes[0].Shift);
             Assert.Equal("keydown", _inputter.Last.Strokes[0].Type);
             Assert.Equal("keyup", _inputter.Last.Strokes[1].Type);
+            Assert.False(_inputter.Last.KeypadFollowsNumLock);
+        }
+    }
+
+    [InteractiveSessionFact]
+    public async Task InputKeys_never_opts_the_keypad_into_following_num_lock()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var res = await client.PostAsync("/system/input/keys", Json("{\"key\":\"Numpad7\",\"keypadFollowsNumLock\":true}"));
+            Assert.True(res.IsSuccessStatusCode);
+            Assert.NotNull(_inputter.Last);
+            Assert.False(_inputter.Last!.KeypadFollowsNumLock);
         }
     }
 
