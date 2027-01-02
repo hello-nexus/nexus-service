@@ -35,6 +35,7 @@ public class WindowsKeyEventTests
         Assert.Equal(extended ? Extended : 0u, down.Flags);
 
         var up = WindowsKeyEvent.Fields((ushort)key, down: false);
+        Assert.Equal(key & 0xFF, up.Vk);
         Assert.Equal(scan, up.Scan);
         Assert.Equal((extended ? Extended : 0u) | KeyUp, up.Flags);
     }

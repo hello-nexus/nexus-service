@@ -36,9 +36,9 @@ internal static class WindowsKeyEvent
         0x6B => 0x4E, // VK_ADD
         0x6D => 0x4A, // VK_SUBTRACT
         0x6E => 0x53, // VK_DECIMAL
-        0x6F | ExtendedKeyBit => 0x35, // VK_DIVIDE, E0 35
-        0x0D | ExtendedKeyBit => 0x1C, // keypad Enter, E0 1C
-        0x90 | ExtendedKeyBit => 0x45, // VK_NUMLOCK, E0 45 in keyboard messages
+        0x6F | ExtendedKeyBit => 0x35, // VK_DIVIDE
+        0x0D | ExtendedKeyBit => 0x1C, // keypad Enter
+        0x90 | ExtendedKeyBit => 0x45, // VK_NUMLOCK; kept extended because SendInput toggles Num Lock reliably only with the flag
         _ => 0,
     };
 }
