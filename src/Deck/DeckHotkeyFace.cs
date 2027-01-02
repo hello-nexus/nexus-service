@@ -47,6 +47,13 @@ public static class DeckHotkeyFace
         ["numpadadd"] = "+", ["numpadsubtract"] = "-", ["numpadmultiply"] = "*", ["numpaddivide"] = "/", ["numpaddecimal"] = ".", ["numpadequal"] = "=",
     };
 
+    /// <summary>The key a keypad digit or Decimal acts as with Num Lock off; keypad 5 has none and sends nothing.</summary>
+    private static readonly Dictionary<string, string?> NumpadNav = new(StringComparer.Ordinal)
+    {
+        ["numpad0"] = "insert", ["numpad1"] = "end", ["numpad2"] = "down", ["numpad3"] = "pagedown", ["numpad4"] = "left", ["numpad5"] = null,
+        ["numpad6"] = "right", ["numpad7"] = "home", ["numpad8"] = "up", ["numpad9"] = "pageup", ["numpaddecimal"] = "delete",
+    };
+
     private static readonly Regex NumpadDigit = new("^numpad[0-9]$", RegexOptions.Compiled);
 
     /// <summary>The host platform name the face is formatted for ("macos", "linux", "windows").</summary>
@@ -125,6 +132,30 @@ public static class DeckHotkeyFace
 
     /// <summary>True for a lone Num Lock combo, the face that shows the live Num Lock state; a combo with modifiers keeps its text face.</summary>
     public static bool IsNumLock(string? combo) => string.Equals(combo?.Trim(), "numlock", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True when the combo's key is a keypad digit or Decimal, whose keystroke and face follow Num Lock.</summary>
+    public static bool FollowsNumLock(string? combo) => NumLockOffKey(combo, out _);
+
+    /// <summary>The combo as it acts with Num Lock off, its keypad key swapped for the navigation key ("ctrl+numpad7" is "ctrl+home"); null for keypad 5 and for a combo that does not follow Num Lock.</summary>
+    public static string? NumLockOffCombo(string? combo)
+    {
+        if (!NumLockOffKey(combo, out var nav) || nav is null)
+        {
+            return null;
+        }
+        return string.Join('+', combo!.Split('+').Select(t => ModAlias.ContainsKey(t.Trim().ToLowerInvariant()) ? t : nav));
+    }
+
+    private static bool NumLockOffKey(string? combo, out string? nav)
+    {
+        nav = null;
+        if (string.IsNullOrEmpty(combo))
+        {
+            return false;
+        }
+        var keys = combo.Split('+').Select(t => t.Trim().ToLowerInvariant()).Where(t => !ModAlias.ContainsKey(t)).ToList();
+        return keys.Count == 1 && NumpadNav.TryGetValue(keys[0], out nav);
+    }
 
     /// <summary>Lines and font sizes (fractions of the key's side) that fit the face in the key at the web --leading-tight line height; matches nexus-web hotkeyFaceLayout.</summary>
     public static (IReadOnlyList<string> Mods, IReadOnlyList<string> Key, float ModsSize, float KeySize) Layout(IReadOnlyList<string> mods, string key)

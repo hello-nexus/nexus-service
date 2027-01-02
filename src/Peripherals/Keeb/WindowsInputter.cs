@@ -25,6 +25,7 @@ public sealed class WindowsInputter : IInputterProvider
         if (body.Strokes == null || body.Strokes.Count == 0) return false;
 
         var allOk = true;
+        bool? numLockOn = null;
         foreach (var stroke in body.Strokes)
         {
             if (string.Equals(stroke.Type, MacroStroke.ReleaseModifiersType, StringComparison.Ordinal))
@@ -46,6 +47,16 @@ public sealed class WindowsInputter : IInputterProvider
             {
                 allOk = false;
                 continue;
+            }
+            if (WindowsKeyEvent.FollowsNumLock(vk))
+            {
+                // Read in the sending process's session, once per body, so a key's down and up agree.
+                numLockOn ??= Nexus.Service.Platform.Windows.NumLockKey.IsOn();
+                vk = WindowsKeyEvent.ForNumLock(vk, numLockOn);
+                if (vk == 0)
+                {
+                    continue;
+                }
             }
 
             bool isDown = string.Equals(stroke.Type, "keydown", StringComparison.OrdinalIgnoreCase);

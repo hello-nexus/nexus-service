@@ -1930,7 +1930,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         }
     }
 
-    /// <summary>The Num Lock state the shown Num Lock keys were last repainted for. Guarded by _lock.</summary>
+    /// <summary>The Num Lock state the shown Num Lock-following keys were last repainted for. Guarded by _lock.</summary>
     private bool? _numLockPainted;
 
     private void OnNumLockChanged()
@@ -1941,7 +1941,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
         }
     }
 
-    /// <summary>Reads Num Lock only while a Num Lock key is shown on an awake deck, and repaints those keys when the reading moves.</summary>
+    /// <summary>Reads Num Lock only while a key whose face follows it (Num Lock, a keypad digit or Decimal) is shown on an awake deck, and repaints those keys when the reading moves.</summary>
     private void RefreshNumLockKeys()
     {
         var numLock = _keyRenderer.NumLock;
@@ -1971,7 +1971,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
             for (var key = inFolder ? 1 : 0; key < surface.Model.KeyCount; key++)
             {
                 var slotIndex = inFolder ? key - 1 : key;
-                if (slotIndex < view.Count && Nexus.Service.Rendering.DeckKeyRenderer.IsNumLockFace(view[slotIndex]))
+                if (slotIndex < view.Count && Nexus.Service.Rendering.DeckKeyRenderer.ShowsNumLock(view[slotIndex]))
                 {
                     shown.Add((surface, key, view[slotIndex], deck?.Orientation ?? 0, page, DeckConfigNavigation.BuildSlotPath(folderPath, slotIndex)));
                 }
