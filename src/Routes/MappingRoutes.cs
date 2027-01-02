@@ -177,19 +177,18 @@ public static partial class DevicesRoutes
                 ? structure.DefaultZones[0].Id
                 : deviceId;
             var oldZoneIds = new List<string>();
-            foreach (var zone in topology.ZonesFor(structure, store.Load()))
+            var loaded = store.Load();
+            foreach (var zone in topology.ZonesFor(structure, loaded))
                 oldZoneIds.Add(zone.Id);
+            var productChanged = ProductChanged(loaded, chainKey, plan);
 
             var response = new SetChainResponse();
             store.Update(s =>
             {
-                // Per-zone state belongs to the product in a slot, not the
-                // slot: a link that only moved along the chain keeps its name,
-                // brightness, canvas rect and control state, while a slot whose
-                // product changed starts fresh. The client says which by
-                // echoing each link's old ordinal. Read before the drop below,
-                // which is what would otherwise reset every surviving link.
-                var carried = CarriedChainState(s, deviceId, plan.Origins);
+                // Per-zone state follows the link the client names by its old
+                // ordinal (moved, recounted or re-modelled in place); a link with
+                // no origin starts fresh. Read before the drop below.
+                var carried = CarriedChainState(s, deviceId, plan.Origins, oldZoneIds, productChanged);
                 foreach (var zoneId in oldZoneIds)
                 {
                     // The port's own rename lives under the device id, which is
@@ -504,15 +503,41 @@ public static partial class DevicesRoutes
         public string? ColorSampling { get; init; }
     }
 
-    /// <summary>Reads each surviving link's state under the ordinal it held, keyed to the ordinal it is moving to. Must run before <see cref="Nexus.Service.Lighting.Zones.ZoneStateDrop"/> clears the old slots.</summary>
+    /// <summary>Per new ordinal, whether its origin held a different product; an unchained port's zone counts as a generic strip, as the structure GET reports it.</summary>
+    private static List<bool> ProductChanged(Nexus.Service.Persistence.NexusSettings settings, string chainKey, ChainPlan plan)
+    {
+        settings.Devices.PortChains.TryGetValue(chainKey, out var onDisk);
+        var changed = new List<bool>(plan.Origins.Count);
+        for (int i = 0; i < plan.Origins.Count; i++)
+        {
+            var from = plan.Origins[i];
+            var oldKey = from is { } f && onDisk is not null && f >= 0 && f < onDisk.Count
+                ? onDisk[f].Key ?? GenericChainArtifacts.StripKey
+                : GenericChainArtifacts.StripKey;
+            changed.Add(i < plan.Entries.Count && plan.Entries[i].Key != oldKey);
+        }
+        return changed;
+    }
+
+    /// <summary>
+    /// Reads each surviving link's state under the zone it held, keyed to the ordinal it is moving to. Must run before
+    /// <see cref="Nexus.Service.Lighting.Zones.ZoneStateDrop"/>. <paramref name="oldZoneIds"/> are the zones on disk by
+    /// ordinal (an unchained port's one zone is the device id, not ":z0"). A re-modelled link drops its LED groups and
+    /// declined auto-apply, which index the old product's LEDs.
+    /// </summary>
     internal static List<CarriedSlot> CarriedChainState(
-        Nexus.Service.Persistence.NexusSettings settings, string deviceId, List<int?> origins)
+        Nexus.Service.Persistence.NexusSettings settings, string deviceId, List<int?> origins,
+        IReadOnlyList<string>? oldZoneIds = null, IReadOnlyList<bool>? productChanged = null)
     {
         var carried = new List<CarriedSlot>();
         for (int i = 0; i < origins.Count; i++)
         {
             if (origins[i] is not { } from) continue;
-            var fromId = Nexus.Service.Lighting.Zones.ZoneResolution.CustomZoneId(deviceId, from);
+            var fromId = oldZoneIds is not null
+                ? (from >= 0 && from < oldZoneIds.Count ? oldZoneIds[from] : null)
+                : Nexus.Service.Lighting.Zones.ZoneResolution.CustomZoneId(deviceId, from);
+            if (fromId is null) continue;
+            var sameProduct = productChanged is null || i >= productChanged.Count || !productChanged[i];
             settings.Lighting.DeviceNames.TryGetValue(fromId, out var name);
             settings.Devices.LightingDevicePrefs.TryGetValue(fromId, out var pref);
             settings.Lighting.DeviceLayouts.TryGetValue(fromId, out var layout);
@@ -523,10 +548,10 @@ public static partial class DevicesRoutes
                 Name = string.IsNullOrWhiteSpace(name) ? null : name,
                 Pref = pref,
                 Layout = layout,
-                Groups = groups,
+                Groups = sameProduct ? groups : null,
                 Disabled = settings.Devices.DisabledLightingDevices.Contains(fromId),
                 Uncontrolled = settings.Devices.UncontrolledLightingDevices.Contains(fromId),
-                AutoApplyDeclined = settings.Devices.MappingAutoApplyDeclined.Contains(fromId),
+                AutoApplyDeclined = sameProduct && settings.Devices.MappingAutoApplyDeclined.Contains(fromId),
                 Sampling = settings.Devices.SamplingModes.GetValueOrDefault(fromId),
                 ColorSampling = settings.Devices.ColorSamplingModes.GetValueOrDefault(fromId),
             });

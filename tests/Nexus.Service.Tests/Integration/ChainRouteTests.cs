@@ -566,4 +566,93 @@ public sealed class ChainRouteTests : IDisposable
         // would un-name the header on the first assign.
         Assert.Equal("ARGB Port #2", store.Load().Lighting.DeviceNames[PortId]);
     }
+
+    private IConfigStore Store => _factory.Services.GetRequiredService<IConfigStore>();
+
+    private Task<DeviceStructureResponse?> Structure()
+        => _client.GetFromJsonAsync<DeviceStructureResponse>($"/devices/lighting-devices/{PortId}/structure");
+
+    private void NameAndPlace(string zoneId) => Store.Update(s =>
+    {
+        s.Lighting.DeviceNames[zoneId] = "Desk strip";
+        s.Lighting.DeviceLayouts[zoneId] = new DeviceLayout { X = 0.1f, Y = 0.2f, W = 0.3f, H = 0.05f, Rotation = 90 };
+    });
+
+    private void AssertNamedAndPlaced(string zoneId)
+    {
+        var after = Store.Load();
+        Assert.Equal("Desk strip", after.Lighting.DeviceNames[zoneId]);
+        var layout = after.Lighting.DeviceLayouts[zoneId];
+        Assert.Equal((0.1f, 0.2f, 0.3f, 0.05f, 90), (layout.X, layout.Y, layout.W, layout.H, layout.Rotation));
+    }
+
+    [Fact]
+    public async Task An_unchained_ports_name_and_rect_survive_its_first_count_change()
+    {
+        // The unchained port's only card is the device id; the first chain write moves it to ":z0".
+        NameAndPlace(PortId);
+
+        (await PostChain(new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 30, FromOrdinal = 0 }))
+            .EnsureSuccessStatusCode();
+
+        AssertNamedAndPlaced(ZoneResolution.CustomZoneId(PortId, 0));
+    }
+
+    [Fact]
+    public async Task An_unchained_ports_name_and_rect_survive_its_first_model_pick()
+    {
+        NameAndPlace(PortId);
+
+        (await PostChain(new SetChainEntry { Key = "product:hyte-fr12", FromOrdinal = 0 })).EnsureSuccessStatusCode();
+
+        AssertNamedAndPlaced(ZoneResolution.CustomZoneId(PortId, 0));
+    }
+
+    [Fact]
+    public async Task A_recounted_link_keeps_its_name_and_rect()
+    {
+        (await PostChain(new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20 })).EnsureSuccessStatusCode();
+        var z0 = ZoneResolution.CustomZoneId(PortId, 0);
+        NameAndPlace(z0);
+
+        (await PostChain(new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 45, FromOrdinal = 0 }))
+            .EnsureSuccessStatusCode();
+
+        AssertNamedAndPlaced(z0);
+        Assert.Equal(45, (await Structure())!.Chain.Single().LedCount);
+    }
+
+    [Fact]
+    public async Task A_remodelled_link_keeps_its_name_rect_and_brightness_but_not_the_old_products_groups()
+    {
+        (await PostChain(new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20 })).EnsureSuccessStatusCode();
+        var z0 = ZoneResolution.CustomZoneId(PortId, 0);
+        NameAndPlace(z0);
+        Store.Update(s =>
+        {
+            s.Devices.LightingDevicePrefs[z0] = new LightingDevicePreference { Brightness = 42 };
+            s.Devices.LedGroups[z0] = new List<MappingGroup> { new() { Name = "Left" } };
+            s.Devices.MappingAutoApplyDeclined.Add(z0);
+        });
+
+        (await PostChain(new SetChainEntry { Key = "product:hyte-fr12", FromOrdinal = 0 })).EnsureSuccessStatusCode();
+
+        AssertNamedAndPlaced(z0);
+        var after = Store.Load();
+        Assert.Equal(42, after.Devices.LightingDevicePrefs[z0].Brightness);
+        Assert.DoesNotContain(z0, after.Devices.LedGroups.Keys);
+        Assert.DoesNotContain(z0, after.Devices.MappingAutoApplyDeclined);
+    }
+
+    [Fact]
+    public async Task An_unrenamed_link_takes_the_new_models_name()
+    {
+        (await PostChain(new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20 })).EnsureSuccessStatusCode();
+
+        (await PostChain(new SetChainEntry { Key = "product:hyte-fr12", FromOrdinal = 0 })).EnsureSuccessStatusCode();
+
+        Assert.DoesNotContain(ZoneResolution.CustomZoneId(PortId, 0), Store.Load().Lighting.DeviceNames.Keys);
+        var expected = PortChainWriter.ZoneName(BuiltInMappingsCatalog.Find("product:hyte-fr12")!);
+        Assert.Equal(expected, (await Structure())!.Chain.Single().Name);
+    }
 }
