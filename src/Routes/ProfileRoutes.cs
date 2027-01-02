@@ -321,7 +321,7 @@ public static class ProfileRoutes
             Nexus.Service.Lighting.NollieLightingDeviceProvider nollie, bool? replace, string? appData,
             Nexus.Service.Panel.PanelBgLibrary bgLibrary, Nexus.Service.Media.MediaLibrary mediaLibrary, Nexus.Service.Deck.DeckImageStore deckImages,
             Nexus.Service.Peripherals.LianLiWireless.Slv3LcdMediaLibrary slv3Media, Nexus.Service.Peripherals.CorsairLink.CorsairLinkLcdMediaLibrary corsairMedia,
-            Nexus.Service.Deck.ListedAppIds listed, TokenService tokens) =>
+            Nexus.Service.Deck.ListedAppIds listed, TokenService tokens, Nexus.Service.Cooling.IFanControlProvider fans) =>
         {
             using var body = await ReadBodyAsync(req);
             if (body is null)
@@ -374,7 +374,14 @@ public static class ProfileRoutes
                     ? data => lightingMediaAdded = ProfilePackage.Restore(data, assets,
                         new ProfileAssetLibraries(bgLibrary, mediaLibrary, deckImages, slv3Media, corsairMedia), store.Load()).LightingMediaAdded
                     : null;
-                var entry = pm.ImportSettings(name, settings, replace == true, restoreAssets, device);
+                // Read before the import takes the profile lock: a sensor read can wait on hardware.
+                var sources = Nexus.Service.Cooling.ImportedCurveInputs.ReadSources(fans);
+                Action<NexusSettings> beforeWrite = data =>
+                {
+                    Nexus.Service.Cooling.ImportedCurveInputs.RebindProfile(data, sources);
+                    restoreAssets?.Invoke(data);
+                };
+                var entry = pm.ImportSettings(name, settings, replace == true, beforeWrite, device);
                 if (lightingMediaAdded)
                 {
                     PanelTopics.BroadcastMediaLibrary(hub);
