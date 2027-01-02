@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Peripherals.Hid.LampArray;
 using Nexus.Service.Peripherals.Hyte.Np50;
@@ -79,6 +80,7 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
         public bool ControlReadAttempted { get; set; }
         public bool ControlReadUnsupported { get; set; }
         public bool ForeignYielded { get; set; }
+        public GalleonRetakeBackoff HandBack { get; } = new();
         public int TakeoverLogs { get; set; }
         public int Failures { get; set; }
         public int Sends { get; set; }
@@ -105,6 +107,7 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     private Slot? _slot;
     private GalleonSdDialsAttached? _snapshot;
     private int _version;
+    private readonly TaskCompletionSource _firstConnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _disposed;
     private string? _failedKey;
     private int _logsLeft = LogBudget;
@@ -130,6 +133,9 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     public bool IsConnected => Attached is not null;
 
     public int Version => Volatile.Read(ref _version);
+
+    /// <summary>Completes at the first open of this run; OS watches that only serve a Galleon wait for it.</summary>
+    public Task FirstConnected => _firstConnected.Task;
 
     internal GalleonSdHub? KeyboardHub => _keyboard;
 
@@ -188,6 +194,7 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
             _failedKey = null;
             Volatile.Write(ref _snapshot, slot.Info);
             Interlocked.Increment(ref _version);
+            _firstConnected.TrySetResult();
             Log($"connected serial={slot.Info.Serial} path={slot.Info.Path} lamps={slot.Info.LampCount} {LampArrayProtocol.Describe(slot.Ids)}");
         }
         return true;
@@ -277,21 +284,23 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     }
 
     /// <summary>System resumed from sleep: send autonomous-off again with the next frame.</summary>
-    public void OnSystemResumed() => RequestRetake("system resumed");
+    public void OnSystemResumed() => RequestRetake("system resumed", resetBackoff: true);
 
     /// <summary>
     /// Windows Dynamic Lighting was switched off: it hands the LampArray back autonomous without
     /// failing any of our writes, so the retake has to come from the event.
     /// </summary>
-    public void OnDynamicLightingReleased() => RequestRetake("dynamic lighting released");
+    public void OnDynamicLightingReleased() => RequestRetake("dynamic lighting released", resetBackoff: true);
 
-    private void OnKeyboardForeignRetake() => RequestRetake("another app quiet on keyboard");
+    // The keyboard hub spaces these retakes with its own backoff.
+    private void OnKeyboardForeignRetake() => RequestRetake("another app quiet on keyboard", resetBackoff: false);
 
     // Outside the shared log budget so a support bundle always shows an event-driven retake.
-    private void RequestRetake(string reason)
+    private void RequestRetake(string reason, bool resetBackoff)
     {
         lock (_io)
         {
+            if (resetBackoff) _slot?.HandBack.Reset();
             if (_slot is not { Taken: true } slot) return;
             slot.NeedsRetake = true;
             slot.ForceRetake = true;
@@ -436,7 +445,9 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     {
         lock (_io)
         {
-            if (_slot is not null) ReleaseLocked(_slot);
+            if (_slot is null) return;
+            ReleaseLocked(_slot);
+            _slot.HandBack.Reset();
         }
     }
 
@@ -551,6 +562,14 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
         }
 
         if (!autonomous) return;
+        if (!slot.HandBack.TryTake(now))
+        {
+            if (slot.HandBack.TryNoteRefusal())
+            {
+                EmitInfo($"[galleon-sd-dials] retake postponed: dials back on own lighting inside the hand-back gap; next attempt in {StampsToMs(slot.HandBack.NextStamp - now) / 1000:F0} s");
+            }
+            return;
+        }
 
         var sinceConnectSec = (long)Math.Max(0, Math.Round(StampsToMs(now - slot.ConnectedStamp) / 1000.0));
         slot.NeedsRetake = true;
