@@ -138,6 +138,57 @@ public sealed class DeckKeyRendererTests : IDisposable
         Assert.NotEqual(locked, unlocked);
     }
 
+    [Theory]
+    [InlineData("numpad7", "home")]
+    [InlineData("numpad8", "up")]
+    [InlineData("numpad0", "insert")]
+    [InlineData("numpaddecimal", "delete")]
+    [InlineData("ctrl+numpad3", "ctrl+pagedown")]
+    public void Render_KeypadDigit_ShowsItsNavigationKeyWhileNumLockIsOff(string keys, string offKeys)
+    {
+        var state = new NumLockState(null);
+        var renderer = new DeckKeyRenderer(new DeckImageStore(_imagesDir), new NullShortcutsProvider(), new NullProcessIconProvider(), state);
+        var number = _renderer.Render(Hotkey(keys), false, Mk2, 0);
+
+        Assert.Equal(number, renderer.Render(Hotkey(keys), false, Mk2, 0));
+        state.Publish(true);
+        Assert.Equal(number, renderer.Render(Hotkey(keys), false, Mk2, 0));
+        state.Publish(false);
+        Assert.Equal(_renderer.Render(Hotkey(offKeys), false, Mk2, 0), renderer.Render(Hotkey(keys), false, Mk2, 0));
+        Assert.NotEqual(number, renderer.Render(Hotkey(keys), false, Mk2, 0));
+    }
+
+    [Fact]
+    public void Render_Keypad5_DimsWhileNumLockIsOff()
+    {
+        var state = new NumLockState(null);
+        var renderer = new DeckKeyRenderer(new DeckImageStore(_imagesDir), new NullShortcutsProvider(), new NullProcessIconProvider(), state);
+        state.Publish(true);
+        var lit = renderer.RenderWithPreview(Hotkey("numpad5"), false, Mk2, 0).PreviewJpeg!;
+        state.Publish(false);
+        var dimmed = renderer.RenderWithPreview(Hotkey("numpad5"), false, Mk2, 0).PreviewJpeg!;
+
+        using var litImage = SKBitmap.Decode(lit);
+        using var dimmedImage = SKBitmap.Decode(dimmed);
+        Assert.True(LitPixelCount(litImage, threshold: 200) > 0, "the 5 paints in white with Num Lock on");
+        Assert.Equal(0, LitPixelCount(dimmedImage, threshold: 200));
+        Assert.True(LitPixelCount(dimmedImage, threshold: 80) > 0, "the dimmed 5 still shows");
+    }
+
+    [Fact]
+    public void Render_KeypadDigitWithAUserIconOrOperator_KeepsItsFace()
+    {
+        var state = new NumLockState(null);
+        state.Publish(false);
+        var renderer = new DeckKeyRenderer(new DeckImageStore(_imagesDir), new NullShortcutsProvider(), new NullProcessIconProvider(), state);
+        var star = new DeckIcon { Kind = "lucide", Value = "Star" };
+
+        Assert.Equal(_renderer.Render(Hotkey("numpad7", star), false, Mk2, 0), renderer.Render(Hotkey("numpad7", star), false, Mk2, 0));
+        Assert.Equal(_renderer.Render(Hotkey("numpadadd"), false, Mk2, 0), renderer.Render(Hotkey("numpadadd"), false, Mk2, 0));
+        Assert.Null(renderer.NumLockFor(Hotkey("numpad7", star)));
+        Assert.False(renderer.NumLockFor(Hotkey("numpad7")));
+    }
+
     [Fact]
     public void Render_NumLockWithModifiersOrAUserIcon_KeepsItsFace()
     {

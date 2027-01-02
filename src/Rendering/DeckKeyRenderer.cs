@@ -250,14 +250,20 @@ public sealed class DeckKeyRenderer
         }
     }
 
-    /// <summary>The live Num Lock state a slot's face shows: set only for an icon-less, untitled key bound to Num Lock alone, on a host that reads it.</summary>
+    /// <summary>The live Num Lock state a slot's face shows: set only for a key with a Num Lock face (<see cref="ShowsNumLock"/>), on a host that reads it.</summary>
     public bool? NumLockFor(DeckSlot slot) =>
-        _numLock is not null && IsNumLockFace(slot) ? _numLock.Current : null;
+        _numLock is not null && ShowsNumLock(slot) ? _numLock.Current : null;
 
-    /// <summary>A key whose default face is the Num Lock face (PaintIcon's hotkey-face branch for a lone Num Lock).</summary>
-    public static bool IsNumLockFace(DeckSlot slot) =>
-        slot.Icon is null && slot.Action is { Type: "hotkey" } action && DeckHotkeyFace.IsNumLock(action.Keys)
-        && !(!string.IsNullOrEmpty(slot.Label) && ResolveTitleStyle(slot.Title).Show);
+    /// <summary>A key whose default face follows Num Lock: a lone Num Lock, or a keypad digit or Decimal.</summary>
+    public static bool ShowsNumLock(DeckSlot slot) =>
+        IsDefaultHotkeyFace(slot, out var keys) && (DeckHotkeyFace.IsNumLock(keys) || DeckHotkeyFace.FollowsNumLock(keys));
+
+    /// <summary>An icon-less hotkey key without a shown title, which PaintIcon draws as the hotkey face.</summary>
+    private static bool IsDefaultHotkeyFace(DeckSlot slot, out string? keys)
+    {
+        keys = slot.Action?.Keys;
+        return slot.Icon is null && slot.Action is { Type: "hotkey" } && !(!string.IsNullOrEmpty(slot.Label) && ResolveTitleStyle(slot.Title).Show);
+    }
 
     /// <summary>Content identity of a slot's rendered face (independent of model/orientation), for a caller that needs its own cache keyed alongside Render's output - e.g. the worker's pressed-key-variant cache.</summary>
     public static string ComputeContentHash(DeckSlot slot, bool isToggleOn)
@@ -418,10 +424,20 @@ public sealed class DeckKeyRenderer
         if (icon is null && action is { Type: "hotkey" } && !(!string.IsNullOrEmpty(display.Label) && ResolveTitleStyle(display.Title).Show)
             && DeckHotkeyFace.For(action.Keys, DeckHotkeyFace.HostPlatform, KeyWord) is { } face)
         {
-            if (numLock is { } on && LoadLucide(on ? "Lock" : "LockOpen", target) is { } lockGlyph)
+            if (numLock is { } on && DeckHotkeyFace.IsNumLock(action.Keys) && LoadLucide(on ? "Lock" : "LockOpen", target) is { } lockGlyph)
             {
                 DrawGlyph(image, lockGlyph, cx, cy);
                 return;
+            }
+            if (numLock == false && DeckHotkeyFace.FollowsNumLock(action.Keys))
+            {
+                // Keypad 5 sends nothing with Num Lock off, so its face dims.
+                if (DeckHotkeyFace.NumLockOffCombo(action.Keys) is not { } offCombo)
+                {
+                    PaintHotkeyFace(image, face, size, DimmedFace);
+                    return;
+                }
+                face = DeckHotkeyFace.For(offCombo, DeckHotkeyFace.HostPlatform, KeyWord) ?? face;
             }
             PaintHotkeyFace(image, face, size);
             return;
@@ -458,9 +474,12 @@ public sealed class DeckKeyRenderer
 
     private static string KeyWord(string name) => ServiceText.Get("key." + name);
 
+    private static readonly SKColor DimmedFace = SKColors.White.WithAlpha(0x59);
+
     /// <summary>Modifier lines over the key lines at DeckHotkeyFace.Layout, each shrunk to the key's width; matches nexus-web DeckGrid's .keyFace.</summary>
-    private static void PaintHotkeyFace(SKBitmap image, (IReadOnlyList<string> Mods, string Key) face, int size)
+    private static void PaintHotkeyFace(SKBitmap image, (IReadOnlyList<string> Mods, string Key) face, int size, SKColor? color = null)
     {
+        var ink = color ?? SKColors.White;
         var maxWidth = size * 0.86f;
         var layout = DeckHotkeyFace.Layout(face.Mods, face.Key);
         SKFont Fit(string text, float fraction)
@@ -486,14 +505,14 @@ public sealed class DeckKeyRenderer
         foreach (var mod in layout.Mods)
         {
             using var font = Fit(mod, layout.ModsSize);
-            RenderKit.DrawCentered(canvas, mod, font, SKColors.White, new SKPoint(size / 2f, y + modsPitch / 2f));
+            RenderKit.DrawCentered(canvas, mod, font, ink, new SKPoint(size / 2f, y + modsPitch / 2f));
             y += modsPitch;
         }
         y += gap;
         foreach (var line in layout.Key)
         {
             using var font = Fit(line, layout.KeySize);
-            RenderKit.DrawCentered(canvas, line, font, SKColors.White, new SKPoint(size / 2f, y + keyPitch / 2f));
+            RenderKit.DrawCentered(canvas, line, font, ink, new SKPoint(size / 2f, y + keyPitch / 2f));
             y += keyPitch;
         }
     }

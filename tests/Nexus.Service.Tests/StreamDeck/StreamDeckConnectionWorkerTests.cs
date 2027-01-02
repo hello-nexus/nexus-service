@@ -260,7 +260,7 @@ public class StreamDeckConnectionWorkerTests
     public void NumLock_IsReadOnlyWhileANumLockKeyIsShown()
     {
         var state = new NumLockState(_ => Task.FromResult<bool?>(true), ct => Task.Delay(Timeout.Infinite, ct));
-        var f = WithNumLockKey(NewFixtures(devicePresent: false), state, "numpad0");
+        var f = WithNumLockKey(NewFixtures(devicePresent: false), state, "numpadadd");
         using (var worker = NewWorker(f, new SimulatedStreamDeckSurface(Mini, "sim-0001")))
         {
             worker.Tick();
@@ -274,6 +274,41 @@ public class StreamDeckConnectionWorkerTests
             Assert.True(state.Polling);
         }
         Assert.False(state.Polling);
+    }
+
+    [Theory]
+    [InlineData("numpad7")]
+    [InlineData("numpad5")]
+    [InlineData("numpaddecimal")]
+    public void NumLock_IsReadWhileAKeypadDigitKeyIsShown(string keys)
+    {
+        var state = new NumLockState(_ => Task.FromResult<bool?>(true), ct => Task.Delay(Timeout.Infinite, ct));
+        var f = WithNumLockKey(NewFixtures(devicePresent: false), state, keys);
+        using (var worker = NewWorker(f, new SimulatedStreamDeckSurface(Mini, "sim-0001")))
+        {
+            worker.Tick();
+            Assert.True(state.Polling);
+        }
+        Assert.False(state.Polling);
+    }
+
+    [Fact]
+    public void NumLockChange_RepaintsTheShownKeypadDigitKey()
+    {
+        var state = new NumLockState(null);
+        var f = WithNumLockKey(NewFixtures(devicePresent: false), state, "numpad7");
+        var simulated = new SimulatedStreamDeckSurface(Mini, "sim-0001");
+        using var worker = NewWorker(f, simulated);
+        worker.Tick();
+        var unknown = simulated.PeekKeyImage(0);
+
+        state.Publish(false);
+        var home = simulated.PeekKeyImage(0);
+        state.Publish(true);
+        var seven = simulated.PeekKeyImage(0);
+
+        Assert.NotEqual(unknown, home);
+        Assert.Equal(unknown, seven);
     }
 
     [Fact]

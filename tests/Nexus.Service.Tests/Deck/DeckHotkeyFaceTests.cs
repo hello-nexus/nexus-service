@@ -18,6 +18,39 @@ public sealed class DeckHotkeyFaceTests
         Assert.Equal(expected, DeckHotkeyFace.IsNumLock(combo));
 
     [Theory]
+    [InlineData("numpad7", "home")]
+    [InlineData("numpad8", "up")]
+    [InlineData("numpad9", "pageup")]
+    [InlineData("numpad4", "left")]
+    [InlineData("numpad6", "right")]
+    [InlineData("numpad1", "end")]
+    [InlineData("numpad2", "down")]
+    [InlineData("numpad3", "pagedown")]
+    [InlineData("numpad0", "insert")]
+    [InlineData("numpaddecimal", "delete")]
+    [InlineData("Ctrl + Numpad7", "Ctrl +home")]
+    public void A_keypad_digit_acts_as_its_navigation_key_with_num_lock_off(string combo, string expected)
+    {
+        Assert.True(DeckHotkeyFace.FollowsNumLock(combo));
+        Assert.Equal(expected, DeckHotkeyFace.NumLockOffCombo(combo));
+    }
+
+    [Theory]
+    [InlineData("numpad5", true)]
+    [InlineData("numpadadd", false)]
+    [InlineData("numpaddivide", false)]
+    [InlineData("numpadenter", false)]
+    [InlineData("numlock", false)]
+    [InlineData("home", false)]
+    [InlineData("numpad7+numpad8", false)]
+    [InlineData(null, false)]
+    public void Keypad_5_operators_and_other_keys_have_no_num_lock_off_combo(string? combo, bool follows)
+    {
+        Assert.Equal(follows, DeckHotkeyFace.FollowsNumLock(combo));
+        Assert.Null(DeckHotkeyFace.NumLockOffCombo(combo));
+    }
+
+    [Theory]
     [InlineData("numpad0", "0")]
     [InlineData("f13", "F13")]
     [InlineData("numpadadd", "+")]
