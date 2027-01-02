@@ -12,6 +12,7 @@ using AdvancedSharpAdbClient.Models;
 using AdvancedSharpAdbClient.Receivers;
 using Microsoft.Extensions.Hosting;
 using Nexus.Service.Devices.Detection;
+using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 
 namespace Nexus.Service.Panel;
@@ -42,7 +43,7 @@ public sealed class UsbPhoneWatcher : BackgroundService
         0x0FCE, // Sony
         0x12D1, // Huawei
         0x0BB4, // HTC
-        0x0B05, // Asus
+        // 0x0B05 (Asus) excluded: ASUS motherboard lighting controllers share it.
         // 0x0E8D (MediaTek) intentionally excluded: it is the Q-series panel's
         // own ADB-interface VID, so including it would make the presence gate
         // fire on a Q-series host with no phone attached. Q-series is owned by
@@ -58,23 +59,45 @@ public sealed class UsbPhoneWatcher : BackgroundService
     private readonly PhoneTunnelPorts _tunnelPorts;
     private readonly AdbClient _client;
     private readonly HardwarePresence _presence;
+    private readonly IConfigStore _store;
+    private readonly Func<CancellationToken, Task<IEnumerable<DeviceData>>> _listDevices;
+    private readonly Func<bool> _startAdbServer;
+    private readonly Func<DeviceData, string, string, CancellationToken, Task> _createReverse;
 
-    private readonly Dictionary<string, bool> _reverseAppliedBySerial = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _reverseRefreshedThisRun = new(StringComparer.Ordinal);
+    internal readonly Dictionary<string, bool> _reverseAppliedBySerial = new(StringComparer.Ordinal);
+    internal readonly HashSet<string> _reverseRefreshedThisRun = new(StringComparer.Ordinal);
     private readonly HashSet<string> _noTunnelWarned = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _launchedThisRun = new(StringComparer.Ordinal);
+    // (serial, device port) whose reverse failure is already logged; the retry still runs every tick.
+    internal readonly HashSet<(string Serial, string Remote)> _reverseFailLogged = new();
+    internal readonly HashSet<string> _launchedThisRun = new(StringComparer.Ordinal);
     // Serials confirmed to have the panel app; skips the per-tick pm-list shell.
-    private readonly HashSet<string> _panelAppConfirmedBySerial = new(StringComparer.Ordinal);
+    internal readonly HashSet<string> _panelAppConfirmedBySerial = new(StringComparer.Ordinal);
 
     // Each logged once per run to suppress repeated noise on a phone-less host.
     private bool _adbNotFoundLogged;
     private bool _serverUnavailableLogged;
 
-    public UsbPhoneWatcher(PhoneTunnelPorts tunnelPorts, HardwarePresence presence)
+    public UsbPhoneWatcher(PhoneTunnelPorts tunnelPorts, HardwarePresence presence, IConfigStore store)
+        : this(tunnelPorts, presence, store, listDevices: null, startAdbServer: null)
+    {
+    }
+
+    /// <summary>Test seam: every adb action in a tick starts with the device listing or start-server.</summary>
+    internal UsbPhoneWatcher(
+        PhoneTunnelPorts tunnelPorts,
+        HardwarePresence presence,
+        IConfigStore store,
+        Func<CancellationToken, Task<IEnumerable<DeviceData>>>? listDevices,
+        Func<bool>? startAdbServer,
+        Func<DeviceData, string, string, CancellationToken, Task>? createReverse = null)
     {
         _tunnelPorts = tunnelPorts;
         _presence = presence;
+        _store = store;
         _client = new AdbClient();
+        _listDevices = listDevices ?? (ct => _client.GetDevicesAsync(ct));
+        _startAdbServer = startAdbServer ?? TryStartAdbServer;
+        _createReverse = createReverse ?? ((device, remote, local, ct) => _client.CreateReverseForwardAsync(device, remote, local, true, ct));
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -99,40 +122,76 @@ public sealed class UsbPhoneWatcher : BackgroundService
         }
     }
 
-    private async Task TickAsync(CancellationToken ct)
+    internal bool ShouldEngageAdb() => ShouldEngageAdb(HasPairedPhone(), _presence);
+
+    /// <summary>
+    /// No adb call of any kind (listing, start-server) unless an Android phone is
+    /// paired on this PC AND a listed Android maker is on USB, so a PC that never
+    /// paired one never runs adb, and a charging phone raises no authorization prompt.
+    /// </summary>
+    internal static bool ShouldEngageAdb(bool hasPairedPhone, HardwarePresence presence)
     {
-        // Skip adb only when USB enumeration is populated AND contains no Android OEM VID.
-        // An empty enumeration means the platform enumerator is unavailable (macOS
-        // system_profiler returns [] with a phone connected); blocking on empty would
-        // prevent the watcher from engaging on macOS entirely.
-        var anyAndroidPresent = false;
+        if (!hasPairedPhone) return false;
         foreach (var vid in AndroidOemVendorIds)
         {
-            if (_presence.UsbPresent(vid))
-            {
-                anyAndroidPresent = true;
-                break;
-            }
+            if (presence.UsbPresent(vid)) return true;
         }
-        if (!anyAndroidPresent && _presence.AnyUsbEnumerated())
+        // An empty enumeration means the platform enumerator is unavailable (macOS
+        // system_profiler returns [] with a phone connected); blocking on empty would
+        // keep the watcher from ever engaging there.
+        return !presence.AnyUsbEnumerated();
+    }
+
+    private bool HasPairedPhone()
+    {
+        var paired = false;
+        _store.Read(s =>
         {
+            var auth = s.Auth;
+            // Remote control off rejects every phone session, so the tunnel is useless.
+            paired = auth is { RemoteControlEnabled: true }
+                && auth.PanelPhoneSessions?.Any(MayBeAndroidSession) == true;
+        });
+        return paired;
+    }
+
+    /// <summary>
+    /// The Android app claims with the phone's own name (so DeviceType is e.g.
+    /// "Pixel 8") and OkHttp's default User-Agent, so no stored field says Android.
+    /// Rule out the sessions that are known Apple or desktop clients instead.
+    /// </summary>
+    internal static bool MayBeAndroidSession(PanelPhoneSessionToken session)
+        => session.DeviceType is not ("iPhone" or "iPad")
+            && PanelPhonePairingService.DescribeDevice(session.UserAgent) is not ("iPhone" or "iPad" or "Mac" or "Windows PC");
+
+    internal async Task TickAsync(CancellationToken ct)
+    {
+        if (!ShouldEngageAdb())
+        {
+            // The end-of-tick pruning never runs while closed: forget every phone
+            // so a replug or re-pair relaunches the app and refreshes the reverse.
+            _reverseAppliedBySerial.Clear();
+            _reverseRefreshedThisRun.Clear();
+            _launchedThisRun.Clear();
+            _panelAppConfirmedBySerial.Clear();
+            _reverseFailLogged.Clear();
             return;
         }
 
         IEnumerable<DeviceData> devices;
         try
         {
-            devices = await _client.GetDevicesAsync(ct);
+            devices = await _listDevices(ct);
         }
         catch (SocketException) when (!ct.IsCancellationRequested)
         {
             _reverseAppliedBySerial.Clear();
             _reverseRefreshedThisRun.Clear();
-            if (TryStartAdbServer())
+            if (_startAdbServer())
             {
                 try
                 {
-                    devices = await _client.GetDevicesAsync(ct);
+                    devices = await _listDevices(ct);
                 }
                 catch
                 {
@@ -209,6 +268,7 @@ public sealed class UsbPhoneWatcher : BackgroundService
         {
             _panelAppConfirmedBySerial.Remove(key);
         }
+        _reverseFailLogged.RemoveWhere(k => !seenSerials.Contains(k.Serial));
     }
 
     private async Task<bool> HasPanelAppAsync(DeviceData device, CancellationToken ct)
@@ -226,7 +286,7 @@ public sealed class UsbPhoneWatcher : BackgroundService
         return receiver.ToString().Contains(PanelPackage, StringComparison.Ordinal);
     }
 
-    private async Task EnsureReverseAsync(DeviceData device, CancellationToken ct)
+    internal async Task EnsureReverseAsync(DeviceData device, CancellationToken ct)
     {
         if (!_reverseRefreshedThisRun.Contains(device.Serial))
         {
@@ -262,13 +322,15 @@ public sealed class UsbPhoneWatcher : BackgroundService
             var localSpec = $"tcp:{hostPort}";
             try
             {
-                await _client.CreateReverseForwardAsync(device, remoteSpec, localSpec, true, ct);
+                await _createReverse(device, remoteSpec, localSpec, ct);
+                _reverseFailLogged.Remove((device.Serial, remoteSpec));
             }
             catch (Exception ex)
             {
                 allApplied = false;
                 _reverseAppliedBySerial.Remove(device.Serial);
-                ServiceLog.Info($"[usb-phone-watcher] {device.Serial}: reverse apply failed for {remoteSpec}->{localSpec}: {ex.GetType().Name}: {ex.Message}");
+                if (_reverseFailLogged.Add((device.Serial, remoteSpec)))
+                    ServiceLog.Info($"[usb-phone-watcher] {device.Serial}: reverse apply failed for {remoteSpec}->{localSpec}: {ex.GetType().Name}: {ex.Message}");
             }
         }
 

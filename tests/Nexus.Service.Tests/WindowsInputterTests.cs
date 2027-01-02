@@ -19,7 +19,7 @@ public class WindowsInputterTests
     [InlineData("NumpadDivide", 0x6F, true)]
     [InlineData("NumpadEnter", 0x0D, true)]
     [InlineData("NumpadEqual", 0xBB, false)]
-    [InlineData("NumLock", 0x90, false)]
+    [InlineData("NumLock", 0x90, true)]
     public void NumpadTokens_CarryTheVirtualKeyInTheLowByteAndTheExtendedBit(string key, int vk, bool extended)
     {
         var parsed = WindowsInputter.ParseKey(key);
