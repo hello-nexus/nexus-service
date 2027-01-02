@@ -2552,13 +2552,12 @@ public class GalleonSdOnboardTests
 
         rig.Advance(GalleonSdHub.ForeignQuietMs / 1000);
         rig.Hub.SetSavedToDevice(true, Solid(Blue));
-        rig.Hub.SetSavedToDevice(true, Solid(Blue));
         Assert.False(rig.Hub.IsAnotherAppActive);
         Assert.NotEmpty(OnboardWrites(rig));
     }
 
     [Fact]
-    public void Saved_colors_are_written_after_the_quiet_window_when_a_failed_readback_left_the_flag_set()
+    public void A_mode_readback_that_throws_leaves_an_episode_that_the_quiet_window_ends()
     {
         var rig = new Rig();
         Assert.True(rig.Hub.WriteFrame(Solid(Red)));
@@ -2571,8 +2570,10 @@ public class GalleonSdOnboardTests
         rig.Board.OnAnyWrite = null;
         Assert.True(rig.Hub.IsAnotherAppActive);
 
-        rig.Settle(Solid(Blue));
+        rig.Hub.SetSavedToDevice(true);
+        Assert.False(rig.Hub.IsAnotherAppActive);
 
+        rig.Settle(Solid(Blue));
         Assert.NotEmpty(OnboardWrites(rig));
     }
 

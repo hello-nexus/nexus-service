@@ -191,7 +191,7 @@ public sealed partial class GalleonSdHub
         ob.RunActive = false;
         ClearAnimatedBlock();
         if (ob.DoneVersion == ob.FrameVersion || now < ob.NextTxStamp) return;
-        // Deferred, not blocked. Bounded by the quiet window: a failed mode readback can leave the flag set with no episode for the saved-mode check to end.
+        // Deferred, not blocked. Bounded by the quiet window: the saved-mode check that ends the episode runs after this on the same call.
         if (IsAnotherAppActive && StampsToMs(now - slot.LastForeignStamp) < ForeignQuietMs) return;
 
         var desired = GalleonSdOnboardCodec.Quantize(ob.LastFrame);

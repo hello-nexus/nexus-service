@@ -1148,7 +1148,17 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         slot.ForeignSeen = false;
         slot.ForeignYielded = false;
         slot.NextForeignCheckStamp = 0;
-        var reply = Exchange(slot, GalleonSdProtocol.GetProperty(GalleonSdProtocol.PropMode), "get mode (another app quiet)", ProbeReplyMs, log: slot.ModeCheckLogs < MaxErrorLogs, drainFirst: true);
+        GalleonReply reply;
+        try
+        {
+            reply = Exchange(slot, GalleonSdProtocol.GetProperty(GalleonSdProtocol.PropMode), "get mode (another app quiet)", ProbeReplyMs, log: slot.ModeCheckLogs < MaxErrorLogs, drainFirst: true);
+        }
+        catch
+        {
+            // The episode stays open, so a later quiet check can still end it and clear the flag.
+            slot.ForeignSeen = true;
+            throw;
+        }
         if (slot.ForeignSeen)
         {
             slot.ForeignYielded = true;
