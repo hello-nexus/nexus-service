@@ -655,4 +655,171 @@ public sealed class ChainRouteTests : IDisposable
         var expected = PortChainWriter.ZoneName(BuiltInMappingsCatalog.Find("product:hyte-fr12")!);
         Assert.Equal(expected, (await Structure())!.Chain.Single().Name);
     }
+
+    [Fact]
+    public async Task An_unchained_ports_rename_stays_on_the_header_and_is_copied_to_its_first_link()
+    {
+        Store.Update(s => s.Lighting.DeviceNames[PortId] = "Desk strip");
+
+        (await PostChain(new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 30, FromOrdinal = 0 }))
+            .EnsureSuccessStatusCode();
+
+        var names = Store.Load().Lighting.DeviceNames;
+        Assert.Equal("Desk strip", names[PortId]);
+        Assert.Equal("Desk strip", names[ZoneResolution.CustomZoneId(PortId, 0)]);
+    }
+
+    [Fact]
+    public async Task Removing_the_first_link_moves_the_others_names_and_rects_down()
+    {
+        (await PostChain(
+            new SetChainEntry { Key = "product:hyte-fr12" },
+            new SetChainEntry { Key = "product:hyte-y50-solo" },
+            new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20 })).EnsureSuccessStatusCode();
+        Store.Update(s =>
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                var id = ZoneResolution.CustomZoneId(PortId, i);
+                s.Lighting.DeviceNames[id] = $"Link {i}";
+                s.Lighting.DeviceLayouts[id] = new DeviceLayout { X = i, Rotation = 90 * i };
+            }
+        });
+
+        (await PostChain(
+            new SetChainEntry { Key = "product:hyte-y50-solo", FromOrdinal = 1 },
+            new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20, FromOrdinal = 2 })).EnsureSuccessStatusCode();
+
+        var after = Store.Load();
+        var z0 = ZoneResolution.CustomZoneId(PortId, 0);
+        var z1 = ZoneResolution.CustomZoneId(PortId, 1);
+        Assert.Equal(("Link 1", 1f, 90), (after.Lighting.DeviceNames[z0], after.Lighting.DeviceLayouts[z0].X, after.Lighting.DeviceLayouts[z0].Rotation));
+        Assert.Equal(("Link 2", 2f, 180), (after.Lighting.DeviceNames[z1], after.Lighting.DeviceLayouts[z1].X, after.Lighting.DeviceLayouts[z1].Rotation));
+        Assert.DoesNotContain(ZoneResolution.CustomZoneId(PortId, 2), after.Lighting.DeviceNames.Keys);
+        Assert.DoesNotContain(ZoneResolution.CustomZoneId(PortId, 2), after.Lighting.DeviceLayouts.Keys);
+    }
+
+    [Fact]
+    public async Task Reordering_links_swaps_their_rects_with_them()
+    {
+        (await PostChain(
+            new SetChainEntry { Key = "product:hyte-fr12" },
+            new SetChainEntry { Key = "product:hyte-y50-solo" })).EnsureSuccessStatusCode();
+        var z0 = ZoneResolution.CustomZoneId(PortId, 0);
+        var z1 = ZoneResolution.CustomZoneId(PortId, 1);
+        Store.Update(s =>
+        {
+            s.Lighting.DeviceLayouts[z0] = new DeviceLayout { X = 0.25f };
+            s.Lighting.DeviceLayouts[z1] = new DeviceLayout { X = 0.75f };
+        });
+
+        (await PostChain(
+            new SetChainEntry { Key = "product:hyte-y50-solo", FromOrdinal = 1 },
+            new SetChainEntry { Key = "product:hyte-fr12", FromOrdinal = 0 })).EnsureSuccessStatusCode();
+
+        var layouts = Store.Load().Lighting.DeviceLayouts;
+        Assert.Equal((0.75f, 0.25f), (layouts[z0].X, layouts[z1].X));
+    }
+
+    [Fact]
+    public async Task An_uncontrolled_unchained_port_leaves_every_link_of_its_first_chain_uncontrolled()
+    {
+        Store.Update(s => s.Devices.UncontrolledLightingDevices = new List<string> { PortId });
+
+        (await PostChain(
+            new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20, FromOrdinal = 0 },
+            new SetChainEntry { Key = "product:hyte-fr12" })).EnsureSuccessStatusCode();
+
+        var uncontrolled = Store.Load().Devices.UncontrolledLightingDevices;
+        Assert.Contains(ZoneResolution.CustomZoneId(PortId, 0), uncontrolled);
+        Assert.Contains(ZoneResolution.CustomZoneId(PortId, 1), uncontrolled);
+    }
+
+    [Fact]
+    public async Task A_link_added_to_an_uncontrolled_chain_is_uncontrolled_too()
+    {
+        (await PostChain(
+            new SetChainEntry { Key = "product:hyte-fr12" },
+            new SetChainEntry { Key = "product:hyte-y50-solo" })).EnsureSuccessStatusCode();
+        Store.Update(s => s.Devices.UncontrolledLightingDevices = new List<string>
+            { ZoneResolution.CustomZoneId(PortId, 0), ZoneResolution.CustomZoneId(PortId, 1) });
+
+        (await PostChain(
+            new SetChainEntry { Key = "product:hyte-fr12", FromOrdinal = 0 },
+            new SetChainEntry { Key = "product:hyte-y50-solo", FromOrdinal = 1 },
+            new SetChainEntry { Key = "product:hyte-ln80" })).EnsureSuccessStatusCode();
+
+        Assert.Contains(ZoneResolution.CustomZoneId(PortId, 2), Store.Load().Devices.UncontrolledLightingDevices);
+    }
+
+    [Fact]
+    public async Task Clearing_an_uncontrolled_chain_leaves_the_bare_port_uncontrolled()
+    {
+        (await PostChain(new SetChainEntry { Key = "product:hyte-fr12" })).EnsureSuccessStatusCode();
+        Store.Update(s => s.Devices.UncontrolledLightingDevices = new List<string> { ZoneResolution.CustomZoneId(PortId, 0) });
+
+        (await PostChain()).EnsureSuccessStatusCode();
+
+        Assert.Contains(PortId, Store.Load().Devices.UncontrolledLightingDevices);
+    }
+
+    private void ApplyToBarePort(string productKey) => Store.Update(s =>
+    {
+        s.Devices.AppliedMappings[PortId] = PortChainWriter.AppliedRef(BuiltInMappingsCatalog.Find(productKey)!);
+        s.Devices.LedGroups[PortId] = new List<MappingGroup> { new() { Name = "Left" } };
+        s.Devices.MappingAutoApplyDeclined.Add(PortId);
+    });
+
+    [Fact]
+    public async Task A_strip_recount_over_a_bare_ports_applied_product_drops_that_products_groups()
+    {
+        ApplyToBarePort("product:hyte-fr12");
+
+        (await PostChain(new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20, FromOrdinal = 0 }))
+            .EnsureSuccessStatusCode();
+
+        var after = Store.Load();
+        var z0 = ZoneResolution.CustomZoneId(PortId, 0);
+        Assert.DoesNotContain(z0, after.Devices.LedGroups.Keys);
+        Assert.DoesNotContain(z0, after.Devices.MappingAutoApplyDeclined);
+    }
+
+    [Fact]
+    public async Task Re_picking_a_bare_ports_applied_product_keeps_its_groups()
+    {
+        ApplyToBarePort("product:hyte-fr12");
+
+        (await PostChain(new SetChainEntry { Key = "product:hyte-fr12", FromOrdinal = 0 })).EnsureSuccessStatusCode();
+
+        var after = Store.Load();
+        var z0 = ZoneResolution.CustomZoneId(PortId, 0);
+        Assert.Equal("Left", Assert.Single(after.Devices.LedGroups[z0]).Name);
+        Assert.Contains(z0, after.Devices.MappingAutoApplyDeclined);
+    }
+
+    [Fact]
+    public async Task A_remodelled_link_drops_its_wire_color_order_and_keeps_its_trims()
+    {
+        (await PostChain(new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20 })).EnsureSuccessStatusCode();
+        var z0 = ZoneResolution.CustomZoneId(PortId, 0);
+        Store.Update(s => s.Devices.LightingDevicePrefs[z0] = new LightingDevicePreference { Brightness = 42, AdjustRed = 0.8f, ColorOrder = "GRB" });
+
+        (await PostChain(new SetChainEntry { Key = "product:hyte-fr12", FromOrdinal = 0 })).EnsureSuccessStatusCode();
+
+        var pref = Store.Load().Devices.LightingDevicePrefs[z0];
+        Assert.Equal((42, 0.8f, (string?)null), (pref.Brightness, pref.AdjustRed, pref.ColorOrder));
+    }
+
+    [Fact]
+    public async Task A_recounted_link_keeps_its_wire_color_order()
+    {
+        (await PostChain(new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20 })).EnsureSuccessStatusCode();
+        var z0 = ZoneResolution.CustomZoneId(PortId, 0);
+        Store.Update(s => s.Devices.LightingDevicePrefs[z0] = new LightingDevicePreference { ColorOrder = "GRB" });
+
+        (await PostChain(new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 30, FromOrdinal = 0 }))
+            .EnsureSuccessStatusCode();
+
+        Assert.Equal("GRB", Store.Load().Devices.LightingDevicePrefs[z0].ColorOrder);
+    }
 }

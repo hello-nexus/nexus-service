@@ -123,7 +123,7 @@ public sealed class SetChainEntry
 {
     public string? Key { get; set; }
     public int LedCount { get; set; }
-    /// <summary>Ordinal this link occupied in the chain currently on disk, so its rename follows it; null for a link the user just added, which starts unnamed.</summary>
+    /// <summary>Ordinal this link occupied in the chain currently on disk, so its rename, canvas rect and per-card state follow it, also across a recount or a new model; null for a link the user just added, which starts fresh.</summary>
     public int? FromOrdinal { get; set; }
 }
 
