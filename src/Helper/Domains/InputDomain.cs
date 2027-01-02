@@ -10,7 +10,7 @@ namespace Nexus.Service.Helper.Domains;
 
 public sealed class NumLockRequest { }
 
-/// <summary>The helper's Num Lock reading; On is null when the helper could not read it.</summary>
+/// <summary>The helper's Num Lock reading; a null On reads as unknown.</summary>
 public sealed class NumLockResult
 {
     public bool? On { get; set; }
