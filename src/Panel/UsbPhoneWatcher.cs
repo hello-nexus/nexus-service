@@ -60,24 +60,39 @@ public sealed class UsbPhoneWatcher : BackgroundService
     private readonly AdbClient _client;
     private readonly HardwarePresence _presence;
     private readonly IConfigStore _store;
+    private readonly Func<CancellationToken, Task<IEnumerable<DeviceData>>> _listDevices;
+    private readonly Func<bool> _startAdbServer;
 
-    private readonly Dictionary<string, bool> _reverseAppliedBySerial = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _reverseRefreshedThisRun = new(StringComparer.Ordinal);
+    internal readonly Dictionary<string, bool> _reverseAppliedBySerial = new(StringComparer.Ordinal);
+    internal readonly HashSet<string> _reverseRefreshedThisRun = new(StringComparer.Ordinal);
     private readonly HashSet<string> _noTunnelWarned = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _launchedThisRun = new(StringComparer.Ordinal);
+    internal readonly HashSet<string> _launchedThisRun = new(StringComparer.Ordinal);
     // Serials confirmed to have the panel app; skips the per-tick pm-list shell.
-    private readonly HashSet<string> _panelAppConfirmedBySerial = new(StringComparer.Ordinal);
+    internal readonly HashSet<string> _panelAppConfirmedBySerial = new(StringComparer.Ordinal);
 
     // Each logged once per run to suppress repeated noise on a phone-less host.
     private bool _adbNotFoundLogged;
     private bool _serverUnavailableLogged;
 
     public UsbPhoneWatcher(PhoneTunnelPorts tunnelPorts, HardwarePresence presence, IConfigStore store)
+        : this(tunnelPorts, presence, store, listDevices: null, startAdbServer: null)
+    {
+    }
+
+    /// <summary>Test seam: every adb action in a tick starts with the device listing or start-server.</summary>
+    internal UsbPhoneWatcher(
+        PhoneTunnelPorts tunnelPorts,
+        HardwarePresence presence,
+        IConfigStore store,
+        Func<CancellationToken, Task<IEnumerable<DeviceData>>>? listDevices,
+        Func<bool>? startAdbServer)
     {
         _tunnelPorts = tunnelPorts;
         _presence = presence;
         _store = store;
         _client = new AdbClient();
+        _listDevices = listDevices ?? (ct => _client.GetDevicesAsync(ct));
+        _startAdbServer = startAdbServer ?? TryStartAdbServer;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -105,9 +120,9 @@ public sealed class UsbPhoneWatcher : BackgroundService
     internal bool ShouldEngageAdb() => ShouldEngageAdb(HasPairedPhone(), _presence);
 
     /// <summary>
-    /// No adb call of any kind (listing, start-server) unless a phone is paired on
-    /// this PC AND a listed Android maker is on USB, so a PC that never paired a
-    /// phone never runs adb, and a charging phone raises no authorization prompt.
+    /// No adb call of any kind (listing, start-server) unless an Android phone is
+    /// paired on this PC AND a listed Android maker is on USB, so a PC that never
+    /// paired one never runs adb, and a charging phone raises no authorization prompt.
     /// </summary>
     internal static bool ShouldEngageAdb(bool hasPairedPhone, HardwarePresence presence)
     {
@@ -125,28 +140,52 @@ public sealed class UsbPhoneWatcher : BackgroundService
     private bool HasPairedPhone()
     {
         var paired = false;
-        _store.Read(s => paired = s.Auth?.PanelPhoneSessions is { Count: > 0 });
+        _store.Read(s =>
+        {
+            var auth = s.Auth;
+            // Remote control off rejects every phone session, so the tunnel is useless.
+            paired = auth is { RemoteControlEnabled: true }
+                && auth.PanelPhoneSessions?.Any(MayBeAndroidSession) == true;
+        });
         return paired;
     }
 
-    private async Task TickAsync(CancellationToken ct)
+    /// <summary>
+    /// The Android app claims with the phone's own name (so DeviceType is e.g.
+    /// "Pixel 8") and OkHttp's default User-Agent, so no stored field says Android.
+    /// Rule out the sessions that are known Apple or desktop clients instead.
+    /// </summary>
+    internal static bool MayBeAndroidSession(PanelPhoneSessionToken session)
+        => session.DeviceType is not ("iPhone" or "iPad")
+            && PanelPhonePairingService.DescribeDevice(session.UserAgent) is not ("iPhone" or "iPad" or "Mac" or "Windows PC");
+
+    internal async Task TickAsync(CancellationToken ct)
     {
-        if (!ShouldEngageAdb()) return;
+        if (!ShouldEngageAdb())
+        {
+            // The end-of-tick pruning never runs while closed: forget every phone
+            // so a replug or re-pair relaunches the app and refreshes the reverse.
+            _reverseAppliedBySerial.Clear();
+            _reverseRefreshedThisRun.Clear();
+            _launchedThisRun.Clear();
+            _panelAppConfirmedBySerial.Clear();
+            return;
+        }
 
         IEnumerable<DeviceData> devices;
         try
         {
-            devices = await _client.GetDevicesAsync(ct);
+            devices = await _listDevices(ct);
         }
         catch (SocketException) when (!ct.IsCancellationRequested)
         {
             _reverseAppliedBySerial.Clear();
             _reverseRefreshedThisRun.Clear();
-            if (TryStartAdbServer())
+            if (_startAdbServer())
             {
                 try
                 {
-                    devices = await _client.GetDevicesAsync(ct);
+                    devices = await _listDevices(ct);
                 }
                 catch
                 {
@@ -345,16 +384,7 @@ public sealed class UsbPhoneWatcher : BackgroundService
         }
         try
         {
-            using var p = Process.Start(new ProcessStartInfo
-            {
-                FileName = adbPath,
-                Arguments = "start-server",
-                WorkingDirectory = Path.GetDirectoryName(adbPath) ?? string.Empty,
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            });
+            using var p = Process.Start(AdbLocator.StartServerStartInfo(adbPath));
             if (p is null) return false;
             if (!p.WaitForExit(8_000))
             {

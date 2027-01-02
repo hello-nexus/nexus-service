@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Nexus.Service.Panel;
 
 /// <summary>
@@ -8,6 +10,26 @@ namespace Nexus.Service.Panel;
 /// </summary>
 internal static class AdbLocator
 {
+    /// <summary>
+    /// <c>adb start-server</c> with mDNS discovery off (ADB_MDNS=0): nothing Nexus
+    /// does uses it, and its UDP 5353 listener draws a firewall prompt.
+    /// </summary>
+    public static ProcessStartInfo StartServerStartInfo(string adbPath)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = adbPath,
+            Arguments = "start-server",
+            WorkingDirectory = Path.GetDirectoryName(adbPath) ?? string.Empty,
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        psi.Environment["ADB_MDNS"] = "0";
+        return psi;
+    }
+
     public static string? ResolveAdbPath()
     {
         var exe = OperatingSystem.IsWindows() ? "adb.exe" : "adb";

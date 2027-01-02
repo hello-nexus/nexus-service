@@ -1942,16 +1942,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         if (!AdbServerListening()) _adbKeyGuard.EnsureUsable(AdbUserKey.ResolveKeyDirectory(adbPath));
         try
         {
-            using var p = Process.Start(new ProcessStartInfo
-            {
-                FileName = adbPath,
-                Arguments = "start-server",
-                WorkingDirectory = Path.GetDirectoryName(adbPath) ?? string.Empty,
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            });
+            using var p = Process.Start(AdbLocator.StartServerStartInfo(adbPath));
             if (p is null) return false;
             if (!p.WaitForExit(8_000))
             {
