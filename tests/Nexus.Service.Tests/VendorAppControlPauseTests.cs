@@ -136,6 +136,7 @@ public class VendorAppControlPauseTests
     [InlineData("lianli-aio")]
     [InlineData("strimer")]
     [InlineData("lianli-screen88")]
+    [InlineData("lianli-screen92")]
     [InlineData("lianli-hydroshift2")]
     public void EveryLianLiDeviceWaitsForAWhitelistedLConnect(string handler)
     {

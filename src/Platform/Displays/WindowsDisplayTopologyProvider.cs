@@ -92,6 +92,7 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
                     entry.Dpi = DisplayDensity.FromEdid(edid, entry.ResolutionWidth, entry.ResolutionHeight);
                     entry.Fingerprint = EdidFingerprint.FromEdid(edid)
                         ?? EdidFingerprint.FromParts(entry.Manufacturer, entry.Model);
+                    entry.Native = DisplayNativeFacts.FromEdid(edid);
 
                     results.Add(entry);
                 }
@@ -213,6 +214,7 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
                     Model = model,
                     Width = pixelWidth,
                     Height = pixelHeight,
+                    Native = DisplayNativeFacts.FromEdid(ReadEdid(monitorInterfacePath)),
                 });
             }
 

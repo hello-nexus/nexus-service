@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Lighting.Rgb;
 
@@ -41,6 +42,7 @@ internal static class SmbusMutexReader
             }
             catch (AbandonedMutexException)
             {
+                SmbusHolderTracker.Shared.RecordAbandoned("smbus-probe");
                 handle.Release();
                 return "abandoned";
             }

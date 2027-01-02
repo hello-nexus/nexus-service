@@ -137,6 +137,7 @@ public sealed class CompositeLightingDeviceProvider : ILightingDeviceProvider
         settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref);
         return new LightingDevice
         {
+            Brand = "Lian Li",
             Id = id,
             DeviceId = id,
             ParentDeviceId = id,
@@ -159,6 +160,28 @@ public sealed class CompositeLightingDeviceProvider : ILightingDeviceProvider
             ControlHandlerId = id,
             DevicePageReason = settings.Devices.TlLighting.ArgbSync ? LightingDevice.ReasonArgbInput : LightingDevice.ReasonFirmware,
         };
+    }
+
+    /// <summary>
+    /// With the TL fans off the sync cable input, a board header whose chain is all
+    /// TL fans drives nothing those fans show, so its cards point at the TL page.
+    /// </summary>
+    internal static void MarkIdleTlHeaderChains(List<LightingDevice> cards, bool tlConnected, NexusSettings settings)
+    {
+        if (!tlConnected || settings.Devices.TlLighting.ArgbSync)
+        {
+            return;
+        }
+        foreach (var card in cards)
+        {
+            if (card.DevicePageReason is null
+                && settings.Devices.PortChains.TryGetValue(Zones.ZoneResolution.ChainKey(card.DeviceId, 0), out var chain)
+                && TlArgbSyncSizer.IsTlChain(chain))
+            {
+                card.DevicePageReason = LightingDevice.ReasonFirmware;
+                card.DevicePageId = "lianli-tl";
+            }
+        }
     }
 
     public bool IsConnected => _openRgb.IsConnected || _np50.IsConnected || _miniHub.IsConnected || _smartHub.IsConnected || _cnvs.IsConnected || _qseries.IsConnected || _keeb.IsConnected || _ibp.IsConnected || _lianLi.IsConnected || _lianLiWireless.IsConnected || _flex.IsConnected || _corsair.IsConnected || _strimer.IsConnected || _galahad2.IsConnected || _nollie.IsConnected || _kraken.IsConnected || _hydroShift2.IsConnected || _hydroShift2Curve.IsConnected || _galahad2Lcd.IsConnected || _hydroShiftLcd.IsConnected || _umbra.IsConnected || _galleon.IsConnected || _y70Gt.IsConnected || _smart.IsConnected;
@@ -389,6 +412,7 @@ public sealed class CompositeLightingDeviceProvider : ILightingDeviceProvider
             }
             dev.Controlled = uncontrolled.Count == 0 || !uncontrolled.Contains(dev.Id);
         }
+        MarkIdleTlHeaderChains(rgb.Devices, _tl.IsConnected, settings);
 
         // Must run AFTER the CNVS / NP50 / MiniHub merges so newly-added hub devices also pick up a default slot.
         ApplyDefaultLayouts(rgb.Devices, settings);

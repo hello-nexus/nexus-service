@@ -121,7 +121,7 @@ public static class LoadProblems
         return kept;
     }
 
-    /// <summary>For a caller that keeps its own copy: lists the problem once per content and copy, so a copy named later is listed again even after a dismiss.</summary>
+    /// <summary>For a caller that keeps its own copy: lists the problem once per content and copy, so a copy named later is listed again even after a dismiss. Null <paramref name="kept"/> means the file itself was left in place.</summary>
     internal static void ReportKept(string path, string content, IReadOnlyList<string> sections, string? kept, string? appId = null, bool restored = false)
     {
         var seen = (Hash(content), string.Join(",", sections) + "\n" + kept + (restored ? "\nrestored" : ""));
@@ -133,14 +133,17 @@ public static class LoadProblems
             }
             Seen[path] = seen;
         }
-        List(path, sections, kept, appId, restored);
+        List(path, sections, kept, appId, restored, leftInPlace: kept is null);
     }
 
-    private static void List(string path, IReadOnlyList<string> sections, string? kept, string? appId = null, bool restored = false)
+    private static void List(string path, IReadOnlyList<string> sections, string? kept, string? appId = null, bool restored = false, bool leftInPlace = false)
     {
         var file = Path.GetFileName(path);
         var what = sections.Count == 0 ? "the whole file" : "section(s) " + string.Join(", ", sections);
-        ServiceLog.Warn($"[persistence] {file} could not be read in full ({what}){(restored ? "; its last good copy was restored" : "")}; the original is kept at {kept ?? "(no copy could be made)"}");
+        var original = kept is not null ? $"the original is kept at {kept}"
+            : leftInPlace ? $"the file was left where it is, at {path}"
+            : "no copy of the original could be made";
+        ServiceLog.Warn($"[persistence] {file} could not be read in full ({what}){(restored ? "; its last good copy was restored" : "")}; {original}");
 
         lock (Gate)
         {

@@ -137,7 +137,7 @@ var url = ServiceLaunchIntent.ResolveServiceUrl(args);
 var servicePort = ServiceLaunchIntent.ResolveServicePort(url);
 Nexus.Service.Lifecycle.BootTimer.Mark("after URL resolve");
 
-// macOS has no cross-process named mutex, so a running instance is found by its
+// macOS takes no named mutex (TakesSingleInstanceMutex), so a running instance is found by its
 // port, before the log opens (a second boot rotates the live log away). The
 // launchd agent (KeepAlive) waits for the port instead of crash-looping on bind.
 // Linux has no guard either. Only a launch inside the nexus.service cgroup stands by (a
@@ -205,10 +205,10 @@ Nexus.Service.Lifecycle.BootTimer.Mark("after ServiceLog.Initialize");
 // When relaunching elevated, retry for up to 10s while the parent shuts down.
 // The Windows SCM instance holds it too, so a user-mode launch while the service
 // runs hands off instead of starting a second service that fails opening the
-// stores the first one holds. Not macOS: a NativeAOT named mutex there is
-// process-local, so it cannot guard against another process.
+// stores the first one holds. macOS and Linux use the port check above instead.
 System.Threading.Mutex? singleInstance = null;
-if (serviceMode && !testHost && OperatingSystem.IsWindows())
+var takesSingleInstanceMutex = ServiceLaunchIntent.TakesSingleInstanceMutex(OperatingSystem.IsWindows(), testHost);
+if (takesSingleInstanceMutex && serviceMode)
 {
     singleInstance = new System.Threading.Mutex(true, "Global\\NexusServiceMutex", out var ownsMutex);
     if (!ownsMutex)
@@ -217,7 +217,7 @@ if (serviceMode && !testHost && OperatingSystem.IsWindows())
         singleInstance = null;
     }
 }
-else if (!serviceMode && !testHost)
+else if (takesSingleInstanceMutex)
 {
     bool isFirst;
     var deadline = DateTime.UtcNow.AddSeconds(isRelaunchElevated ? 10 : 0);
@@ -579,6 +579,17 @@ if (!testHost)
     Nexus.Service.Lifecycle.StartupDelayGate.Default.ArmForBootStart(
         app.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>()
             .Load().StartupDelaySeconds);
+}
+
+// The sensor open and the OpenRGB spawn wait while the startup sweep ends an app that uses the SMBus. The check runs
+// on its own thread from here, so a PC with no such app has it done before either gets there.
+if (!testHost && OperatingSystem.IsWindows())
+{
+    var conflictStore = app.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+    Nexus.Service.Platform.SmbusKillGate.Shared.ArmStartup(() => Nexus.Service.Conflicts.ConflictStartupShutdown.HasStartupSmbusTarget(
+        conflictStore.Load(),
+        Nexus.Service.Conflicts.ConflictWatcher.BuildProcessNameIndex(),
+        Nexus.Service.Conflicts.ConflictSignerGate.Default));
 }
 
 // One-time default Stream Deck presets; a test host starts from an empty store.
@@ -1088,6 +1099,13 @@ catch (OperationCanceledException) when (stopping.IsCancellationRequested)
 {
     // Stopped (SIGTERM, /service/stop) before the host finished starting: a clean exit, not a crash.
 }
+catch (Exception ex) when (ex is not OperationCanceledException && stopping.IsCancellationRequested)
+{
+    // A BackgroundService that threw from ExecuteAsync rethrows here once the host stops.
+    // The host already logged it and stopped; keep the exit clean instead of raising a crash report.
+    // A failure before any stop was requested (a startup failure) still propagates.
+    Nexus.Service.Platform.ServiceLog.Error($"host stopped after a background service failed: {ex}");
+}
 return 0;
 
 // ── Local functions ─────────────────────────────────────────────────────────
@@ -1112,6 +1130,14 @@ static void FastServiceShutdown(WebApplication app)
     var sp = app.Services;
     var sw = System.Diagnostics.Stopwatch.StartNew();
     var osShutdown = Nexus.Service.Lifecycle.HostShutdown.IsOsShutdown;
+    // A conflict kill still running lets go of the SMBus mutex and a boot held for one does not start on the bus; hosted
+    // services are not stopped on this path.
+    Nexus.Service.Platform.SmbusKillGate.Shared.BeginShutdown();
+    // Called directly, not queued: a busy thread pool, or a hanging light or fan, must not keep RAM detection on the
+    // SMBus lock until the process ends.
+    bool? detectionOffBus = null;
+    try { detectionOffBus = Nexus.Service.Sensors.LhmComputer.StopDetection(); } catch { }
+    var detectionStopMs = sw.ElapsedMilliseconds;
     // Started before any other teardown work and on its own thread: the lights-off
     // is the one item the OS-shutdown race is lost on, so it must not queue behind
     // the synchronous setup below or the thread pool's other teardown tasks. Only
@@ -1123,6 +1149,8 @@ static void FastServiceShutdown(WebApplication app)
             try { sp.GetService<Nexus.Service.Lighting.SleepBlackoutCoordinator>()?.OnHostShutdown(); } catch { }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
         : Task.CompletedTask;
+    var detectionState = detectionOffBus switch { true => "off the bus", false => "reading or waiting for the bus", null => "stop failed" };
+    Console.Error.WriteLine($"[shutdown] RAM detection told to stop at {detectionStopMs}ms ({detectionState})");
     Nexus.Service.Lifecycle.UserHelperBootstrapper.NoteServiceStopping();
     Nexus.Service.Cooling.AdlxInitGuard.Stop(Nexus.Service.Persistence.NexusDataPaths.NexusRoot());
     // Awaited past the cap below (it bounds itself): a refresh token the server
@@ -1216,19 +1244,34 @@ static void FastServiceShutdown(WebApplication app)
                 async () =>
                 {
                     var rgb = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
-                    if (rgb is not null)
+                    if (rgb is null)
                     {
-                        var spdActive = sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.SpdActive == true;
-                        await rgb.StopDaemonForShutdownAsync(
-                            osShutdown,
-                            sw.Elapsed,
-                            reserve: spdActive ? Nexus.Service.Lighting.Rgb.DaemonStopBudget.SpdResetReserve : null).ConfigureAwait(false);
+                        return true;
                     }
+                    var spdActive = sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.SpdActive == true;
+                    await rgb.StopDaemonForShutdownAsync(
+                        osShutdown,
+                        sw.Elapsed,
+                        reserve: spdActive ? Nexus.Service.Lighting.Rgb.DaemonStopBudget.SpdResetReserve : null).ConfigureAwait(false);
+                    var exited = rgb.DaemonExitConfirmed;
+                    if (!exited && spdActive)
+                    {
+                        Console.Error.WriteLine("[lhm] final DIMM SPD page reset skipped: OpenRGB may still be running");
+                    }
+                    return exited;
                 },
                 () => sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.FenceWalks(),
                 // First pass, parallel with the daemon stop: the SMBus mutex is taken per transaction, not across pages, so the
                 // reset does not starve the daemon's last DIMM writes (measured: nothing pending on T1 while it ran).
-                () => { try { sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPages(maxSpdBudget); } catch { } },
+                () =>
+                {
+                    try
+                    {
+                        Nexus.Service.Platform.SmbusKillGate.Shared.WaitForMutexRelease();
+                        sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPages(maxSpdBudget);
+                    }
+                    catch { }
+                },
                 budget => sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPagesFinal(budget),
                 () => sw.Elapsed,
                 cap,

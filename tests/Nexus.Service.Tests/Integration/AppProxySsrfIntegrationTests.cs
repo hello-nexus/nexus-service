@@ -35,7 +35,7 @@ public sealed class SsrfAppFactory : NexusAppFactory
         var hosts = new[]
         {
             "https://127.0.0.1/x", "https://169.254.169.254/", "https://10.0.0.5/",
-            "https://192.168.0.1/", "https://100.64.0.1/", "https://[::1]/",
+            "https://192.168.0.1/", "https://100.64.0.1/", "https://[::1]/", "https://localhost/",
         }.Select(u => new Uri(u).Host).Distinct();
         var allow = string.Join(", ", hosts.Select(h => "\"" + h + "\""));
 
@@ -105,6 +105,17 @@ public sealed class AppProxySsrfIntegrationTests : IClassFixture<SsrfAppFactory>
     public async Task Proxy_refuses_reserved_host_even_when_manifest_allows_it(string url)
     {
         var json = await ProxyError(SsrfAppFactory.AppId, url);
+
+        Assert.Contains("non-routable", json);
+    }
+
+    [Theory]
+    [InlineData("https://localhost:9443/clipboard/text", "POST")]
+    [InlineData("https://127.0.0.1:9443/clipboard/text", "POST")]
+    [InlineData("https://localhost:9443/clipboard/history", "GET")]
+    public async Task Proxy_never_reaches_this_services_own_routes(string url, string method)
+    {
+        var json = await ProxyError(SsrfAppFactory.AppId, url, method);
 
         Assert.Contains("non-routable", json);
     }

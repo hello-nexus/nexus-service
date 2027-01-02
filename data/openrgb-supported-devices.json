@@ -1,5 +1,5 @@
 {
-  "count": 2091,
+  "count": 2096,
   "devices": [
     {
       "name": "Bloody B820R",
@@ -2266,6 +2266,14 @@
       "type": "gpu"
     },
     {
+      "name": "Colorful ARGB",
+      "vid": "0x2F4C",
+      "pid": "0x1013",
+      "controller": "ColorfulMBoardController",
+      "kind": "hid",
+      "type": "motherboard"
+    },
+    {
       "name": "iGame GeForce RTX 2070 SUPER Advanced OC-V",
       "vid": null,
       "pid": null,
@@ -2685,6 +2693,14 @@
       "name": "Corsair Commander Core XT",
       "vid": "0x1B1C",
       "pid": "0x0C2A",
+      "controller": "CorsairCommanderCoreController",
+      "kind": "hid",
+      "type": "cooler"
+    },
+    {
+      "name": "Corsair Commander Duo",
+      "vid": "0x1B1C",
+      "pid": "0x0C56",
       "controller": "CorsairCommanderCoreController",
       "kind": "hid",
       "type": "cooler"
@@ -3322,6 +3338,14 @@
       "type": "keyboard"
     },
     {
+      "name": "Corsair K65 PRO MINI",
+      "vid": "0x1B1C",
+      "pid": "0x1BD7",
+      "controller": "CorsairPeripheralV2Controller",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
       "name": "Corsair K70 Core RGB",
       "vid": "0x1B1C",
       "pid": "0x1BFD",
@@ -3333,6 +3357,14 @@
       "name": "Corsair K70 Core RGB TKL",
       "vid": "0x1B1C",
       "pid": "0x2B01",
+      "controller": "CorsairPeripheralV2Controller",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
+      "name": "Corsair K70 Core SE RGB",
+      "vid": "0x1B1C",
+      "pid": "0x2B09",
       "controller": "CorsairPeripheralV2Controller",
       "kind": "hid",
       "type": "keyboard"
@@ -5998,6 +6030,14 @@
       "vid": "0x3842",
       "pid": "0x2610",
       "controller": "EVGAUSBController",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
+      "name": "Designed By GG Ironclad V3",
+      "vid": "0x320F",
+      "pid": "0x511E",
+      "controller": "EVisionKeyboardController",
       "kind": "hid",
       "type": "keyboard"
     },

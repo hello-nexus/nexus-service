@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using Nexus.Service.Platform;
+using Nexus.Service.Sensors;
 
 namespace Nexus.Service.Conflicts;
 
@@ -50,6 +52,9 @@ public sealed class ConflictGracefulEnd
 
     internal static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
 
+    /// <summary>Bounded wait for an in-flight LHM DIMM read to finish before killing an app that uses the SMBus.</summary>
+    internal static readonly TimeSpan SmbusQuiesceWait = TimeSpan.FromSeconds(2);
+
     private readonly Func<ConflictAppDefinition, IReadOnlyList<int>> _findPids;
     private readonly Func<IReadOnlyList<int>, long> _ageMs;
     private readonly Func<IReadOnlyList<int>, int, SessionEndOutcome> _send;
@@ -60,6 +65,11 @@ public sealed class ConflictGracefulEnd
     private readonly Action<int> _sleepMs;
     private readonly Action<string>? _log;
     private readonly bool _canSend;
+    private readonly Func<IDisposable> _pauseSpd;
+    private readonly Action _waitOutsideSmbus;
+    private readonly Action<string, bool> _reclaimSmbus;
+    private readonly Func<IDisposable> _enterSmbusKillGate;
+    private readonly Action<ConflictAppDefinition, Action> _runUnderSmbusKillLock;
 
     public ConflictGracefulEnd(IAppSessionEnder? ender, Action<string>? log = null)
         : this(
@@ -86,7 +96,12 @@ public sealed class ConflictGracefulEnd
         Func<long> clockMs,
         Action<int> sleepMs,
         Action<string>? log = null,
-        bool canSend = true)
+        bool canSend = true,
+        Func<IDisposable>? pauseSpd = null,
+        Action? waitOutsideSmbus = null,
+        Action<string, bool>? reclaimSmbus = null,
+        Func<IDisposable>? enterSmbusKillGate = null,
+        Action<ConflictAppDefinition, Action>? runUnderSmbusKillLock = null)
     {
         _findPids = findPids;
         _ageMs = ageMs;
@@ -98,6 +113,12 @@ public sealed class ConflictGracefulEnd
         _sleepMs = sleepMs;
         _log = log;
         _canSend = canSend;
+        _pauseSpd = pauseSpd ?? (() => LhmWalkWatch.Shared.PauseSpd());
+        _waitOutsideSmbus = waitOutsideSmbus ?? (() => LhmWalkWatch.Shared.WaitUntilOutsideSmbusItem(SmbusQuiesceWait));
+        _reclaimSmbus = reclaimSmbus ?? ((reason, logSummary) => SmbusMutexReclaimer.Reclaim(reason, logSummary));
+        _enterSmbusKillGate = enterSmbusKillGate ?? (() => SmbusKillGate.Shared.Enter());
+        _runUnderSmbusKillLock = runUnderSmbusKillLock
+            ?? ((def, kill) => SmbusMutexReclaimer.RunUnderLock(def.DisplayName, SmbusMutexReclaimer.KillLockWait, kill));
     }
 
     // A broken helper pipe throws; that is the same as no helper, and the hard kill still follows.
@@ -130,7 +151,7 @@ public sealed class ConflictGracefulEnd
         }
         if (def.GracefulProcessNames.Length == 0 || !_canSend)
         {
-            _hardKill(def);
+            Kill(def);
             return;
         }
         var start = _clockMs();
@@ -152,7 +173,14 @@ public sealed class ConflictGracefulEnd
             else if (seen || !_anyRunning(def))
             {
                 _log?.Invoke($"{def.DisplayName} closed after {now - start} ms");
-                if (_anyRunning(def)) _hardKill(def);
+                if (_anyRunning(def))
+                {
+                    Kill(def);
+                }
+                else if (seen && def.UsesSmbus)
+                {
+                    ReclaimAfterExit(def);
+                }
                 return;
             }
             if (now >= deadline) break;
@@ -190,6 +218,35 @@ public sealed class ConflictGracefulEnd
             _sleepMs((int)PollInterval.TotalMilliseconds);
         }
         _log?.Invoke($"{def.DisplayName} still running after {_clockMs() - start} ms (close request: {last}); ending it");
-        _hardKill(def);
+        Kill(def);
+    }
+
+    // An app that uses the SMBus is killed holding its mutex, with our own DIMM reads paused and the OpenRGB daemon held
+    // back, so the kill never lands mid-transaction and an abandoned mutex is cleared before anything else takes it.
+    private void Kill(ConflictAppDefinition def)
+    {
+        if (!def.UsesSmbus)
+        {
+            _hardKill(def);
+            return;
+        }
+        using var pause = _pauseSpd();
+        _waitOutsideSmbus();
+        using var gate = _enterSmbusKillGate();
+        try
+        {
+            _runUnderSmbusKillLock(def, () => _hardKill(def));
+        }
+        finally
+        {
+            _reclaimSmbus($"after conflict kill ({def.Id})", true);
+        }
+    }
+
+    private void ReclaimAfterExit(ConflictAppDefinition def)
+    {
+        using var pause = _pauseSpd();
+        _waitOutsideSmbus();
+        _reclaimSmbus($"after conflict close ({def.Id})", false);
     }
 }

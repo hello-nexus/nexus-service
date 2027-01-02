@@ -39,6 +39,8 @@ public class OpenRgbGracefulStopTests : IDisposable
         }
     }
 
+    private string _kill = "works";
+
     private string ExitFlag => Path.Combine(_dir, "exit");
 
     /// <summary>A child that runs until the flag file appears, then exits 0 (an honoring daemon), or forever (one that ignores the request).</summary>
@@ -50,7 +52,14 @@ public class OpenRgbGracefulStopTests : IDisposable
             : "#!/bin/sh\nwhile true; do sleep 0.05; done\n");
         var child = Process.Start(new ProcessStartInfo("/bin/sh", script) { UseShellExecute = false, CreateNoWindow = true })!;
         _spawned.Add(child);
-        var manager = new OpenRgbProcessManager(Path.Combine(_dir, "unused"));
+        var manager = new OpenRgbProcessManager(Path.Combine(_dir, "unused"))
+        {
+            KillDaemon = p =>
+            {
+                if (_kill != "ignored" && _kill != "refused") { p.Kill(entireProcessTree: true); }
+                if (_kill is "refused" or "throws after killing") { throw new System.ComponentModel.Win32Exception(5); }
+            },
+        };
         manager.AdoptForTest(child);
         return (manager, child.Id);
     }
@@ -105,6 +114,56 @@ public class OpenRgbGracefulStopTests : IDisposable
         Assert.True(sw.Elapsed >= deadline - TimeSpan.FromMilliseconds(50), $"killed early after {sw.Elapsed}");
         Assert.True(sw.Elapsed < deadline + Slack, $"stop took {sw.Elapsed}");
         Assert.True(IsGone(pid));
+    }
+
+    [NonWindowsFact]
+    public async Task A_kill_that_throws_but_ends_the_daemon_confirms_the_exit()
+    {
+        var (manager, pid) = Spawn(honorsFlag: false);
+        _kill = "throws after killing";
+
+        await manager.StopGracefulAsync(_ => Task.FromResult(GracefulExitRequest.Exiting), TimeSpan.FromMilliseconds(300));
+
+        Assert.True(manager.ExitConfirmed);
+        Assert.True(IsGone(pid));
+    }
+
+    [NonWindowsTheory]
+    [InlineData("refused")]
+    [InlineData("ignored")]
+    public async Task A_daemon_that_could_not_be_killed_leaves_the_exit_unconfirmed_until_it_is_gone(string kill)
+    {
+        var (manager, pid) = Spawn(honorsFlag: false);
+        _kill = kill;
+
+        await manager.StopGracefulAsync(_ => Task.FromResult(GracefulExitRequest.Exiting), TimeSpan.FromMilliseconds(300));
+
+        Assert.False(IsGone(pid));
+        Assert.False(manager.ExitConfirmed);
+
+        using (var daemon = Process.GetProcessById(pid))
+        {
+            daemon.Kill();
+            daemon.WaitForExit();
+        }
+        Assert.True(manager.ExitConfirmed);
+    }
+
+    [NonWindowsTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_stopped_daemon_confirms_its_exit(bool honorsRequest)
+    {
+        var (manager, pid) = Spawn(honorsFlag: honorsRequest);
+
+        await manager.StopGracefulAsync(_ =>
+        {
+            File.WriteAllText(ExitFlag, "");
+            return Task.FromResult(GracefulExitRequest.Exiting);
+        }, TimeSpan.FromMilliseconds(600));
+
+        Assert.True(IsGone(pid));
+        Assert.True(manager.ExitConfirmed);
     }
 
     [NonWindowsFact]

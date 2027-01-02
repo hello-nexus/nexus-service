@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
@@ -219,16 +220,13 @@ public sealed class LinuxStreamRenderHost : BackgroundService
             LogOnce("no-home", $"{Tag} no home directory for the browser profile; panels cannot render");
             return false;
         }
-        var browser = LinuxBrowsers.FindChromium();
+        var installed = InstalledChromium();
+        var browser = RendererBrowser(installed);
         if (browser is null)
         {
-            LogOnce("no-browser", $"{Tag} no Chromium-family browser found (Brave, Chrome, Chromium, Edge, Vivaldi); panels cannot render");
-            _browserRetryAfter = Environment.TickCount64 + MissingBrowserRetryMs;
-            return false;
-        }
-        if (LinuxBrowsers.FlatpakAppId(browser) is not null)
-        {
-            LogOnce("flatpak", $"{Tag} {browser} is a Flatpak, which cannot hand the browser its control pipe; install a native package");
+            LogOnce(installed.Count > 0 ? FlatpakBrowser : NoBrowser, installed.Count > 0
+                ? $"{Tag} {installed[0]} is a Flatpak, which cannot hand the browser its control pipe; install a native package"
+                : $"{Tag} no Chromium-family browser found (Brave, Chrome, Chromium, Edge, Vivaldi); panels cannot render");
             _browserRetryAfter = Environment.TickCount64 + MissingBrowserRetryMs;
             return false;
         }
@@ -315,6 +313,23 @@ public sealed class LinuxStreamRenderHost : BackgroundService
         return kept ?? await HeadlessBrowser.LaunchAsync(browser, profileDir, LinuxSession.WrapSpawnAsSessionUser,
             line => ServiceLog.Info($"{Tag} {line}"), ct, GpuTier.Software).ConfigureAwait(false);
     }
+
+    internal const string NoBrowser = "noBrowser";
+    internal const string FlatpakBrowser = "flatpak";
+
+    private static List<string> InstalledChromium() => LinuxBrowsers.ChromiumFamily().Where(File.Exists).ToList();
+
+    /// <summary>First installed browser the host can drive: a Flatpak cannot hand over the control pipe, and Flatpak exports probe first.</summary>
+    internal static string? RendererBrowser(IReadOnlyList<string> installed) =>
+        installed.FirstOrDefault(path => LinuxBrowsers.FlatpakAppId(path) is null);
+
+    internal static string? MissingRendererReason(IReadOnlyList<string> installed) =>
+        installed.Count == 0 ? NoBrowser
+        : RendererBrowser(installed) is null ? FlatpakBrowser
+        : null;
+
+    /// <summary>Re-probed per call: the host retries the lookup, so an installed browser is picked up without a restart.</summary>
+    public static string? RendererUnavailable() => MissingRendererReason(InstalledChromium());
 
     private static Task AbandonAsync(HeadlessBrowser? browser) => browser?.AbandonAsync() ?? Task.CompletedTask;
 

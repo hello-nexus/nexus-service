@@ -73,13 +73,25 @@ public sealed class PresetPackageTests : IDisposable
         Assert.Null(read.Manifest.Panel.Apps);
         Assert.Equal(2, read.PanelBgAssets.Count);
 
-        PresetPackage.RestorePanelBgAssets(bgLib, targetDevice, read.PanelBgAssets);
+        var restored = read.Manifest.Panel;
+        PresetPackage.RestorePanelBgAssets(bgLib, targetDevice, read.PanelBgAssets, restored);
 
-        Assert.True(File.Exists(Path.Combine(bgLib.GetItemDir(targetDevice, "bg_gif_1"), "media.gif")));
+        var gifId = restored.BackgroundMediaId!;
+        var pngId = restored.BackgroundMediaOrder![1];
+        Assert.NotEqual("bg_gif_1", gifId);
+        Assert.NotEqual("bg_png_2", pngId);
+        Assert.Equal(gifId, restored.BackgroundMediaOrder[0]);
         Assert.Equal(
             "GIF89a-fake-gif-bytes",
-            File.ReadAllText(Path.Combine(bgLib.GetItemDir(targetDevice, "bg_gif_1"), "media.gif")));
-        Assert.True(File.Exists(Path.Combine(bgLib.GetItemDir(targetDevice, "bg_png_2"), "media.png")));
+            File.ReadAllText(Path.Combine(bgLib.GetItemDir(targetDevice, gifId), "media.gif")));
+        Assert.Equal(gifId, bgLib.GetItem(targetDevice, gifId)!.Id);
+        Assert.True(File.Exists(Path.Combine(bgLib.GetItemDir(targetDevice, pngId), "media.png")));
+
+        // A second import reuses the identical files.
+        var again = PresetPackage.Read(new MemoryStream(zipBytes), PresetPackageKind.Panel, PanelSurfaces.Y70);
+        PresetPackage.RestorePanelBgAssets(bgLib, targetDevice, again.PanelBgAssets, again.Manifest!.Panel!);
+        Assert.Equal(gifId, again.Manifest.Panel!.BackgroundMediaId);
+        Assert.Equal(2, Directory.GetDirectories(bgLib.GetDeviceDir(targetDevice)).Length);
     }
 
     [Fact]
@@ -152,12 +164,22 @@ public sealed class PresetPackageTests : IDisposable
         Assert.Null(read.Manifest.Lighting.Apps);
         Assert.Single(read.LightingMediaAssets);
 
-        var added = PresetPackage.RestoreLightingMediaAssets(targetLib, read.LightingMediaAssets);
-        Assert.True(added);
-        Assert.True(File.Exists(Path.Combine(targetLib.GetItemDir("clip_42"), "frames.bin")));
+        // A different item already holds the old id in the target library.
+        var taken = targetLib.GetItemDir("clip_42");
+        Directory.CreateDirectory(taken);
+        File.WriteAllText(Path.Combine(taken, "meta.json"), """{"id":"clip_42","name":"Other"}""");
+        File.WriteAllBytes(Path.Combine(taken, "frames.bin"), [9, 9, 9]);
 
-        // Second restore does not overwrite existing media.
-        Assert.False(PresetPackage.RestoreLightingMediaAssets(targetLib, read.LightingMediaAssets));
+        var restored = read.Manifest.Lighting;
+        Assert.True(PresetPackage.RestoreLightingMediaAssets(targetLib, read.LightingMediaAssets, restored));
+        var newId = restored.Look!.LastMediaId;
+        Assert.NotEqual("clip_42", newId);
+        Assert.Equal(16 * 16 * 3, new FileInfo(targetLib.GetFramesBinPath(newId)).Length);
+        Assert.Equal(new byte[] { 9, 9, 9 }, File.ReadAllBytes(targetLib.GetFramesBinPath("clip_42")));
+
+        var again = PresetPackage.Read(new MemoryStream(zipBytes), PresetPackageKind.Lighting);
+        Assert.False(PresetPackage.RestoreLightingMediaAssets(targetLib, again.LightingMediaAssets, again.Manifest!.Lighting!));
+        Assert.Equal(newId, again.Manifest.Lighting!.Look!.LastMediaId);
     }
 
     [Fact]

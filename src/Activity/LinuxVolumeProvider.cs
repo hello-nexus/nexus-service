@@ -86,16 +86,9 @@ public sealed class LinuxVolumeProvider : IVolumeProvider
         }
     }
 
-    // Spawn the audio CLI under LC_ALL=C so output (volume scalar, "[MUTED]",
-    // "Mute: yes/no") is locale-stable and parseable. `env` is universally present.
+    // Locale-stable output ("[MUTED]", "Mute: yes/no"), run as the session user.
     private static string RunC(string tool, params string[] args)
-    {
-        var argv = new string[args.Length + 2];
-        argv[0] = "LC_ALL=C";
-        argv[1] = tool;
-        Array.Copy(args, 0, argv, 2, args.Length);
-        return ShellExecutor.Run("env", argv);
-    }
+        => SessionAudioCli.Run(tool, ShellExecutor.DefaultTimeoutMs, args).Stdout;
 
     private static VolumeState WpctlState() => ParseWpctl(RunC("wpctl", "get-volume", WpctlSink));
 

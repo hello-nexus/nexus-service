@@ -955,6 +955,8 @@ public class TryxPanoramaHubTests
             AvailableMediaIds = new[] { "default_01", "default_02", "default_03" },
         };
         var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        // A duration pull run on a worker holds the send gate, so ticks the tests drive would be skipped while it runs.
+        hub.TestOnQueueDuration = _ => { };
         hub.EnsureConnected();
         recording.Writes.Clear();
         return (hub, recording);

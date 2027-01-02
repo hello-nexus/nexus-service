@@ -71,6 +71,7 @@ public class ConflictPillarFilterTests
     [InlineData("tryx-kanali", "tryx")]
     [InlineData("zmatrices", "zmatrices-lcd")]
     [InlineData("zmatrices", "zmatrices-max-e87")]
+    [InlineData("zmatrices", "lmk100")]
     [InlineData("zmatrices", "arc")]
     [InlineData("deepcool", "deepcool-mystique")]
     [InlineData("elgato-stream-deck", "streamdeck")]

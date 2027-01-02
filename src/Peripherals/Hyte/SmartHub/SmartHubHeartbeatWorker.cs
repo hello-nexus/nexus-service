@@ -14,7 +14,7 @@ namespace Nexus.Service.Peripherals.Hyte.SmartHub;
 
 /// <summary>
 /// Background poller for the SmartHub. Mirrors
-/// <see cref="Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHeartbeatWorker"/>.
+/// <see cref="Nexus.Service.Peripherals.Ibp.MiniHub.MiniHubHeartbeatWorker"/>.
 /// Jobs: (a) keep trying to open the port until the device shows up,
 /// (b) read the firmware version once on first connect, (c) make sure the
 /// hub's onboard LED animation is ENABLED after a (re)connect: the flag is
@@ -206,10 +206,10 @@ public sealed class SmartHubHeartbeatWorker : BackgroundService
     /// </summary>
     private void ReassertDuty()
     {
+        var serial = _hub.State.Serial;
         foreach (var fan in _hub.State.Fans)
         {
-            if (!fan.HostDriven) continue;
-            _hub.WriteFanSpeed(fan.Index, fan.Duty, fan.Enabled);
+            _hub.ReassertFanSpeed(fan.Index, () => !_cooling.IsSoftwareControlled(SmartHubCoolingProvider.FanId(serial, fan.Index)));
         }
     }
 

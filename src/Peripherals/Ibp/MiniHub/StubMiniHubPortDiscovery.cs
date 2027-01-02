@@ -1,7 +1,7 @@
 using System.Collections.Generic;
 using Nexus.Service.Peripherals.Hyte.Np50;
 
-namespace Nexus.Service.Peripherals.Hyte.MiniHub;
+namespace Nexus.Service.Peripherals.Ibp.MiniHub;
 
 public sealed class StubMiniHubPortDiscovery : INp50PortDiscovery
 {

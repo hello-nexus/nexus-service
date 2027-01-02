@@ -61,6 +61,9 @@ public sealed record KrakenModel(
 {
     public bool HasLcd => LcdFormat != KrakenLcdFormat.None;
 
+    /// <summary>False on the X3, which drives only its pump; its radiator fans run off the motherboard (liquidctl kraken3, LHM KrakenV3).</summary>
+    public bool HasFanHeader => ProductId is not (0x2007 or 0x2014);
+
     /// <summary>Bytes in one uncompressed RGBA frame at this model's panel size.</summary>
     public int LcdFrameBytes => LcdWidth * LcdHeight * 4;
 

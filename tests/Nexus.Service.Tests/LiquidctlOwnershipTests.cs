@@ -27,6 +27,7 @@ public class LiquidctlOwnershipTests
     private sealed class Rig
     {
         public bool BridgeActive;
+        public bool DuoPresent;
         public long Now;
         public string List = ListJson;
         public int ListCalls;
@@ -47,7 +48,7 @@ public class LiquidctlOwnershipTests
                         OneCalls.Add(string.Join(' ', LiquidctlOwnership.StatusArgs(e)));
                     return One is not null ? One(e) : "[" + StatusFor(e.Address, e.Description) + "]";
                 },
-                (_, _, _) => true, Store, () => BridgeActive, () => Now);
+                (_, _, _) => true, Store, () => BridgeActive, () => Now, duoPresent: () => DuoPresent);
         }
 
         public string[] Ids()
@@ -109,6 +110,53 @@ public class LiquidctlOwnershipTests
         Assert.Equal(0, r.ListCalls);
         Assert.Equal(1, r.AllCalls);
         Assert.Empty(r.OneCalls);
+    }
+
+    [Fact]
+    public void Duo_has_an_independent_detector_even_when_both_core_detectors_are_excluded()
+    {
+        var rig = new Rig
+        {
+            BridgeActive = true,
+            DuoPresent = true,
+            List = """
+                [{"address":"/dev/hidraw1","vendor_id":6940,"product_id":3158},
+                 {"address":"/dev/hidraw2","description":"USB COMMANDER DUO"},
+                 {"address":"/dev/hidraw3","vendor_id":6940,"product_id":3135,"description":"iCUE Commander Duo"},
+                 {"address":"/dev/hidraw4","description":"Corsair Commander Core"}]
+                """,
+        };
+        Exclude(rig, "Corsair Commander Core", "Corsair Commander Core XT");
+        Assert.Equal(new[] { "liquidctl:dev-hidraw3", "liquidctl:dev-hidraw4" }, rig.Ids());
+        Assert.Equal(0, rig.AllCalls);
+        Exclude(rig, "Corsair Commander Duo");
+        rig.Ids();
+        Assert.Equal(1, rig.AllCalls);
+    }
+
+    [Theory]
+    [InlineData(null, 0x0C56, true)]
+    [InlineData(0x1B1C, null, true)]
+    [InlineData(null, null, true)]
+    [InlineData(null, 0x0C3F, false)]
+    [InlineData(0x1234, null, false)]
+    [InlineData(0x1234, 0x0C56, false)]
+    public void Duo_name_fills_missing_ids_only_when_the_reported_ids_agree(int? vendor, int? product, bool claimed)
+    {
+        var entry = new LiquidctlListEntry("a", vendor, product, "USB COMMANDER DUO");
+        var policy = LiquidctlOwnership.BuildPolicy(true, new[] { "Corsair Commander Core", "Corsair Commander Core XT" });
+        Assert.Equal(claimed, LiquidctlOwnership.IsWithheld(entry, policy));
+        Assert.False(LiquidctlOwnership.IsWithheld(entry, policy with { DuoExcluded = true }));
+    }
+
+    [Fact]
+    public void Excluding_only_the_duo_does_not_release_core_or_xt()
+    {
+        var policy = LiquidctlOwnership.BuildPolicy(true, new[] { "Corsair Commander Duo" });
+        Assert.False(LiquidctlOwnership.IsWithheld(new LiquidctlListEntry("a", 0x1B1C, 0x0C56, ""), policy));
+        Assert.True(LiquidctlOwnership.IsWithheld(new LiquidctlListEntry("b", 0x1B1C, 0x0C1C, ""), policy));
+        Assert.True(LiquidctlOwnership.IsWithheld(new LiquidctlListEntry("c", 0x1B1C, 0x0C2A, ""), policy));
+        Assert.False(LiquidctlOwnership.IsCommanderCoreFamily(new LiquidctlListEntry("d", 0x1B1C, 0x0C3F, "iCUE Commander Duo")));
     }
 
     [Fact]
@@ -220,6 +268,7 @@ public class LiquidctlOwnershipTests
     [InlineData(0x1B1C, 0x0C1C)]
     [InlineData(0x1B1C, 0x0C1D)]
     [InlineData(0x1B1C, 0x0C2A)]
+    [InlineData(0x1B1C, 0x0C56)]
     [InlineData(0x1B1C, 0x0C32)]
     [InlineData(0x1B1C, 0x0C3C)]
     [InlineData(0x1B1C, 0x0C3D)]

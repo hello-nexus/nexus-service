@@ -88,6 +88,7 @@ public sealed class StrimerLightingDeviceProvider :
 
         return new LightingDevice
         {
+            Brand = "Lian Li",
             Id                = zone.Id,
             DeviceKey         = zone.DeviceKey,
             Name              = zone.Name,

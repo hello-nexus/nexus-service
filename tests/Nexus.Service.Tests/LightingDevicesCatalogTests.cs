@@ -35,10 +35,35 @@ public class LightingDevicesCatalogTests
         Assert.Equal("0x0300", hyteKeeb.ProductId);
     }
 
+    [Fact]
+    public void Catalog_ListsLmk100LcdAsNativeScreenOnlyWithoutAffectingMaxE87()
+    {
+        var lmk = Assert.Single(
+            LightingDevicesCatalog.All,
+            d => d.VendorId == "0x3402" && d.ProductId == "0x0C07");
+        Assert.Equal("nexus", lmk.Source);
+        Assert.Equal("iBUYPOWER", lmk.Vendor);
+        Assert.Equal("LMK100", lmk.Model);
+        Assert.Equal("keyboard", lmk.Category);
+        Assert.Equal(new[] { "screen" }, lmk.Capabilities);
+
+        var e87 = Assert.Single(
+            LightingDevicesCatalog.All,
+            d => d.VendorId == "0x38C1" && d.ProductId == "0x0032");
+        Assert.Equal("nexus", e87.Source);
+        Assert.Equal("ZMatrices", e87.Vendor);
+        Assert.Equal("MAX E87", e87.Model);
+        Assert.DoesNotContain((0x3402 << 16) | 0x0C07, LightingDevicesCatalog.OpenRgbUsbIds);
+    }
+
     [Theory]
     // PIDs the extractor must resolve from sibling headers, not the detector file.
     [InlineData("Corsair K70 RGB PRO", "0x1B1C", "0x1BC4")]
     [InlineData("Corsair K70 Core RGB", "0x1B1C", "0x1BFD")]
+    [InlineData("Corsair K70 Core SE RGB", "0x1B1C", "0x2B09")]
+    // Fork-only detector.
+    [InlineData("Corsair Commander Duo", "0x1B1C", "0x0C56")]
+    [InlineData("Designed By GG Ironclad V3", "0x320F", "0x511E")]
     public void Catalog_OpenRgbRowsKeepPidsDefinedInHeaders(string name, string vid, string pid)
     {
         var device = LightingDevicesCatalog.All.SingleOrDefault(
@@ -47,6 +72,16 @@ public class LightingDevicesCatalogTests
         Assert.NotNull(device);
         Assert.Equal(vid, device!.VendorId);
         Assert.Equal(pid, device.ProductId);
+    }
+
+    [Fact]
+    public void Catalog_ListsColorfulArgbOnceAsOpenRgbMotherboard()
+    {
+        var device = Assert.Single(LightingDevicesCatalog.All, d => d.VendorId == "0x2F4C" && d.ProductId == "0x1013");
+
+        Assert.Equal("openrgb", device.Source);
+        Assert.Equal("motherboard", device.Category);
+        Assert.Contains((0x2F4C << 16) | 0x1013, LightingDevicesCatalog.OpenRgbUsbIds);
     }
 
     [Fact]
@@ -101,6 +136,7 @@ public class LightingDevicesCatalogTests
     [InlineData("Corsair", "Katar Pro", "mouse")]
     [InlineData("Corsair", "Katar Pro XT", "mouse")]
     [InlineData("Corsair", "K65 Mini", "keyboard")]
+    [InlineData("Designed By GG", "Ironclad V3", "keyboard")]
     // Runtime-typed controllers: resolved from the device name.
     [InlineData("Corsair", "K70 RGB MK.2", "keyboard")]
     [InlineData("Corsair", "Scimitar RGB", "mouse")]

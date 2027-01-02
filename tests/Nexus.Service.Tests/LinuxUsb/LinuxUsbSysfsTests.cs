@@ -115,6 +115,7 @@ public sealed class LinuxUsbSysfsTests : IDisposable
 
     [Theory]
     [InlineData(0x1CBE, 0xA088, true)]
+    [InlineData(0x1CBE, 0xA092, true)]
     [InlineData(0x1CBE, 0xA034, false)]
     [InlineData(0x0416, 0xA088, false)]
     [InlineData(0x0416, 0x5302, false)]

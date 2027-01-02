@@ -71,7 +71,7 @@ public static class TouchMappingDecision
 
         foreach (var display in snapshot.Displays)
         {
-            var entry = TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath, display.Width, display.Height);
+            var entry = TouchPanelCatalog.MatchDisplay(display);
             if (entry is null) continue;
             matchedPanel = true;
 
@@ -155,7 +155,7 @@ public static class TouchMappingDecision
         var unassociated = new Dictionary<string, bool>(StringComparer.Ordinal);
         foreach (var display in snapshot.Displays)
         {
-            if (TouchPanelCatalog.MatchDisplayFragment(display.MonitorInterfacePath, display.Width, display.Height) is not { } match) continue;
+            if (TouchPanelCatalog.MatchDisplayFragment(display.MonitorInterfacePath, display.Width, display.Height, display.Native) is not { } match) continue;
             var family = match.Entry.Family;
             var identity = family + ":" + match.Fragment;
             if (!displays.TryGetValue(family, out var ids))
@@ -265,6 +265,6 @@ public static class TouchMappingDecision
     /// re-parsing MonitorInterfacePath.
     /// </summary>
     private static bool IsTouchExpected(TouchMapDisplayInfo display) =>
-        TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath, display.Width, display.Height) is not null
-        || KnownPanelDisplays.Match(display.Manufacturer, display.Model, name: null, display.Width, display.Height)?.Touch == true;
+        TouchPanelCatalog.MatchDisplay(display) is not null
+        || KnownPanelDisplays.Match(display.Manufacturer, display.Model, name: null, display.Width, display.Height, display.Native)?.Touch == true;
 }

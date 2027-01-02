@@ -44,8 +44,46 @@ public static class GalleryUserAccess
         return action();
     }
 
+    /// <summary>Test seam replacing <see cref="UserPicturesFolder"/>.</summary>
+    internal static Func<string?>? TestPicturesFolder { get; set; }
+
+    /// <summary>Pictures folder of the thread's user (call inside <see cref="RunAsUser"/>); null when unknown.</summary>
+    public static string? UserPicturesFolder()
+    {
+        if (TestPicturesFolder is { } seam)
+        {
+            return seam();
+        }
+#if WINDOWS
+        if (OperatingSystem.IsWindows())
+        {
+            // Explicit token: a null one may resolve LocalSystem's profile instead of the impersonated user's.
+            using var identity = WindowsIdentity.GetCurrent();
+            var folderId = FolderIdPictures;
+            if (SHGetKnownFolderPath(ref folderId, KfFlagDontVerify, identity.AccessToken.DangerousGetHandle(), out var pathPtr) != 0)
+            {
+                Marshal.FreeCoTaskMem(pathPtr);
+                return null;
+            }
+            try
+            {
+                var path = Marshal.PtrToStringUni(pathPtr);
+                return string.IsNullOrEmpty(path) ? null : path;
+            }
+            finally
+            {
+                Marshal.FreeCoTaskMem(pathPtr);
+            }
+        }
+#endif
+        var fallback = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures, Environment.SpecialFolderOption.DoNotVerify);
+        return string.IsNullOrEmpty(fallback) ? null : fallback;
+    }
+
 #if WINDOWS
     private const int TokenUserClass = 1;
+    private const uint KfFlagDontVerify = 0x00004000;
+    private static readonly Guid FolderIdPictures = new("33E28130-4E1E-4676-835A-98395C3BC3BB");
 
     private static T RunAsWindowsUser<T>(string? ownerUserId, int? sessionId, Func<T> action)
     {
@@ -185,6 +223,9 @@ public static class GalleryUserAccess
         public IntPtr pWinStationName;
         public int State;
     }
+
+    [DllImport("shell32.dll")]
+    private static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
 
     [DllImport("kernel32.dll")]
     private static extern uint WTSGetActiveConsoleSessionId();

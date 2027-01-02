@@ -5,9 +5,12 @@ using Nexus.Service.Cooling;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Lifecycle;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Lighting;
+using Nexus.Service.Lighting.Zones;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Peripherals.Hyte.SmartHub;
+using Nexus.Service.Persistence;
 using Xunit;
 
 namespace Nexus.Service.Tests.Hyte;
@@ -68,6 +71,57 @@ public class HubWorkerPillarGateTests
     // Set RGB control mode is sub 0x03, set fan control mode sub 0x05.
     private static bool Sent(RecordingTransport t, byte sub) =>
         t.Writes.Any(w => w.Length >= 3 && w[1] == MiniHubControl && w[2] == sub);
+
+    [Theory]
+    [InlineData(1, 32)]
+    [InlineData(4, 90)]
+    public void MiniHub_resize_rebuilds_the_live_frame_once(int port, int count)
+    {
+        var store = Store(decided: true);
+        using var hub = new MiniHubHub(new OnePort(), _ => new RecordingTransport());
+        Assert.True(hub.EnsureConnected());
+        var provider = new MiniHubLightingDeviceProvider(hub, store, new Np50IdentifyTracker());
+        var id = $"{hub.DeviceId}:port{port}";
+        var frames = provider.BuildFrames(0);
+        var updates = 0;
+        provider.DevicesChanged += () =>
+        {
+            frames = provider.BuildFrames(0);
+            updates++;
+        };
+
+        provider.SetZoneLedCount(id, frames.Single(f => f.Id == id).LedCount);
+        provider.SetZoneLedCount("minihub:OTHER:port1", 32);
+        provider.SetZoneLedCount(id, count);
+        Assert.Equal(count, frames.Single(f => f.Id == id).LedCount);
+        provider.SetZoneLedCount(id, count);
+        provider.SetZoneLedCount(id, -1);
+        provider.SetZoneLedCount(id, int.MaxValue);
+        Assert.Equal(count, store.Load().Devices.ZoneLedCounts[id]);
+        Assert.Equal(1, updates);
+    }
+
+    [Fact]
+    public void MiniHub_replacing_a_chain_with_the_same_count_rebuilds_the_port()
+    {
+        var store = Store(decided: true);
+        using var hub = new MiniHubHub(new OnePort(), _ => new RecordingTransport());
+        Assert.True(hub.EnsureConnected());
+        var provider = new MiniHubLightingDeviceProvider(hub, store, new Np50IdentifyTracker());
+        var id = $"{hub.DeviceId}:port3";
+        var key = ZoneResolution.ChainKey(id, 0);
+        store.Update(s =>
+        {
+            s.Devices.ZoneLedCounts[id] = 32;
+            s.Devices.PortChains[key] = new() { new ChainEntry { Key = "strip", LedCount = 32 } };
+        });
+        var refreshed = false;
+        provider.DevicesChanged += () => refreshed = !store.Load().Devices.PortChains.ContainsKey(key);
+
+        provider.SetZoneLedCount(id, 32);
+
+        Assert.True(refreshed);
+    }
 
     [Fact]
     public void MiniHub_Undecided_AssertsNeitherControlMode()

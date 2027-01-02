@@ -4,6 +4,16 @@ namespace Nexus.Service.Tests;
 
 public class ServiceLaunchIntentTests
 {
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    public void TakesSingleInstanceMutex_OnlyOnWindowsOutsideTheTestHost(bool isWindows, bool testHost, bool expected)
+    {
+        Assert.Equal(expected, ServiceLaunchIntent.TakesSingleInstanceMutex(isWindows, testHost));
+    }
+
     [Fact]
     public void ResolveServiceUrl_DefaultsWhenNoArgs()
     {

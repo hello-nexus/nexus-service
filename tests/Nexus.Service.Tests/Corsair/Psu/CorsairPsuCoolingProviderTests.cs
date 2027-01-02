@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Nexus.Service.Cooling;
-using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Ibp.MiniHub;
 using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Plugins;
 using Nexus.Service.Peripherals.Corsair.Psu;
@@ -54,6 +54,16 @@ public class CorsairPsuCoolingProviderTests
         var now = start;
         IReadOnlyList<PsuTemperature> Read() => temp?.Invoke() is { } t ? new[] { new PsuTemperature("PSU VRM", t) } : Array.Empty<PsuTemperature>();
         return new CorsairPsuCoolingProvider(psu, ready ?? (() => true), () => now += 20_000, Read, gateWaitMs);
+    }
+
+    [Fact]
+    public void Its_fan_stays_out_of_the_sensor_list_because_LHM_lists_it_under_PSU()
+    {
+        var provider = Make(new FakePsu());
+        var fan = Assert.Single(provider.GetFanChannels());
+
+        Assert.True(((IFanSensorOmissions)provider).OmitsFanSensor(fan));
+        Assert.Empty(((IFanControlProvider)provider).GetDeviceCoolingChannels().Fans);
     }
 
     private sealed class NoPorts : INp50PortDiscovery

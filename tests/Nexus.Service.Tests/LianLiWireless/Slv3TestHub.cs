@@ -11,6 +11,13 @@ namespace Nexus.Service.Tests.LianLiWireless;
 /// </summary>
 internal static class Slv3TestHub
 {
+    /// <summary>Spends air as real sends do: booked and written.</summary>
+    internal static void FillAir(Slv3Hub hub, int payloads)
+    {
+        hub.TxBudget.Add(payloads);
+        for (var i = 0; i < payloads; i++) hub.TxBudget.NoteWrite();
+    }
+
     public static (Slv3Hub Hub, FakeSlv3Network Net, FakeTxTransport Tx) CreateConnected(Func<long>? nowMs = null)
     {
         var net = new FakeSlv3Network();

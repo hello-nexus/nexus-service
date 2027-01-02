@@ -28,6 +28,8 @@ internal sealed class UmbraDeviceFake : IHidDevice
 
     public bool BootMemory { get; set; } = true;
     public bool SelfCheck { get; set; } = true;
+    public byte[]? InfoReplyOverride { get; set; }
+    public byte[]? PortReplyOverride { get; set; }
 
     // Frames written, without the leading zero report id.
     public List<byte[]> Writes { get; } = new();
@@ -87,10 +89,10 @@ internal sealed class UmbraDeviceFake : IHidDevice
         switch (frame[4])
         {
             case UmbraProtocol.CmdInfo:
-                Enqueue(InfoReply(BootMemory, SelfCheck, ModelCode));
+                Enqueue(InfoReplyOverride ?? InfoReply(BootMemory, SelfCheck, ModelCode));
                 break;
             case UmbraProtocol.CmdReadPorts:
-                Enqueue(PortReply(Ports));
+                Enqueue(PortReplyOverride ?? PortReply(Ports));
                 break;
             case UmbraProtocol.CmdWritePort:
                 Ports[frame[5]][frame[6]] = frame[7];

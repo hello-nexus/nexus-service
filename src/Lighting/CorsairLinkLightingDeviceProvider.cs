@@ -123,6 +123,7 @@ public sealed class CorsairLinkLightingDeviceProvider :
         layouts.TryGetValue(zone.Id, out var layout);
         return new LightingDevice
         {
+            Brand = "Corsair",
             Id = zone.Id,
             DeviceKey = zone.DeviceKey,
             Name = zone.Name,

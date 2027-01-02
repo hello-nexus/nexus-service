@@ -162,7 +162,7 @@ public static class SensorSnapshotResolver
     /// <summary>
     /// Fan probes were stored under "cooler" (with their id, or the old "iCUE LINK QX RGB probe (...)" name)
     /// before they had a category of their own. A saved cooler key that names one resolves through the fan
-    /// sensors; no data migration. Mirrors nexus-web's resolveSensor alias.
+    /// probes; no data migration. Fan speed rows never take a cooler key. Mirrors nexus-web's resolveSensor alias.
     /// </summary>
     private static IReadOnlyList<HardwareSensor> ListFor(
         ISensorProvider sensors, ref string category, ref string sensorId, SensorSnapshotSources sources)
@@ -171,16 +171,29 @@ public static class SensorSnapshotResolver
         {
             var extras = Extras(sensors, sources);
             sources = sources with { Extras = extras };
-            var fans = FlattenComponents(extras.FanSensors);
+            var probes = FanProbes(extras.FanSensors);
             var current = LegacyFanProbeName(sensorId);
-            if (FindById(fans, sensorId) is not null || FindByName(fans, current) is not null)
+            if (FindById(probes, sensorId) is not null || FindByName(probes, current) is not null)
             {
                 category = "fanSensors";
                 sensorId = current;
-                return fans;
+                return probes;
             }
         }
         return GetCategorySensors(sensors, category, sources);
+    }
+
+    private static List<HardwareSensor> FanProbes(List<HardwareComponent> fanSensors)
+    {
+        var probes = new List<HardwareSensor>();
+        foreach (var component in fanSensors)
+        {
+            foreach (var s in component.Sensors)
+            {
+                if (s.Type == "Temperature") probes.Add(s);
+            }
+        }
+        return probes;
     }
 
     /// <summary>The name an iCUE LINK QX probe carried before it was a fan sensor, mapped to its current one; any other text unchanged.</summary>

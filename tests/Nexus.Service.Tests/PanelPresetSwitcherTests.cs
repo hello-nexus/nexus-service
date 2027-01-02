@@ -115,8 +115,8 @@ public sealed class PanelPresetSwitcherTests : IDisposable
     [Fact]
     public void With_no_preset_loaded_the_live_personalization_is_never_replaced()
     {
-        var (panel, desk, _) = Seed(bind: true);
-        _registry.DeletePreset(panel, desk);
+        var (panel, _, _) = Seed(bind: true);
+        _store.Update(s => s.PanelDevices[panel].ActivePresetId = null);
 
         Focus("chrome");
 

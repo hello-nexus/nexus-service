@@ -284,7 +284,7 @@ public sealed class DeckTemplatesRoutesTests : IClassFixture<DeckTemplatesHostFa
     }
 
     [Fact]
-    public async Task Import_PrivilegedWithoutFlag_Returns403_ThenSucceedsWithFlag()
+    public async Task Import_PrivilegedOnAsk_Returns403_ThenSucceedsWithFlag()
     {
         var (factory, client) = Boot();
         using (factory)
@@ -298,7 +298,7 @@ public sealed class DeckTemplatesRoutesTests : IClassFixture<DeckTemplatesHostFa
             var zipBytes = await exportRes.Content.ReadAsByteArrayAsync();
             await client.DeleteAsync($"/deck/presets/{id}");
 
-            var blocked = await client.PostAsync("/deck/presets/import", new ByteArrayContent(zipBytes)
+            var blocked = await client.PostAsync("/deck/presets/import?privileged=ask", new ByteArrayContent(zipBytes)
             {
                 Headers = { ContentType = new MediaTypeHeaderValue("application/zip") },
             });

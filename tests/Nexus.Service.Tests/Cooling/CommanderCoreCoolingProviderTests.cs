@@ -1,6 +1,8 @@
 using Nexus.Service.Cooling;
 using Nexus.Service.Lighting.Rgb;
 using Nexus.Service.Models.Cooling;
+using Nexus.Service.Models.Sensors;
+using Nexus.Service.Monitoring;
 
 namespace Nexus.Service.Tests.Cooling;
 
@@ -40,9 +42,9 @@ public class CommanderCoreCoolingProviderTests
         public DateTime Now { get; set; } = new DateTime(2026, 10, 22, 12, 0, 0, DateTimeKind.Utc);
         public CommanderCoreCoolingProvider Provider { get; }
 
-        public Rig(int address = 3)
+        public Rig(int address = 3, string name = "Corsair Commander Core")
         {
-            Source.Listed.Add(new CommanderCoreCoolingProvider.Endpoint("openrgb-l-HID__a", "Corsair Commander Core", address));
+            Source.Listed.Add(new CommanderCoreCoolingProvider.Endpoint("openrgb-l-HID__a", name, address));
             Provider = new CommanderCoreCoolingProvider(Source, Transport, config: null, now: () => Now);
         }
 
@@ -101,6 +103,94 @@ public class CommanderCoreCoolingProviderTests
         Assert.Equal(new[] { "Fan 1", "Fan 2", "Fan 3", "Fan 4" }, channels.Select(c => c.Name));
         Assert.All(channels, c => Assert.Equal(FanKinds.Fan, c.Kind));
         Assert.Equal("Temperature probe 1", rig.Provider.GetTemperatureSources().Single().Name);
+    }
+
+    [Fact]
+    public async Task Standalone_duo_probes_reach_widgets_and_curves_without_any_fans()
+    {
+        var rig = new Rig(name: "Corsair Commander Duo");
+        // SDK projection of the Duo's first probe pair and zero RPMs, with no connected fans.
+        var body = Convert.FromHexString("0101560C000002000000FF000000FF02012D01011401");
+        Assert.True(NexusCoolingProtocol.TryParseStatus(body, out var status));
+        rig.Transport.Status = status;
+        await rig.Poll();
+
+        var sources = rig.Provider.GetTemperatureSources();
+        Assert.Equal(new[] { "Temperature probe 1", "Temperature probe 2" }, sources.Select(s => s.Name));
+        Assert.Equal(new[] { 30.1f, 27.6f }, sources.Select(s => s.Value));
+        Assert.EndsWith(":t0", sources[0].Id);
+        Assert.EndsWith(":t1", sources[1].Id);
+        var extras = new SensorExtras();
+        HubCoolerSensors.Merge(extras, rig.Provider);
+        var cooler = Assert.Single(extras.Coolers);
+        Assert.Equal("Corsair Commander Duo", cooler.Name);
+        Assert.Equal(sources.Select(s => s.Id), cooler.Sensors.Select(s => s.Id));
+        Assert.All(cooler.Sensors, sensor =>
+        {
+            Assert.Equal("Temperature", sensor.Type);
+            Assert.Equal("°C", sensor.Units);
+            Assert.Equal(sensor.Value, rig.Provider.ReadTemperature(sensor.Id));
+        });
+        Assert.Empty(rig.Provider.GetFanChannels());
+        Assert.Empty(rig.Transport.Writes);
+
+        body[16] = 0;
+        Assert.True(NexusCoolingProtocol.TryParseStatus(body, out status));
+        rig.Transport.Status = status;
+        rig.Source.Listed[0] = rig.Source.Listed[0] with { Address = 8 };
+        await rig.Poll();
+        Assert.Null(rig.Provider.ReadTemperature(sources[0].Id));
+        Assert.Equal(sources[1].Id, Assert.Single(rig.Provider.GetTemperatureSources()).Id);
+        rig.Now += TimeSpan.FromSeconds(6);
+        Assert.Null(rig.Provider.ReadTemperature(sources[1].Id));
+        Assert.Empty(rig.Provider.GetTemperatureSources());
+    }
+
+    [Fact]
+    public async Task Both_duo_ports_use_fan_defaults_limits_and_shutdown_duties()
+    {
+        var rig = new Rig(name: "Corsair Commander Duo");
+        rig.Transport.Status = new CommanderCoreStatus(true, 0x0C56, 0,
+            new CommanderCoreChannel[] { new(true, 821, null), new(true, 0, null) }, Array.Empty<CommanderCoreTemperature>());
+        await rig.Poll();
+        var channels = rig.Provider.GetFanChannels();
+        Assert.Equal(new[] { "Fan 1", "Fan 2" }, channels.Select(c => c.Name));
+        Assert.Equal(new[] { "Fan port 1", "Fan port 2" }, channels.Select(c => c.PortLabel));
+        Assert.Equal(new[] { 821, 0 }, channels.Select(c => c.Rpm));
+        Assert.All(channels, c =>
+        {
+            Assert.Equal(FanKinds.Fan, c.Kind);
+            Assert.Null(c.MinDuty);
+            Assert.Equal(50, c.DutyPercent);
+        });
+        Assert.All(Assert.Single(rig.Provider.GetAll()).Devices, d => Assert.Equal("Fan", d.Type));
+        Assert.Empty(rig.Transport.Writes);
+        rig.Provider.DriveFanSpeed(channels[1].Id, 65);
+        await rig.Poll();
+        Assert.Equal(new[] { (0, 50), (1, 65) }, Assert.Single(rig.Transport.Writes).Table);
+        Assert.Equal(21, rig.Provider.SetFanSpeed(channels[0].Id, 21));
+        await rig.Poll();
+        Assert.Equal(new[] { (0, 21), (1, 65) }, rig.Transport.Writes[^1].Table);
+        await Task.Run(() => rig.Provider.HandBackForShutdown(TimeSpan.FromSeconds(2)));
+        Assert.Equal(new[] { (0, ShutdownHandBack.SafeFanDuty), (1, ShutdownHandBack.SafeFanDuty) }, rig.Transport.Writes[^1].Table);
+    }
+
+    [Theory]
+    [InlineData(0x0C1C)]
+    [InlineData(0x0C32)]
+    [InlineData(0x0C1D)]
+    [InlineData(0x0C3C)]
+    [InlineData(0x0C3D)]
+    [InlineData(0x0C3E)]
+    public async Task Every_pump_equipped_core_keeps_its_coolant_probe_and_pump_floor(int pid)
+    {
+        var rig = new Rig();
+        rig.Transport.Status = Aio(pid);
+        await rig.Poll();
+        var pump = rig.Provider.GetFanChannels()[0];
+        Assert.Equal(FanKinds.Pump, pump.Kind);
+        Assert.Equal(50, rig.Provider.SetFanSpeed(pump.Id, 15));
+        Assert.Equal("Coolant temperature", Assert.Single(rig.Provider.GetTemperatureSources()).Name);
     }
 
     [Fact]
@@ -722,10 +812,14 @@ public class CommanderCoreCoolingProviderTests
     [Theory]
     [InlineData("Corsair Commander Core", true)]
     [InlineData("Corsair Commander Core XT", true)]
+    [InlineData("Corsair Commander Duo", true)]
+    [InlineData("iCUE Commander Duo", false)]
+    [InlineData("Corsair Commander Duo (LINK)", false)]
     [InlineData("Corsair iCUE LINK System Hub", false)]
     [InlineData("Corsair Lighting Node Pro", false)]
     public void Matches_the_controllers_the_fork_driver_names(string name, bool expected)
     {
         Assert.Equal(expected, CommanderCoreCoolingProvider.IsCommanderCoreName(name));
+        Assert.Equal(name == "Corsair Commander Duo", CommanderCoreCoolingProvider.IsCommanderCoreName(name, includeCore: false));
     }
 }

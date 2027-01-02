@@ -241,6 +241,7 @@ public sealed class SmartHubLightingDeviceProvider :
         layouts.TryGetValue(id, out var layout);
         return new LightingDevice
         {
+            Brand = "HYTE",
             Id = id,
             // The port's own name when it is whole; the product's name once a
             // chain owns it. Both already read as "Smart Hub - ...".

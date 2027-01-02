@@ -52,6 +52,8 @@ public sealed class RawDisplayInfo
     public string AdapterName { get; set; } = "";
     /// <summary>EDID-derived hardware identity that survives a changed <see cref="Id"/>; null when unreadable.</summary>
     public DisplayFingerprint? Fingerprint { get; set; }
+    /// <summary>What the display states about itself; null when the platform cannot tell.</summary>
+    public Nexus.Service.Platform.Displays.DisplayNativeFacts? Native { get; set; }
 }
 
 /// <summary>
@@ -119,6 +121,9 @@ public sealed class DisplayTopologyEntryDto
     /// <summary>Server-side only: lets a promote record the fingerprint at once instead of waiting for a relink scan.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public DisplayFingerprint? Fingerprint { get; set; }
+    /// <summary>Server-side only: tells displays sharing one EDID id apart.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Nexus.Service.Platform.Displays.DisplayNativeFacts? Native { get; set; }
 }
 
 public sealed class DisplayTopologyResponse

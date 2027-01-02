@@ -100,6 +100,7 @@ public sealed class CnvsLightingDeviceProvider :
         layouts.TryGetValue(id, out var layout);
         return new LightingDevice
         {
+            Brand = "HYTE",
             Id = id, DeviceKey = deviceKey, Name = name, Type = "ledstrip", IconType = "mousemat",
             LedsOn = isOn, Brightness = brightness, Hue = hue, Saturation = saturation,
             LedCount = firmwareLedCount,
@@ -272,7 +273,7 @@ public sealed class CnvsLightingDeviceProvider :
     }
 
     /// <summary>Default canvas placement for the CNVS mat. Placed below the
-    /// MiniHub row so the three HYTE-device families coexist on a typical
+    /// MiniHub row so the three device families coexist on a typical
     /// canvas. User can drag and persist.</summary>
     private static (float x, float y, float w, float h) DefaultCnvsLayout()
     {

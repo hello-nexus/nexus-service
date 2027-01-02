@@ -560,10 +560,14 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         }
     }
 
-    public async Task<bool> SetSettingsAsync(string key, string valueJson, CancellationToken ct = default)
+    public Task<bool> SetSettingsAsync(string key, string valueJson, CancellationToken ct = default)
+        => SetSettingsAsync(key, valueJson, static () => true, ct);
+
+    public async Task<bool> SetSettingsAsync(string key, string valueJson, Func<bool> stillValid, CancellationToken ct = default)
     {
+        // The session first: it belongs to one daemon, so a check made after it covers whatever is sent on it.
         var session = Volatile.Read(ref _session);
-        if (session is null || session.Closed || !session.LocalClient)
+        if (session is null || session.Closed || !session.LocalClient || !stillValid())
         {
             return false;
         }

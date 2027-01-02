@@ -158,6 +158,7 @@ public sealed class DisplayTopologyService : IDisposable
                 AssignedPanelDeviceId = devicePanel?.PanelDeviceId ?? assigned?.Id,
                 AssignedPanelName = devicePanel?.Name ?? assigned?.DisplayName,
                 Fingerprint = info.Fingerprint,
+                Native = info.Native,
             });
         }
         return response;
@@ -371,7 +372,7 @@ public sealed class DisplayTopologyService : IDisposable
             foreach (var info in raw)
             {
                 if (IsY70Display(info.RawHardwareId)) continue;
-                attached.Add(new RelinkDisplay(info.Id, info.Fingerprint, info.IsPrimary, info.ResolutionWidth, info.ResolutionHeight));
+                attached.Add(new RelinkDisplay(info.Id, info.Fingerprint, info.IsPrimary, info.ResolutionWidth, info.ResolutionHeight, info.Native));
             }
             var (applied, pending) = _panelRegistry.ReconcileDisplayFingerprints(attached);
             if (applied.Count > 0)
@@ -399,12 +400,13 @@ public sealed class DisplayTopologyService : IDisposable
     public event Action? PrimaryDisplayChanged;
 
     /// <summary>
-    /// Re-derives promote-time capabilities for every enabled display-bound
-    /// record from the current OS facts. Promote stamps them once and the
-    /// kiosk never self-reports, so rotation, scaling changes, and newly
-    /// curated KnownPanelDisplays facts (dpi/family) would otherwise stay
-    /// stale forever. Writes only when something differs. Best-effort: a
-    /// store fault must not fail the topology read it rides on.
+    /// Re-derives promote-time capabilities for every hosted display-bound
+    /// record, and for one of no known kind on a display that is a Meridian,
+    /// from the current OS facts. Promote stamps them once and the kiosk never
+    /// self-reports, so rotation, scaling changes, and newly curated
+    /// KnownPanelDisplays facts (dpi/family) would otherwise stay stale
+    /// forever. Writes only when something differs. Best-effort: a store fault
+    /// must not fail the topology read it rides on.
     /// </summary>
     private void SyncPromotedPanelCapabilities(IReadOnlyList<RawDisplayInfo> raw)
     {
@@ -414,14 +416,22 @@ public sealed class DisplayTopologyService : IDisposable
             foreach (var info in raw)
             {
                 var record = _panelRegistry.FindByDisplayId(info.Id);
-                if (record is null || !PanelHosting.IsOn(record)) continue;
+                if (record is null) continue;
+                // A record waiting to follow its monitor keeps its kind, or the move it waits for is no longer planned.
+                if (_panelRegistry.RelinkPending(record.Id)) continue;
                 if (record.Capabilities?.Surface is { } surface && surface != PanelSurfaces.Monitor) continue;
+                var shared = KnownPanelDisplays.HasMeridianEdidId(info.Manufacturer, info.Model);
+                // A failed EDID read must not take a record's kind away.
+                if (shared && !KnownPanelDisplays.MeridianKindKnown(info.Native)) continue;
+                var dueFamily = shared && _panelRegistry.SettleSharedDisplayKind(info.Id, KnownPanelDisplays.IsMeridianPanel(info.Native));
+                if (!PanelHosting.IsOn(record) && !dueFamily) continue;
                 var caps = BuildPromotedCapabilities(
                     info.Manufacturer, info.Model, info.Name,
                     info.ResolutionWidth, info.ResolutionHeight,
                     info.Scale, info.IsTouch, info.Orientation,
                     // A failed EDID read must not drop the grid to the default density.
-                    EffectiveDpi(info) ?? record.Capabilities?.Dpi);
+                    EffectiveDpi(info) ?? record.Capabilities?.Dpi,
+                    info.Native);
                 // Grid is kiosk-reported on self-registered panels; carry any
                 // stored value so the rebuild never clears it.
                 caps.Grid = record.Capabilities?.Grid;
@@ -451,10 +461,11 @@ public sealed class DisplayTopologyService : IDisposable
         double? scaleFactor,
         bool isTouch,
         string? orientation,
-        double? measuredDpi)
+        double? measuredDpi,
+        DisplayNativeFacts? native = null)
     {
         var scale = scaleFactor is > 0 ? scaleFactor.Value : 1.0;
-        var known = KnownPanelDisplays.Match(manufacturer, model, name, resolutionWidth, resolutionHeight);
+        var known = KnownPanelDisplays.Match(manufacturer, model, name, resolutionWidth, resolutionHeight, native);
         return new PanelDeviceCapabilities
         {
             Surface = PanelSurfaces.Monitor,
@@ -463,7 +474,11 @@ public sealed class DisplayTopologyService : IDisposable
             // a curated known display asserts touch - the association is
             // unreliable and misses some panels (e.g. the Xeneon Edge, a touch
             // strip). Plain monitors with neither behave like the Q-series.
-            Touch = isTouch || (known?.Touch ?? false),
+            // Null is unknown: the display carries the Meridian's EDID id without
+            // matching one (the LMK100's monitor, not cataloged).
+            Touch = isTouch || known?.Touch == true ? true
+                : known is null && KnownPanelDisplays.HasMeridianEdidId(manufacturer, model) ? null
+                : false,
             Orientation = string.IsNullOrEmpty(orientation) ? null : orientation,
             CssWidth = (int)Math.Round(resolutionWidth / scale),
             CssHeight = (int)Math.Round(resolutionHeight / scale),

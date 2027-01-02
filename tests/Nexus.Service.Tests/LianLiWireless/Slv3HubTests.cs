@@ -2087,6 +2087,7 @@ public partial class Slv3HubTests
     public void SetPortDuty_null_restores_mobo_sync()
     {
         var (hub, net, tx, _) = CreateConnectedHub();
+        net.HeaderPercent = 40;
         net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 1 });
         Assert.True(hub.DriveTick());
         Assert.True(hub.SetPortDuty(Convert.ToHexString(FanMac), 0, 80));
@@ -2966,26 +2967,197 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public async Task A_priority_window_upload_gets_its_late_passes_when_the_air_budget_is_spent()
+    public async Task A_lone_media_chain_at_its_planned_cadence_sends_every_pass_without_waiting()
     {
-        var (hub, net, _, _, _, _) = CreateClockedHubCountingRxOpens();
+        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        var frames = new byte[30 * 96 * 3];
+        new Random(7).NextBytes(frames);
+        hub.TxBudget.TakeStats();
+
+        // The Y70 Strimer chain's window size; a 60-frame window of it is over the firmware cap, so the writer uploads half the frames.
+        var probe = await hub.SendRgbWindowResultAsync(mac, frames, 96, 30, 106, 100);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, probe);
+        var plan = Nexus.Service.Lighting.Slv3LightingFrameWriter.WindowPlan(new[] { hub.WindowCompressedBytes(mac) / 30.0 });
+        Assert.Equal((60, true), (plan.Frames, plan.LatePasses));
+        clock.AdvanceMs(Slv3TxBudget.WindowMs + 1);
+        hub.TakeLatePassCounts(mac);
+        hub.TxBudget.TakeStats();
+
+        // Late-pass gaps on the hub clock too, so a busy machine does not stretch them.
+        hub.TxBudget.Wait = async (signal, ms) =>
+        {
+            for (var due = hub.NowMs + ms; hub.NowMs < due && signal is not { IsCompleted: true };) await Task.Delay(1);
+        };
+        var cycleMs = (int)Math.Ceiling(plan.CycleMs / 20) * 20;
+        var uploads = new List<Task<Slv3Hub.WindowUploadResult>>();
+        var peak = 0;
+        for (var t = 0; t < 4 * cycleMs; t += 20)
+        {
+            if (t % cycleMs == 0)
+            {
+                uploads.Add(hub.SendRgbWindowResultAsync(mac, frames, 96, 30, 106, 100));
+            }
+            peak = Math.Max(peak, hub.RecentAirSends());
+            clock.AdvanceMs(20);
+            await Task.Delay(5);
+        }
+        var results = await Task.WhenAll(uploads);
+
+        Assert.True(results.All(r => r == Slv3Hub.WindowUploadResult.Sent), string.Join(',', results));
+        var stats = hub.TxBudget.TakeStats();
+        Assert.Equal(0, stats.WaitMaxMs);
+        Assert.Equal(0, stats.TimedOut);
+        Assert.Equal((uploads.Count, 0), hub.TakeLatePassCounts(mac));
+        Assert.True(peak <= Slv3TxBudget.PayloadsPerSecond, $"air peaked at {peak}");
+    }
+
+    [Fact]
+    public async Task A_recovery_window_upload_waits_for_spent_air_instead_of_going_over_the_budget()
+    {
+        var (hub, net, _, _, _, clock) = CreateClockedHubCountingRxOpens();
         net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
         Assert.True(hub.DriveTick());
         var frames = new byte[30 * 40 * 3];
         new Random(7).NextBytes(frames);
         var mac = Convert.ToHexString(FanMac);
+        Slv3TestHub.FillAir(hub, Slv3TxBudget.PayloadsPerSecond - 10);
 
-        // The clock stands still, so the booked late passes pile up until one is skipped.
-        var skipped = false;
-        for (var i = 0; i < 60 && !skipped; i++)
+        var (peak, result) = await RunWithTickingClock(hub, clock, () => hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100, priority: Slv3UploadPriority.Recovery));
+
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, result);
+        Assert.True(peak <= Slv3TxBudget.PayloadsPerSecond, $"air peaked at {peak}");
+        Assert.True(hub.TxBudget.TakeStats().RecoveryWaitMaxMs > 0);
+    }
+
+    [Fact]
+    public async Task Seven_chains_recovering_at_once_queue_for_the_air_and_all_land_within_the_budget()
+    {
+        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
+        var macs = Enumerable.Range(0, 7).Select(i => Convert.FromHexString($"1122334455{0x60 + i:X2}")).ToArray();
+        foreach (var m in macs) net.Fans.Add(new SimulatedFan { Mac = m, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var frames = new byte[30 * 120 * 3];
+        new Random(7).NextBytes(frames);
+        tx.SentFrames.Clear();
+
+        var (peak, results) = await RunWithTickingClock(hub, clock, () => Task.WhenAll(macs.Select(m =>
+            Task.Run(() => hub.SendRgbWindowResultAsync(Convert.ToHexString(m), frames, 120, 30, 53, 100, priority: Slv3UploadPriority.Recovery)))));
+
+        Assert.All(results, r => Assert.Equal(Slv3Hub.WindowUploadResult.Sent, r));
+        Assert.True(peak <= Slv3TxBudget.PayloadsPerSecond, $"air peaked at {peak}");
+        var stats = hub.TxBudget.TakeStats();
+        Assert.True(stats.AirMax <= Slv3TxBudget.PayloadsPerSecond, $"budget saw {stats.AirMax}");
+        Assert.Equal(0, stats.TimedOut);
+        Assert.True(stats.QueuedMax > 1);
+        Assert.DoesNotContain(macs, m => hub.TxBudget.QueuedFor(Convert.ToHexString(m)));
+    }
+
+    [Fact]
+    public async Task A_recovery_upload_is_sent_before_a_regular_one_that_queued_first()
+    {
+        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        net.Fans.Add(new SimulatedFan { Mac = SecondFanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var frames = new byte[30 * 40 * 3];
+        new Random(7).NextBytes(frames);
+        Slv3TestHub.FillAir(hub, Slv3TxBudget.PayloadsPerSecond);
+        tx.SentFrames.Clear();
+
+        var regular = Task.Run(() => hub.SendRgbWindowResultAsync(Convert.ToHexString(FanMac), frames, 40, 30, 53, 100));
+        await WaitUntil(() => hub.TxBudget.QueuedFor(Convert.ToHexString(FanMac)));
+        var recovery = Task.Run(() => hub.SendRgbWindowResultAsync(Convert.ToHexString(SecondFanMac), frames, 40, 30, 53, 100, priority: Slv3UploadPriority.Recovery));
+        await WaitUntil(() => hub.TxBudget.QueuedFor(Convert.ToHexString(SecondFanMac)));
+        Assert.Equal(0, hub.UploadsInFlight);
+
+        clock.AdvanceMs(Slv3TxBudget.WindowMs + 1);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await recovery);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await regular);
+        var firstHeader = tx.SentFrames.First(f => f.Length >= 12 && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfRgbSync);
+        Assert.True(firstHeader.AsSpan(6, 6).SequenceEqual(SecondFanMac));
+    }
+
+    [Fact]
+    public async Task An_upload_not_admitted_by_its_deadline_sends_nothing_and_frees_the_queue()
+    {
+        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        var frames = new byte[30 * 40 * 3];
+        new Random(7).NextBytes(frames);
+        Slv3TestHub.FillAir(hub, Slv3TxBudget.PayloadsPerSecond);
+        tx.SentFrames.Clear();
+
+        Assert.Equal(Slv3Hub.WindowUploadResult.NotAdmitted, await hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100, maxQueueMs: 100));
+        Assert.DoesNotContain(tx.SentFrames, f => f.Length >= 6 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfRgbSync);
+        Assert.False(hub.TxBudget.QueuedFor(mac));
+        Assert.Equal(0, hub.UploadsInFlight);
+        Assert.Equal(1, hub.TxBudget.TakeStats().TimedOut);
+
+        clock.AdvanceMs(Slv3TxBudget.WindowMs + 1);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100));
+    }
+
+    [Fact]
+    public void A_live_frame_and_a_one_shot_frame_wait_while_the_air_is_spent_and_the_one_shot_frame_goes_first()
+    {
+        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        var leds = new RgbColor[40];
+        Slv3TestHub.FillAir(hub, Slv3TxBudget.PayloadsPerSecond);
+        tx.SentFrames.Clear();
+
+        Assert.False(hub.SendRgbFrame(mac, leds, 100, 53, out _, yieldToUploads: true));
+        Assert.False(hub.SendRgbFrame(mac, leds, 100, 53, out _));
+        Assert.Empty(tx.SentFrames);
+        Assert.True(hub.TxBudget.HasClaim(mac));
+        Assert.Equal(1, hub.TxBudget.TakeStats().FramesHeld);
+
+        clock.AdvanceMs(Slv3TxBudget.WindowMs + 1);
+        Assert.True(hub.SendRgbFrame(mac, leds, 100, 53, out _));
+        Assert.False(hub.TxBudget.HasClaim(mac));
+    }
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        for (var i = 0; i < 500 && !condition(); i++)
         {
-            Assert.True(await hub.SendRgbWindowAsync(mac, frames, 40, 30, 53, 100));
-            skipped = hub.TakeLatePassCounts(mac).Skipped > 0;
+            await Task.Delay(10);
         }
-        Assert.True(skipped);
+        Assert.True(condition());
+    }
 
-        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100, priorityLatePasses: true));
-        Assert.Equal((1, 0), hub.TakeLatePassCounts(mac));
+    // The simulated clock runs 20 ms per 10 ms of real wait, so payloads age out of the budget's second while uploads queue.
+    private static async Task<(int Peak, T Result)> RunWithTickingClock<T>(Slv3Hub hub, ManualClock clock, Func<Task<T>> run)
+    {
+        using var stop = new CancellationTokenSource();
+        var ticker = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                await Task.Delay(10);
+                clock.AdvanceMs(20);
+            }
+        });
+        var peak = 0;
+        var sampler = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                peak = Math.Max(peak, hub.RecentAirSends());
+                await Task.Delay(2);
+            }
+        });
+        var result = await run();
+        stop.Cancel();
+        await Task.WhenAll(ticker, sampler);
+        return (peak, result);
     }
 
     [Fact]
@@ -3790,6 +3962,518 @@ public partial class Slv3HubTests
         Assert.True(hub.DriveTick());
         Assert.True(hub.DriveTick());
         Assert.Equal(settled + 3, CountBindFrames(tx));
+    }
+
+    private static (Slv3Hub Hub, FakeSlv3Network Net, FakeTxTransport Tx, SimulatedFan Fan) RunningChain(int percent, int headerPercent, byte devType = 25)
+    {
+        var (hub, net, tx, _) = CreateConnectedHub();
+        var duty = Slv3Protocol.EncodeDuty(percent);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = devType, FanCount = 3, Pwm = new[] { duty, duty, duty, duty } };
+        net.HeaderPercent = headerPercent;
+        net.Fans.Add(fan);
+        return (hub, net, tx, fan);
+    }
+
+    // The header reading does not predict whether following it stops a fan, so it plays no part here.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(100)]
+    public void A_running_chain_nothing_has_set_is_sent_no_fan_frame(int headerPercent)
+    {
+        var (hub, _, tx, _) = RunningChain(50, headerPercent);
+
+        Ticks(hub, 10);
+
+        Assert.Equal(0, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void A_garbled_echo_does_not_send_a_running_chain_a_fan_frame()
+    {
+        var (hub, _, tx, fan) = RunningChain(50, 0);
+        Ticks(hub, 3);
+        var held = fan.Pwm;
+
+        fan.Pwm = new byte[] { 129, 0, 3, 0 };
+        Ticks(hub, 1);
+        fan.Pwm = held;
+        Ticks(hub, 3);
+
+        Assert.Equal(0, CountBindFrames(tx));
+    }
+
+    // A chain that restarts reports a zero tuple; one on Auto must follow the board again after every cold boot.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1200)]
+    public void A_chain_that_reports_no_duty_still_gets_the_follow_byte(int rpm)
+    {
+        var (hub, net, _, _) = CreateConnectedHub();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 3, Rpm = rpm });
+
+        Ticks(hub, 2);
+
+        Assert.All(net.Fans[0].Pwm, b => Assert.Equal(Slv3Protocol.PwmFollowMotherboard, b));
+    }
+
+    [Fact]
+    public void Driving_one_port_leaves_the_ports_nothing_has_set_at_the_duty_they_run()
+    {
+        var (hub, _, _, fan) = RunningChain(50, 0);
+        Ticks(hub, 2);
+
+        Assert.True(hub.SetPortDuty(Convert.ToHexString(FanMac), 1, 80));
+        Ticks(hub, 2);
+
+        var held = Slv3Protocol.EncodeDuty(50);
+        Assert.Equal(new[] { held, Slv3Protocol.EncodeDuty(80), held }, fan.Pwm.Take(3).ToArray());
+    }
+
+    [Fact]
+    public void A_garbled_first_record_never_becomes_the_duty_of_a_port_nothing_has_set()
+    {
+        var (hub, _, _, fan) = RunningChain(50, 0);
+        fan.Pwm = new byte[] { 3, 127, 127, 0 };
+        Ticks(hub, 1);
+
+        Assert.True(hub.SetPortDuty(Convert.ToHexString(FanMac), 1, 80));
+        Ticks(hub, 3);
+
+        Assert.Equal(Slv3Protocol.EncodeDuty(50), fan.Pwm[0]);
+    }
+
+    [Theory]
+    [InlineData(20, 0, 50)]
+    [InlineData(0, 0, 50)]
+    [InlineData(80, 0, 50)]
+    [InlineData(20, 40, null)]
+    [InlineData(80, 40, null)]
+    public void A_released_port_follows_a_live_header_and_otherwise_runs_as_before_or_at_the_safe_duty(int driven, int headerPercent, int? expected)
+    {
+        var (hub, _, _, fan) = RunningChain(50, headerPercent);
+        Ticks(hub, 2);
+        var mac = Convert.ToHexString(FanMac);
+        for (var port = 0; port < 3; port++) Assert.True(hub.SetPortDuty(mac, port, driven));
+        Ticks(hub, 3);
+
+        for (var port = 0; port < 3; port++) Assert.True(hub.SetPortDuty(mac, port, null));
+        Ticks(hub, 3);
+
+        var want = expected is { } percent ? Slv3Protocol.EncodeDuty(percent) : Slv3Protocol.PwmFollowMotherboard;
+        Assert.All(fan.Pwm.Take(3), b => Assert.Equal(want, b));
+    }
+
+    // The thermal guard drives such a fan to full and releases it: it must not stay there because the header reads nothing.
+    [Theory]
+    [InlineData(900, 6)]
+    [InlineData(0, 255)]
+    public void A_released_port_follows_again_without_a_header_reading_only_if_its_fan_was_seen_turning_on_it(int rpm, int expected)
+    {
+        var (hub, net, _, _) = CreateConnectedHub();
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 1, Rpm = rpm, Pwm = new byte[] { 6, 6, 6, 6 } };
+        net.Fans.Add(fan);
+        Ticks(hub, 30);
+        var mac = Convert.ToHexString(FanMac);
+        Assert.True(hub.SetPortDuty(mac, 0, 100));
+        Ticks(hub, 3);
+        Assert.Equal(255, fan.Pwm[0]);
+
+        Assert.True(hub.SetPortDuty(mac, 0, null));
+        Ticks(hub, 3);
+
+        Assert.Equal(expected, fan.Pwm[0]);
+    }
+
+    [Fact]
+    public void A_chain_another_controller_sped_up_is_not_slowed_when_it_comes_back()
+    {
+        var (hub, net, _, fan) = RunningChain(30, 0);
+        Assert.True(hub.SetPortDuty(Convert.ToHexString(FanMac), 1, 60));
+        Ticks(hub, 3);
+
+        fan.MasterMac = Convert.FromHexString("010203040506");
+        Ticks(hub, 1);
+        var fast = Slv3Protocol.EncodeDuty(80);
+        fan.Pwm = new[] { fast, fast, fast, fast };
+        Ticks(hub, 2);
+        fan.MasterMac = net.MasterMac;
+        Ticks(hub, 3);
+
+        Assert.Equal(fast, fan.Pwm[0]);
+    }
+
+    [Fact]
+    public void A_following_chain_that_restarts_with_turning_fans_follows_again()
+    {
+        var (hub, net, _, _) = CreateConnectedHub();
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 3, Rpm = 1200, Pwm = new byte[] { 6, 6, 6, 6 } };
+        net.Fans.Add(fan);
+        Ticks(hub, 5);
+
+        fan.Pwm = new byte[4];
+        net.EchoPwm = false;
+        Ticks(hub, 4);
+        net.EchoPwm = true;
+        Ticks(hub, 2);
+
+        Assert.All(fan.Pwm, b => Assert.Equal(Slv3Protocol.PwmFollowMotherboard, b));
+    }
+
+    [Fact]
+    public void One_garbled_fan_count_does_not_send_a_fan_the_low_duty_of_its_neighbor()
+    {
+        var (hub, _, _, fan) = RunningChain(50, 0);
+        fan.FanCount = 2;
+        Ticks(hub, 2);
+        Assert.True(hub.SetPortDuty(Convert.ToHexString(FanMac), 0, 20));
+        Ticks(hub, 3);
+
+        fan.FanCount = 1;
+        Ticks(hub, 1);
+
+        Assert.Equal(Slv3Protocol.EncodeDuty(50), fan.Pwm[1]);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(9)]
+    public void A_brief_zero_fan_count_does_not_hand_the_ports_nothing_has_set_to_a_live_header(int zeroTicks)
+    {
+        var clock = new ManualClock();
+        var (hub, net, fan) = ChainWithOneSetPort(clock);
+        net.HeaderPercent = 40;
+
+        fan.FanCount = 0;
+        TicksOneSecondApart(hub, clock, zeroTicks);
+        fan.FanCount = 3;
+        TicksOneSecondApart(hub, clock, 3);
+
+        AssertOnePortSet(fan);
+    }
+
+    // Two low counts with a zero between them are not a repeat.
+    [Theory]
+    [InlineData(new[] { 1, 0, 0, 0 })]
+    [InlineData(new[] { 1, 0, 1 })]
+    [InlineData(new[] { 1, 0, 0, 1 })]
+    public void A_garbled_lower_count_around_a_brief_zero_leaves_every_fan_as_it_runs(int[] counts)
+    {
+        var clock = new ManualClock();
+        var (hub, net, fan) = ChainWithOneSetPort(clock);
+        net.HeaderPercent = 40;
+
+        foreach (var count in counts)
+        {
+            fan.FanCount = (byte)count;
+            TicksOneSecondApart(hub, clock, 1);
+            AssertOnePortSet(fan);
+        }
+        fan.FanCount = 3;
+        TicksOneSecondApart(hub, clock, 3);
+
+        AssertOnePortSet(fan);
+    }
+
+    [Fact]
+    public void A_fan_count_that_stays_zero_is_a_real_removal()
+    {
+        var clock = new ManualClock();
+        var (hub, net, fan) = ChainWithOneSetPort(clock);
+        net.HeaderPercent = 40;
+
+        fan.FanCount = 0;
+        TicksOneSecondApart(hub, clock, 15);
+        fan.FanCount = 3;
+        TicksOneSecondApart(hub, clock, 3);
+
+        Assert.Equal(Slv3Protocol.EncodeDuty(20), fan.Pwm[0]);
+        Assert.Equal(Slv3Protocol.PwmFollowMotherboard, fan.Pwm[1]);
+        Assert.Equal(Slv3Protocol.PwmFollowMotherboard, fan.Pwm[2]);
+    }
+
+    [Fact]
+    public void A_zero_fan_count_with_another_fan_type_is_not_held()
+    {
+        var clock = new ManualClock();
+        var (hub, net, fan) = ChainWithOneSetPort(clock);
+        net.HeaderPercent = 40;
+
+        fan.FanCount = 0;
+        fan.FansType = 0;
+        TicksOneSecondApart(hub, clock, 3);
+        fan.FanCount = 3;
+        fan.FansType = 20;
+        TicksOneSecondApart(hub, clock, 3);
+
+        Assert.Equal(Slv3Protocol.PwmFollowMotherboard, fan.Pwm[1]);
+    }
+
+    [Fact]
+    public void A_chain_that_restarts_without_a_header_gives_the_ports_nothing_has_set_the_duty_they_ran()
+    {
+        var clock = new ManualClock();
+        var (hub, net, _, _) = CreateConnectedHub(clock.NowMs);
+        var ran = Slv3Protocol.EncodeDuty(70);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 3, FansType = 20, Rpm = 900, Pwm = new[] { ran, ran, ran, ran } };
+        net.Fans.Add(fan);
+        TicksOneSecondApart(hub, clock, 2);
+        Assert.True(hub.SetPortDuty(Convert.ToHexString(FanMac), 0, 20));
+        TicksOneSecondApart(hub, clock, 3);
+
+        fan.FanCount = 0;
+        fan.Pwm = new byte[4];
+        net.EchoPwm = false;
+        TicksOneSecondApart(hub, clock, 2);
+        fan.FanCount = 3;
+        TicksOneSecondApart(hub, clock, 1);
+        net.EchoPwm = true;
+        TicksOneSecondApart(hub, clock, 3);
+
+        Assert.Equal(new[] { Slv3Protocol.EncodeDuty(20), ran, ran }, fan.Pwm.Take(3).ToArray());
+    }
+
+    [Fact]
+    public void A_port_seen_following_a_live_header_follows_again_after_its_chain_restarts()
+    {
+        var clock = new ManualClock();
+        var (hub, net, _, _) = CreateConnectedHub(clock.NowMs);
+        var ran = Slv3Protocol.EncodeDuty(70);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 3, FansType = 20, Rpm = 900, Pwm = new[] { ran, ran, ran, ran } };
+        net.Fans.Add(fan);
+        TicksOneSecondApart(hub, clock, 2);
+        Assert.True(hub.SetPortDuty(Convert.ToHexString(FanMac), 0, 20));
+        TicksOneSecondApart(hub, clock, 3);
+        net.HeaderPercent = 40;
+        net.EchoPwm = false;
+        fan.Pwm = new[] { Slv3Protocol.EncodeDuty(20), Slv3Protocol.PwmFollowMotherboard, Slv3Protocol.PwmFollowMotherboard, Slv3Protocol.PwmFollowMotherboard };
+        TicksOneSecondApart(hub, clock, 3);
+        net.EchoPwm = true;
+        TicksOneSecondApart(hub, clock, 2);
+        Assert.Equal(Slv3Protocol.PwmFollowMotherboard, fan.Pwm[1]);
+        net.HeaderPercent = 0;
+
+        fan.FanCount = 0;
+        fan.Pwm = new byte[4];
+        net.EchoPwm = false;
+        TicksOneSecondApart(hub, clock, 2);
+        fan.FanCount = 3;
+        TicksOneSecondApart(hub, clock, 1);
+        net.EchoPwm = true;
+        TicksOneSecondApart(hub, clock, 3);
+
+        Assert.Equal(Slv3Protocol.PwmFollowMotherboard, fan.Pwm[1]);
+        Assert.Equal(Slv3Protocol.PwmFollowMotherboard, fan.Pwm[2]);
+    }
+
+    private static (Slv3Hub Hub, FakeSlv3Network Net, SimulatedFan Fan) ChainWithOneSetPort(ManualClock clock)
+    {
+        var (hub, net, _, _) = CreateConnectedHub(clock.NowMs);
+        var duty = Slv3Protocol.EncodeDuty(50);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 25, FanCount = 3, FansType = 20, Pwm = new[] { duty, duty, duty, duty } };
+        net.Fans.Add(fan);
+        TicksOneSecondApart(hub, clock, 2);
+        Assert.True(hub.SetPortDuty(Convert.ToHexString(FanMac), 0, 20));
+        TicksOneSecondApart(hub, clock, 3);
+        AssertOnePortSet(fan);
+        return (hub, net, fan);
+    }
+
+    private static void AssertOnePortSet(SimulatedFan fan)
+    {
+        var held = Slv3Protocol.EncodeDuty(50);
+        Assert.Equal(new[] { Slv3Protocol.EncodeDuty(20), held, held }, fan.Pwm.Take(3).ToArray());
+    }
+
+    // While the header reads a signal the board may be what keeps the fan turning, so those polls prove nothing.
+    [Fact]
+    public void A_header_that_comes_and_goes_does_not_prove_that_a_fan_turns_without_it()
+    {
+        var (hub, net, _, _) = CreateConnectedHub();
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 1, Rpm = 900, Pwm = new byte[] { 6, 6, 6, 6 } };
+        net.Fans.Add(fan);
+        Ticks(hub, 12);
+        net.HeaderPercent = 40;
+        Ticks(hub, 1);
+        net.HeaderPercent = 0;
+        Ticks(hub, 12);
+        var mac = Convert.ToHexString(FanMac);
+        Assert.True(hub.SetPortDuty(mac, 0, 100));
+        Ticks(hub, 3);
+
+        Assert.True(hub.SetPortDuty(mac, 0, null));
+        Ticks(hub, 3);
+
+        Assert.NotEqual(Slv3Protocol.PwmFollowMotherboard, fan.Pwm[0]);
+    }
+
+    [Fact]
+    public void A_fan_reseated_on_a_driven_chain_does_not_keep_the_low_duty_of_its_neighbor()
+    {
+        var (hub, _, _, fan) = RunningChain(50, 0);
+        fan.FanCount = 2;
+        Ticks(hub, 2);
+        Assert.True(hub.SetPortDuty(Convert.ToHexString(FanMac), 0, 20));
+        Ticks(hub, 3);
+
+        fan.FanCount = 1;
+        Ticks(hub, 4);
+        Assert.Equal(Slv3Protocol.EncodeDuty(20), fan.Pwm[1]);
+        fan.FanCount = 2;
+        Ticks(hub, 3);
+
+        Assert.Equal(Slv3Protocol.EncodeDuty(50), fan.Pwm[1]);
+    }
+
+    [Fact]
+    public void A_fan_added_to_a_driven_chain_does_not_keep_the_low_duty_of_its_neighbor()
+    {
+        var (hub, _, _, fan) = RunningChain(50, 0);
+        fan.FanCount = 1;
+        Ticks(hub, 2);
+        Assert.True(hub.SetPortDuty(Convert.ToHexString(FanMac), 0, 20));
+        Ticks(hub, 3);
+
+        fan.FanCount = 2;
+        Ticks(hub, 3);
+
+        Assert.Equal(Slv3Protocol.EncodeDuty(20), fan.Pwm[0]);
+        Assert.Equal(Slv3Protocol.EncodeDuty(50), fan.Pwm[1]);
+    }
+
+    [Fact]
+    public void A_chain_already_following_the_header_stays_so_when_released()
+    {
+        var (hub, net, tx, _) = CreateConnectedHub();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 3, Pwm = new byte[] { 6, 6, 6, 6 } });
+        Ticks(hub, 2);
+
+        for (var port = 0; port < 3; port++) Assert.True(hub.SetPortDuty(Convert.ToHexString(FanMac), port, null));
+        Ticks(hub, 3);
+
+        Assert.Equal(0, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void Released_hydroshift_radiator_fans_run_at_the_safe_duty_without_a_header_and_follow_it_once_it_is_live()
+    {
+        var (hub, net, _, fan) = RunningChain(50, 0, devType: 10);
+        var mac = Convert.ToHexString(FanMac);
+        Assert.True(hub.SetRadiatorFanDuty(mac, 20));
+        Ticks(hub, 2);
+
+        Assert.True(hub.SetRadiatorFanDuty(mac, null));
+        Ticks(hub, 3);
+        Assert.All(fan.Pwm.Take(3), b => Assert.Equal(Slv3Protocol.EncodeDuty(50), b));
+
+        net.HeaderPercent = 40;
+        Ticks(hub, 2);
+        Assert.All(fan.Pwm, b => Assert.Equal(Slv3Protocol.PwmFollowMotherboard, b));
+    }
+
+    [Fact]
+    public void The_fan_card_of_a_chain_nothing_has_set_shows_the_duty_it_runs_and_no_nexus_control()
+    {
+        var (hub, _, _, _) = RunningChain(50, 100);
+        Ticks(hub, 2);
+
+        Assert.All(new Nexus.Service.Cooling.Slv3CoolingProvider(hub).GetFanChannels(), ch =>
+        {
+            Assert.Equal(50, ch.DutyPercent);
+            Assert.Equal(Nexus.Service.Models.Cooling.FanModes.Auto, ch.Mode);
+        });
+    }
+
+    [Fact]
+    public void HydroShift_radiator_fans_get_a_lost_speed_increase_once_the_link_recovers()
+    {
+        var clock = new ManualClock();
+        var (hub, net, _, _) = CreateConnectedHub(clock.NowMs);
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        Assert.True(hub.SetRadiatorFanDuty(mac, 30));
+        Assert.True(hub.DriveTick());
+
+        net.EchoPwm = false;
+        Assert.True(hub.SetRadiatorFanDuty(mac, 100));
+        for (var i = 0; i < 20; i++)
+        {
+            clock.AdvanceMs(1_000);
+            Assert.True(hub.DriveTick());
+        }
+        net.EchoPwm = true;
+        for (var i = 0; i < 300; i++)
+        {
+            clock.AdvanceMs(1_000);
+            Assert.True(hub.DriveTick());
+        }
+
+        Assert.Equal(255, net.Fans[0].Pwm[0]);
+    }
+
+    private static (Slv3Hub Hub, FakeSlv3Network Net, FakeTxTransport Tx, ManualClock Clock) HydroShiftOnAStuckFanSpeed()
+    {
+        var clock = new ManualClock();
+        var (hub, net, tx, _) = CreateConnectedHub(clock.NowMs);
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 3 });
+        Assert.True(hub.DriveTick());
+        net.EchoPwm = false;
+        Assert.True(hub.SetRadiatorFanDuty(Convert.ToHexString(FanMac), 100));
+        return (hub, net, tx, clock);
+    }
+
+    private static void Seconds(Slv3Hub hub, ManualClock clock, int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            clock.AdvanceMs(1_000);
+            Assert.True(hub.DriveTick());
+        }
+    }
+
+    [Fact]
+    public void HydroShift_fan_frame_is_repeated_at_most_once_a_minute_while_the_unit_reports_the_wrong_speed()
+    {
+        var (hub, _, tx, clock) = HydroShiftOnAStuckFanSpeed();
+        Seconds(hub, clock, 20);
+        Assert.Equal(3, CountBindFrames(tx));
+
+        Seconds(hub, clock, 300);
+
+        Assert.InRange(CountBindFrames(tx), 7, 8);
+    }
+
+    [Fact]
+    public void HydroShift_late_fan_frame_waits_until_the_screen_is_not_being_written()
+    {
+        var (hub, _, tx, clock) = HydroShiftOnAStuckFanSpeed();
+        var writing = true;
+        hub.UsbAioWriting = () => writing;
+
+        Seconds(hub, clock, 300);
+        Assert.Equal(3, CountBindFrames(tx));
+
+        writing = false;
+        Seconds(hub, clock, 1);
+        Assert.Equal(4, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void HydroShift_late_fan_frame_is_not_sent_on_an_old_report()
+    {
+        var (hub, net, tx, clock) = HydroShiftOnAStuckFanSpeed();
+        Seconds(hub, clock, 60);
+        var sent = CountBindFrames(tx);
+
+        net.Fans.Clear();
+        for (var i = 0; i < 90; i++)
+        {
+            clock.AdvanceMs(1_000);
+            hub.DriveTick();
+        }
+
+        Assert.Equal(sent, CountBindFrames(tx));
     }
 
     // The AIO's USB stream stalls while it is busy on RF, so its fan frame is sent on change, never once per poll.
@@ -5309,6 +5993,8 @@ public partial class Slv3HubTests
         public byte? ReportedRx { get; set; }
         public byte DevType { get; set; } = 25;
         public byte FanCount { get; set; } = 1;
+        public byte FansType { get; set; }
+        public int Rpm { get; set; }
         // The chain echoes the last bind-frame duty tuple (fans_pwm) and the
         // last sequenced command's seq (cmd_seq), as the Y70 firmware does.
         public byte[] Pwm { get; set; } = new byte[4];
@@ -5530,6 +6216,12 @@ public partial class Slv3HubTests
                 rec[13] = fan.ReportedRx ?? fan.RxType;
                 rec[18] = fan.DevType;
                 rec[19] = fan.FanCount;
+                rec.Slice(24, 4).Fill(fan.FansType);
+                for (var p = 0; p < Slv3Protocol.PortsPerRecord; p++)
+                {
+                    rec[28 + p * 2] = (byte)(fan.Rpm >> 8);
+                    rec[29 + p * 2] = (byte)fan.Rpm;
+                }
                 fan.Pwm.CopyTo(rec.Slice(36, 4));
                 rec[40] = fan.CmdSeq;
                 rec[41] = Slv3Protocol.RecordValidator;

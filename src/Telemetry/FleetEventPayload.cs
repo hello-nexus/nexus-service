@@ -161,7 +161,36 @@ public sealed class FleetEventDevice
     public int Vid { get; set; }
     public int Pid { get; set; }
     public string Name { get; set; } = "";
+
+    /// <summary>A display label that may come from the OS or a driver package.</summary>
     public string Manufacturer { get; set; } = "";
+
+    /// <summary>The device's own iManufacturer string descriptor; null when it reported none or the read failed.</summary>
+    public string? DeviceManufacturer { get; set; }
+
+    /// <summary>The device's own iProduct string descriptor; null when it reported none or the read failed.</summary>
+    public string? DeviceProduct { get; set; }
+
+    /// <summary>A string read failed for this model. Internal, so never serialized.</summary>
+    internal bool DeviceReadFailed { get; set; }
+
+    /// <summary>No unit of this model was read without failure.</summary>
+    internal bool DeviceUnread { get; set; }
+
+    /// <summary>A failed read of this model can still be repeated.</summary>
+    internal bool DeviceReadRetryable { get; set; }
+}
+
+/// <summary>The descriptor strings last delivered for one USB model; persisted, never sent as its own object.</summary>
+public sealed class FleetUsbModelStrings
+{
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    public int Vid { get; set; }
+    public int Pid { get; set; }
+    public string? Manufacturer { get; set; }
+    public string? Product { get; set; }
 }
 
 /// <summary>

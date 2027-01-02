@@ -225,6 +225,8 @@ public class LightingDevice
     public string Name { get; set; } = "";
     /// <summary>The hardware name <see cref="Name"/> replaced, set only on a renamed card. Null means <see cref="Name"/> IS the hardware name.</summary>
     public string? OriginalName { get; set; }
+    /// <summary>Retail brand of the card's hardware, for UI titles; null when unknown. Never the user's rename.</summary>
+    public string? Brand { get; set; }
     /// <summary>Custom name for the group this card sits under, set only when <see cref="ParentDeviceId"/> itself has been renamed. The group header is otherwise derived from the members' hardware names.</summary>
     public string? ParentName { get; set; }
     /// <summary>Custom name for the DEVICE this card is a zone of, set only when <see cref="DeviceId"/> itself has been renamed. Carries a split card's header name, which belongs to no single card.</summary>
@@ -246,12 +248,16 @@ public class LightingDevice
     public int Brightness { get; set; }
     public float Hue { get; set; }
     public float Saturation { get; set; }
-    /// <summary>True when the device honors a user update-rate cap (OpenRGB devices only for now).</summary>
+    /// <summary>True when the device honors a user update-rate cap (OpenRGB devices and the MK11).</summary>
     public bool RateCapSupported { get; set; }
     /// <summary>The user's cap in updates per second. Null means no cap.</summary>
     public int? MaxRateHz { get; set; }
     /// <summary>The cap in updates per second the device runs at until the user picks one. Null means none.</summary>
     public int? DefaultMaxRateHz { get; set; }
+    /// <summary>The fastest cap this device accepts in Hz; null when any is allowed.</summary>
+    public int? MaxRateCeilingHz { get; set; }
+    /// <summary>True when the device shows an animated look as one paused frame (the MEK 4).</summary>
+    public bool StaticOnly { get; set; }
     /// <summary>How the card's LEDs read the canvas: "led" (a small spot, the default), "nearest", "rows" or "columns" (the mean of the LED's nearest-LED cell, the last two with the cells stretched into bands).</summary>
     public string Sampling { get; set; } = Nexus.Service.Lighting.Engine.SamplingModes.Led;
     /// <summary>How the card's LED combines the canvas pixels it reads: "standard" (plain mean, the default), "vivid" (linear-light mean) or "ignore-black" (mean of the non-near-black pixels).</summary>
@@ -292,9 +298,17 @@ public class LightingDevice
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? DevicePageReason { get; set; }
 
+    /// <summary>Curated handler id of the device page that sets this card's lighting, when it is not <see cref="ParentDeviceId"/>'s: a board header chain of Lian Li TL fans while they play their own effect. Omitted from the wire otherwise.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? DevicePageId { get; set; }
+
     /// <summary>"failing" while the card's hardware writes fail in a sustained way (see LightingWriteHealth). Omitted from the wire when healthy, so a build that predates it reads absent as healthy.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? WriteHealth { get; set; }
+
+    /// <summary>True on a keyboard whose volume dial is dead while Nexus drives its lighting; omitted from the wire otherwise.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool LightingStopsVolumeDial { get; set; }
 
     public const string ReasonFirmware = "firmware";
     public const string ReasonArgbInput = "argbInput";
@@ -353,7 +367,13 @@ public class SetDeviceStacksBody
 }
 
 public class SetLightingDevicePowerBody { public string Id { get; set; } = ""; public bool On { get; set; } }
-public class SetLightingDeviceControlledBody { public string Id { get; set; } = ""; public bool Controlled { get; set; } }
+public class SetLightingDeviceControlledBody
+{
+    public string Id { get; set; } = "";
+    public bool Controlled { get; set; }
+    /// <summary>Set by a client that showed the card's volume dial notice; without it a keyboard held off for its dial is not turned on.</summary>
+    public bool VolumeDialNoticeShown { get; set; }
+}
 /// <summary>POST /devices/lighting-devices/save-to-device. <see cref="Id"/> is the owning device id (the card's <c>deviceId</c>).</summary>
 public class SetLightingDeviceSaveToDeviceBody { public string Id { get; set; } = ""; public bool Enabled { get; set; } }
 /// <summary>Rename one lighting card. An empty name clears the rename and the card falls back to its hardware name.</summary>
