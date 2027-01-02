@@ -1,4 +1,4 @@
-using System.IO;
+using System;
 using Nexus.Service.Panel;
 using Xunit;
 
@@ -7,16 +7,21 @@ namespace Nexus.Service.Tests;
 public class AdbLocatorTests
 {
     [Fact]
-    public void StartServerStartInfo_TurnsOffMdns()
+    public void DisableMdnsForChildProcesses_SetsProcessEnvironment()
     {
-        var adbPath = Path.Combine(Path.GetTempPath(), "tools", "adb");
+        var prior = Environment.GetEnvironmentVariable(AdbLocator.MdnsEnvVar);
+        try
+        {
+            Environment.SetEnvironmentVariable(AdbLocator.MdnsEnvVar, null);
 
-        var psi = AdbLocator.StartServerStartInfo(adbPath);
+            AdbLocator.DisableMdnsForChildProcesses();
 
-        Assert.Equal("start-server", psi.Arguments);
-        Assert.Equal(adbPath, psi.FileName);
-        Assert.False(psi.UseShellExecute);
-        Assert.True(psi.CreateNoWindow);
-        Assert.Equal("0", psi.Environment["ADB_MDNS"]);
+            Assert.Equal("0", Environment.GetEnvironmentVariable(AdbLocator.MdnsEnvVar));
+            Assert.Equal("0", new System.Diagnostics.ProcessStartInfo("adb").Environment[AdbLocator.MdnsEnvVar]);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(AdbLocator.MdnsEnvVar, prior);
+        }
     }
 }

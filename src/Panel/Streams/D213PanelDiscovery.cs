@@ -98,7 +98,16 @@ public sealed class D213PanelDiscovery : IStreamedPanelDiscovery
         }
         try
         {
-            using var process = Process.Start(AdbLocator.StartServerStartInfo(adbPath));
+            using var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = adbPath,
+                Arguments = "start-server",
+                WorkingDirectory = Path.GetDirectoryName(adbPath) ?? string.Empty,
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
             if (process is null)
             {
                 return false;

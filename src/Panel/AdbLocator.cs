@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace Nexus.Service.Panel;
 
 /// <summary>
@@ -10,25 +8,14 @@ namespace Nexus.Service.Panel;
 /// </summary>
 internal static class AdbLocator
 {
+    public const string MdnsEnvVar = "ADB_MDNS";
+
     /// <summary>
-    /// <c>adb start-server</c> with mDNS discovery off (ADB_MDNS=0): nothing Nexus
-    /// does uses it, and its UDP 5353 listener draws a firewall prompt.
+    /// Turns off adb mDNS discovery (UDP 5353, a firewall prompt) for every adb this
+    /// process spawns: any adb command can start the shared server, and the first one
+    /// decides for all. Nothing Nexus does uses it.
     /// </summary>
-    public static ProcessStartInfo StartServerStartInfo(string adbPath)
-    {
-        var psi = new ProcessStartInfo
-        {
-            FileName = adbPath,
-            Arguments = "start-server",
-            WorkingDirectory = Path.GetDirectoryName(adbPath) ?? string.Empty,
-            CreateNoWindow = true,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        psi.Environment["ADB_MDNS"] = "0";
-        return psi;
-    }
+    public static void DisableMdnsForChildProcesses() => Environment.SetEnvironmentVariable(MdnsEnvVar, "0");
 
     public static string? ResolveAdbPath()
     {
