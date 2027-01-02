@@ -50,7 +50,7 @@ public sealed class GalleonRingLighting
         set => _deckAsleep = value;
     }
 
-    /// <summary>A level meter is on a ring through 0x24; the LampArray writer sends nothing meanwhile.</summary>
+    /// <summary>A level meter is on a ring through 0x24; the LampArray writer hands the lamps to the firmware meanwhile.</summary>
     public bool MeterShowing
     {
         get => _meterShowing;
