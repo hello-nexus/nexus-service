@@ -77,6 +77,22 @@ public class BinaryFpsSessionStoreTests : IDisposable
     }
 
     [Fact]
+    public void KnownGames_ListsEveryRegisteredGameAcrossReopen()
+    {
+        using (var store = new BinaryFpsSessionStore(_dir))
+        {
+            store.Append(Session());
+            store.Append(Session(gameKey: "epic:fortnite", name: "Fortnite", store: "epic"));
+        }
+
+        using var reopened = new BinaryFpsSessionStore(_dir);
+
+        Assert.Equal(
+            [("steam:1091500", "Cyberpunk 2077", "steam"), ("epic:fortnite", "Fortnite", "epic")],
+            reopened.KnownGames());
+    }
+
+    [Fact]
     public void QuerySessions_UnknownGameKey_ReturnsEmpty()
     {
         using var store = new BinaryFpsSessionStore(_dir);

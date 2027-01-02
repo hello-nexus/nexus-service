@@ -12,13 +12,14 @@ internal static class InstalledGameCollectors
 {
     public readonly record struct Candidate(string Name, string InstallDir, string Store, string AppId);
 
-    /// <summary><paramref name="epicFailures"/> receives one "file (exception type)" per unreadable Epic manifest.</summary>
-    public static List<Candidate> CollectAll(ILogger logger, List<string> epicFailures)
+    /// <summary><paramref name="epicFailures"/> receives one "file (exception type)" per unreadable Epic manifest; <paramref name="epicSources"/> is empty off Windows.</summary>
+    public static List<Candidate> CollectAll(ILogger logger, List<string> epicFailures,
+        IReadOnlyDictionary<string, string> knownEpicTitles, out string epicSources)
     {
         var candidates = new List<(string, string, string, string)>();
         CollectSteamGames(candidates, logger);
         CollectUbisoftGames(candidates, logger);
-        CollectEpicGames(candidates, epicFailures, logger);
+        epicSources = CollectEpicGames(candidates, epicFailures, knownEpicTitles, logger);
         CollectBattleNetGames(candidates, logger);
         return DedupeByInstallDir(candidates).Select(c => new Candidate(c.Name, c.InstallDir, c.Store, c.AppId)).ToList();
     }
@@ -194,19 +195,45 @@ internal static class InstalledGameCollectors
 #endif
     }
 
-    private static void CollectEpicGames(List<(string, string, string, string)> candidates, List<string> failures, ILogger logger)
+    private static string CollectEpicGames(List<(string, string, string, string)> candidates, List<string> failures,
+        IReadOnlyDictionary<string, string> knownTitles, ILogger logger)
     {
 #if WINDOWS
+        const string manifestDir = @"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
+        var manifests = candidates.Count;
         try
         {
-            CollectEpicManifests(@"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests", candidates, failures);
+            CollectEpicManifests(manifestDir, candidates, failures);
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "[game-catalog] Epic Games store unavailable");
         }
+        manifests = candidates.Count - manifests;
+
+        // After the manifests: dedupe keeps the first entry per install dir, so a manifest DisplayName wins.
+        try
+        {
+            var counts = EpicLauncherSources.Collect(
+                EpicLauncherSources.FindInstallationFiles(), EpicLauncherSources.InstallHelperDir, candidates, failures,
+                install => EpicGameNames.Resolve(install, EpicGameNames.ReadVersionInfo, knownTitles));
+            return DescribeEpicSources(manifests, !Directory.Exists(manifestDir), counts);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "[game-catalog] Epic Games launcher installs unavailable");
+            return DescribeEpicSources(manifests, !Directory.Exists(manifestDir), null);
+        }
+#else
+        return "";
 #endif
     }
+
+    internal static string DescribeEpicSources(int manifests, bool manifestsMissing, EpicLauncherSources.Counts? counts) =>
+        $"epic sources: manifests {manifests}{(manifestsMissing ? " (no folder)" : "")}, "
+        + (counts is { } c
+            ? $"launcher {c.Launcher} ({c.Lists} {(c.Lists == 1 ? "list" : "lists")}), install helper {c.InstallHelper}{(c.InstallHelperMissing ? " (no folder)" : "")}"
+            : "launcher unavailable");
 
     internal static void CollectEpicManifests(string manifestDir, List<(string, string, string, string)> candidates, List<string> failures)
     {
@@ -398,11 +425,14 @@ public sealed class GameCatalog : IGameInstallLocator
     // so only a change logs.
     private string? _loggedCounts;
     private string _loggedEpicFailures = "";
+    private string _loggedEpicSources = "";
+    private readonly BinaryFpsSessionStore? _sessions;
     private IReadOnlyList<(string DirKey, GameIdentity Game)> _resolveIndex = Array.Empty<(string, GameIdentity)>();
 
-    public GameCatalog(ILogger<GameCatalog> logger)
+    public GameCatalog(ILogger<GameCatalog> logger, BinaryFpsSessionStore? sessions = null)
     {
         _logger = logger;
+        _sessions = sessions;
         // Off the constructor thread: GameCatalog is a constructor dependency
         // of FpsSessionRecorder (a hosted service), so a synchronous scan
         // here would add Steam/Epic/Ubisoft enumeration latency directly to
@@ -439,11 +469,25 @@ public sealed class GameCatalog : IGameInstallLocator
     public void RefreshNow()
     {
         var epicFailures = new List<string>();
-        var candidates = InstalledGameCollectors.CollectAll(_logger, epicFailures);
-        ApplyRefresh(candidates, epicFailures);
+        var candidates = InstalledGameCollectors.CollectAll(
+            _logger, epicFailures, EpicGameNames.KnownTitles(RecordedGames()), out var epicSources);
+        ApplyRefresh(candidates, epicFailures, epicSources);
     }
 
-    internal void ApplyRefresh(List<InstalledGameCollectors.Candidate> candidates, IReadOnlyList<string> epicFailures)
+    private IReadOnlyList<(string GameKey, string Name, string Store)> RecordedGames()
+    {
+        try
+        {
+            return _sessions?.KnownGames() ?? [];
+        }
+        catch (ObjectDisposedException)
+        {
+            return [];
+        }
+    }
+
+    internal void ApplyRefresh(List<InstalledGameCollectors.Candidate> candidates, IReadOnlyList<string> epicFailures,
+        string epicSources = "")
     {
         var index = new List<(string, GameIdentity)>(candidates.Count);
         foreach (var c in candidates)
@@ -473,6 +517,11 @@ public sealed class GameCatalog : IGameInstallLocator
             {
                 _logger.LogInformation("[game-catalog] {Failures}", failures.Length > 0 ? failures : "Epic manifests all readable again");
                 _loggedEpicFailures = failures;
+            }
+            if (epicSources.Length > 0 && epicSources != _loggedEpicSources)
+            {
+                _logger.LogInformation("[game-catalog] {Sources}", epicSources);
+                _loggedEpicSources = epicSources;
             }
         }
     }

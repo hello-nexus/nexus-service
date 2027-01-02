@@ -169,6 +169,15 @@ public sealed class BinaryFpsSessionStore : IDisposable
         }
     }
 
+    /// <summary>Every game this store has registered, deleted ones included.</summary>
+    public IReadOnlyList<(string GameKey, string Name, string Store)> KnownGames()
+    {
+        lock (_lock)
+        {
+            return _games.Entries.ToList();
+        }
+    }
+
     public IReadOnlyList<FpsGameSummary> QueryGameSummaries()
     {
         lock (_lock)
@@ -760,6 +769,8 @@ internal sealed class GameDictionary : IDisposable
     }
 
     public int? TryGetId(string gameKey) => _idByGameKey.TryGetValue(gameKey, out var id) ? id : null;
+
+    public IReadOnlyList<(string GameKey, string Name, string Store)> Entries => _entries;
 
     public (string GameKey, string Name, string Store) GetEntry(int id) => _entries[id];
 
