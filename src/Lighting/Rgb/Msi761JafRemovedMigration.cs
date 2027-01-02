@@ -411,20 +411,7 @@ public static class Msi761JafRemovedMigration
         RemapGroups(lighting.DeviceGroups, baseId, otherDeviceIds);
         RemapGroups(lighting.DeviceStacks, baseId, otherDeviceIds);
 
-        foreach (var preset in lighting.LayoutPresets)
-        {
-            preset.Layouts = RemapDict(preset.Layouts, baseId, otherDeviceIds);
-            if (preset.DisabledDevices is not null)
-                preset.DisabledDevices = RemapList(preset.DisabledDevices, baseId, otherDeviceIds);
-            if (preset.UncontrolledDevices is not null)
-                preset.UncontrolledDevices = RemapList(preset.UncontrolledDevices, baseId, otherDeviceIds);
-            if (preset.DevicePins is not null)
-                preset.DevicePins = RemapDict(preset.DevicePins, baseId, otherDeviceIds);
-            if (preset.DevicePrefs is not null)
-                preset.DevicePrefs = RemapDict(preset.DevicePrefs, baseId, otherDeviceIds);
-            if (preset.StaticDeviceLooks is not null)
-                preset.StaticDeviceLooks = RemapDict(preset.StaticDeviceLooks, baseId, otherDeviceIds);
-        }
+        SettingsKeyRemap.RemapPresets(lighting.LayoutPresets, Remapper(baseId, otherDeviceIds));
     }
 
     private static void RemapDevices(DevicesSettings devices, string baseId, HashSet<string>? otherDeviceIds)
@@ -459,76 +446,14 @@ public static class Msi761JafRemovedMigration
         }
     }
 
+    private static KeyRemapper Remapper(string baseId, HashSet<string>? otherDeviceIds) =>
+        (string key, out string? mapped) => TryRemapKey(key, baseId, out mapped, otherDeviceIds);
+
     private static Dictionary<string, T> RemapDict<T>(Dictionary<string, T> source, string baseId, HashSet<string>? otherDeviceIds)
-    {
-        if (source.Count == 0)
-            return source;
-
-        var anyMatch = false;
-        foreach (var key in source.Keys)
-        {
-            if (TryRemapKey(key, baseId, out _, otherDeviceIds))
-            {
-                anyMatch = true;
-                break;
-            }
-        }
-        if (!anyMatch)
-            return source;
-
-        var next = new Dictionary<string, T>(source.Count, source.Comparer);
-        // Copy untouched entries first so a shifted key never clobbers another live device's colliding id.
-        foreach (var (key, value) in source)
-        {
-            if (!TryRemapKey(key, baseId, out _, otherDeviceIds))
-            {
-                next[key] = value;
-            }
-        }
-        foreach (var (key, value) in source)
-        {
-            if (TryRemapKey(key, baseId, out var mapped, otherDeviceIds)
-                && mapped is not null
-                && !next.ContainsKey(mapped))
-            {
-                next[mapped] = value;
-            }
-        }
-        return next;
-    }
+        => SettingsKeyRemap.RemapDict(source, Remapper(baseId, otherDeviceIds));
 
     private static List<string> RemapList(List<string> source, string baseId, HashSet<string>? otherDeviceIds)
-    {
-        if (source.Count == 0)
-            return source;
-
-        var anyMatch = false;
-        foreach (var item in source)
-        {
-            if (TryRemapKey(item, baseId, out _, otherDeviceIds))
-            {
-                anyMatch = true;
-                break;
-            }
-        }
-        if (!anyMatch)
-            return source;
-
-        var next = new List<string>(source.Count);
-        foreach (var item in source)
-        {
-            if (TryRemapKey(item, baseId, out var mapped, otherDeviceIds))
-            {
-                if (mapped is not null && !next.Contains(mapped))
-                    next.Add(mapped);
-            }
-            else if (!next.Contains(item))
-            {
-                next.Add(item);
-            }
-        }
-        return next;
-    }
+        => SettingsKeyRemap.RemapList(source, Remapper(baseId, otherDeviceIds));
 
     private static bool ContainsId(IReadOnlyList<string>? list, string baseId)
     {

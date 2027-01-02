@@ -843,4 +843,98 @@ public sealed class ChainRouteTests : IDisposable
         Assert.Contains(ZoneResolution.CustomZoneId(PortId, 1), uncontrolled);
         Assert.DoesNotContain(PortId, uncontrolled);
     }
+
+    private static readonly DeviceLayout PresetRect = new() { X = 0.6f, Y = 0.1f, W = 0.2f, H = 0.04f, Rotation = 270 };
+
+    private LayoutPreset Preset(string id) => Store.Load().Lighting.LayoutPresets.Single(p => p.Id == id);
+
+    private void SavePresetsBeforeChaining() => Store.Update(s =>
+    {
+        s.Lighting.LayoutPresets.Add(new LayoutPreset { Id = "p1", Name = "Active", Layouts = { [PortId] = PresetRect } });
+        s.Lighting.LayoutPresets.Add(new LayoutPreset
+        {
+            Id = "p2",
+            Name = "Other",
+            Layouts = { [PortId] = PresetRect },
+            DevicePrefs = new Dictionary<string, LightingDevicePreference> { [PortId] = new() { Brightness = 30 } },
+            UncontrolledDevices = new List<string> { PortId },
+        });
+        s.Lighting.ActiveLayoutPresetId = "p1";
+        s.Lighting.DeviceLayouts[PortId] = new DeviceLayout { X = 0.5f };
+    });
+
+    private async Task AssertActivatingP1PutsItsRectOnZ0()
+    {
+        (await _client.PostAsync("/devices/lighting-devices/layout-presets/p1/activate", null)).EnsureSuccessStatusCode();
+        var layouts = Store.Load().Lighting.DeviceLayouts;
+        var z0 = layouts[ZoneResolution.CustomZoneId(PortId, 0)];
+        Assert.Equal((0.6f, 0.1f, 0.2f, 0.04f, 270), (z0.X, z0.Y, z0.W, z0.H, z0.Rotation));
+        Assert.DoesNotContain(PortId, layouts.Keys);
+    }
+
+    [Fact]
+    public async Task A_preset_saved_before_the_first_count_change_keeps_its_rect_on_the_new_card()
+    {
+        SavePresetsBeforeChaining();
+
+        (await PostChain(new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 30, FromOrdinal = 0 }))
+            .EnsureSuccessStatusCode();
+
+        await AssertActivatingP1PutsItsRectOnZ0();
+    }
+
+    [Fact]
+    public async Task A_preset_saved_before_the_first_model_pick_keeps_its_rect_on_the_new_card()
+    {
+        SavePresetsBeforeChaining();
+
+        (await PostChain(new SetChainEntry { Key = "product:hyte-fr12", FromOrdinal = 0 })).EnsureSuccessStatusCode();
+
+        await AssertActivatingP1PutsItsRectOnZ0();
+    }
+
+    [Fact]
+    public async Task A_non_active_preset_is_remapped_and_keeps_the_whole_chain_uncontrolled()
+    {
+        SavePresetsBeforeChaining();
+
+        (await PostChain(
+            new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20, FromOrdinal = 0 },
+            new SetChainEntry { Key = "product:hyte-fr12" })).EnsureSuccessStatusCode();
+
+        var p2 = Preset("p2");
+        var z0 = ZoneResolution.CustomZoneId(PortId, 0);
+        var z1 = ZoneResolution.CustomZoneId(PortId, 1);
+        Assert.Equal(270, p2.Layouts[z0].Rotation);
+        Assert.DoesNotContain(PortId, p2.Layouts.Keys);
+        Assert.DoesNotContain(z1, p2.Layouts.Keys);
+        Assert.Equal(30, p2.DevicePrefs![z0].Brightness);
+        Assert.Equal(new[] { z0, z1 }, p2.UncontrolledDevices!.OrderBy(x => x).ToArray());
+    }
+
+    [Fact]
+    public async Task A_removed_links_id_is_gone_from_every_preset_and_the_rest_move_down()
+    {
+        (await PostChain(
+            new SetChainEntry { Key = "product:hyte-fr12" },
+            new SetChainEntry { Key = "product:hyte-y50-solo" },
+            new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20 })).EnsureSuccessStatusCode();
+        string Z(int i) => ZoneResolution.CustomZoneId(PortId, i);
+        Store.Update(s => s.Lighting.LayoutPresets.Add(new LayoutPreset
+        {
+            Id = "p3",
+            Name = "Saved",
+            Layouts = { [Z(0)] = new DeviceLayout { X = 0f }, [Z(1)] = new DeviceLayout { X = 1f }, [Z(2)] = new DeviceLayout { X = 2f } },
+            DisabledDevices = new List<string> { Z(0), Z(2) },
+        }));
+
+        (await PostChain(
+            new SetChainEntry { Key = "product:hyte-y50-solo", FromOrdinal = 1 },
+            new SetChainEntry { Key = GenericChainArtifacts.StripKey, LedCount = 20, FromOrdinal = 2 })).EnsureSuccessStatusCode();
+
+        var p3 = Preset("p3");
+        Assert.Equal((1f, 2f), (p3.Layouts[Z(0)].X, p3.Layouts[Z(1)].X));
+        Assert.DoesNotContain(Z(2), p3.Layouts.Keys);
+        Assert.Equal(new[] { Z(1) }, p3.DisabledDevices!.ToArray());
+    }
 }

@@ -217,6 +217,7 @@ public static partial class DevicesRoutes
                         newZoneIds.Add(Nexus.Service.Lighting.Zones.ZoneResolution.CustomZoneId(deviceId, i));
                 }
                 if (portUncontrolled) SwapUncontrolled(s, oldZoneIds, newZoneIds);
+                RemapPresetZones(s.Lighting.LayoutPresets, plan.Origins, oldZoneIds, newZoneIds);
                 if (plan.Entries.Count == 0) return;
 
                 // Assign each product to the zone it just created. Written here
@@ -512,6 +513,41 @@ public static partial class DevicesRoutes
         public bool AutoApplyDeclined { get; init; }
         public string? Sampling { get; init; }
         public string? ColorSampling { get; init; }
+    }
+
+    /// <summary>
+    /// Moves every preset's entries for a carried link to its new zone id and drops those of an old zone with no
+    /// successor, as the live state does. A preset that left any of the port uncontrolled leaves all of it uncontrolled.
+    /// </summary>
+    private static void RemapPresetZones(List<Nexus.Service.Persistence.LayoutPreset> presets, List<int?> origins,
+        List<string> oldZoneIds, List<string> newZoneIds)
+    {
+        if (presets.Count == 0) return;
+        var moved = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (int i = 0; i < origins.Count && i < newZoneIds.Count; i++)
+        {
+            if (origins[i] is { } from && from >= 0 && from < oldZoneIds.Count)
+                moved[oldZoneIds[from]] = newZoneIds[i];
+        }
+        // A new id with no origin is dropped too: whatever a preset holds under it belongs to an older chain.
+        var touched = new HashSet<string>(oldZoneIds, StringComparer.Ordinal);
+        touched.UnionWith(newZoneIds);
+        Nexus.Service.Persistence.KeyRemapper remap = (string key, out string? mapped) =>
+        {
+            mapped = moved.TryGetValue(key, out var to) ? to : null;
+            return touched.Contains(key);
+        };
+
+        var uncontrolled = presets.ConvertAll(p => p.UncontrolledDevices?.Exists(oldZoneIds.Contains) == true);
+        Nexus.Service.Persistence.SettingsKeyRemap.RemapPresets(presets, remap);
+        for (int i = 0; i < presets.Count; i++)
+        {
+            if (!uncontrolled[i]) continue;
+            var next = new List<string>(presets[i].UncontrolledDevices!);
+            foreach (var id in newZoneIds)
+                if (!next.Contains(id)) next.Add(id);
+            presets[i].UncontrolledDevices = next;
+        }
     }
 
     /// <summary>Moves the port's uncontrolled mark from its old zones to its new ones in one list swap: the frame writers read it lock-free.</summary>
