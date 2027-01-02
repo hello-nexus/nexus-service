@@ -115,4 +115,73 @@ public class WindowsKeyEventTests
 
     [Fact]
     public void AMainNavigationKeyKeepsScanZero() => Assert.Equal(0, WindowsKeyEvent.Fields(0x24, down: true).Scan);
+
+    [Fact]
+    public void WithoutOptIn_Numpad7WithNumLockOffIsUnchangedAndNumLockIsNotRead()
+    {
+        bool? numLockOn = null;
+        var reads = 0;
+        var key = WindowsKeyEvent.StrokeKey(0x67, followNumLock: false, ref numLockOn, () => { reads++; return false; });
+        var fields = WindowsKeyEvent.Fields(key, down: true);
+
+        Assert.Equal(0x67, fields.Vk);
+        Assert.Equal(0x47, fields.Scan);
+        Assert.Equal(0, reads);
+        Assert.Null(numLockOn);
+    }
+
+    [Fact]
+    public void WithOptIn_Numpad7WithNumLockOffSendsHome()
+    {
+        bool? numLockOn = null;
+        var fields = WindowsKeyEvent.Fields(WindowsKeyEvent.StrokeKey(0x67, followNumLock: true, ref numLockOn, () => false), down: true);
+        Assert.Equal(0x24, fields.Vk);
+        Assert.Equal(0x47, fields.Scan);
+        Assert.Equal(0u, fields.Flags);
+    }
+
+    [Fact]
+    public void Keypad5IsSkippedOnlyWithOptIn()
+    {
+        bool? optedIn = null;
+        bool? notOptedIn = null;
+        Assert.Equal(0, WindowsKeyEvent.StrokeKey(0x65, followNumLock: true, ref optedIn, () => false));
+        Assert.Equal(0x65, WindowsKeyEvent.StrokeKey(0x65, followNumLock: false, ref notOptedIn, () => false));
+    }
+
+    [Fact]
+    public void WithOptIn_NumLockIsReadOncePerBody()
+    {
+        bool? numLockOn = null;
+        var reads = 0;
+        bool Read() { reads++; return reads == 1; }
+
+        Assert.Equal(0x41, WindowsKeyEvent.StrokeKey(0x41, followNumLock: true, ref numLockOn, Read));
+        Assert.Equal(0, reads);
+        Assert.Equal(0x67, WindowsKeyEvent.StrokeKey(0x67, followNumLock: true, ref numLockOn, Read));
+        Assert.Equal(0x67, WindowsKeyEvent.StrokeKey(0x67, followNumLock: true, ref numLockOn, Read));
+        Assert.Equal(1, reads);
+    }
+
+    [Fact]
+    public void InputterBody_OptInRoundTripsAndDefaultsOff()
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(
+            new Nexus.Service.Models.Peripherals.Keeb.InputterBody { KeypadFollowsNumLock = true },
+            Nexus.Service.Serialization.AppJsonContext.Default.InputterBody);
+        Assert.Contains("\"keypadFollowsNumLock\":true", json);
+        Assert.True(System.Text.Json.JsonSerializer.Deserialize(json, Nexus.Service.Serialization.AppJsonContext.Default.InputterBody)!.KeypadFollowsNumLock);
+
+        var old = System.Text.Json.JsonSerializer.Deserialize("{\"strokes\":[{\"key\":\"Numpad7\"}]}", Nexus.Service.Serialization.AppJsonContext.Default.InputterBody)!;
+        Assert.False(old.KeypadFollowsNumLock);
+        Assert.Equal("Numpad7", old.Strokes[0].Key);
+    }
+
+    [Fact]
+    public void InputterBody_UnknownFieldsAreIgnored()
+    {
+        // An older helper meets the new field the same way this build meets any field it does not know.
+        var body = System.Text.Json.JsonSerializer.Deserialize("{\"strokes\":[],\"someNewerField\":true}", Nexus.Service.Serialization.AppJsonContext.Default.InputterBody);
+        Assert.NotNull(body);
+    }
 }

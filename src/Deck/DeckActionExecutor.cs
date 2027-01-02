@@ -447,7 +447,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
             Shift = parsed.Value.Shift,
             Alt = parsed.Value.Alt,
             Meta = parsed.Value.Meta,
-        }).ConfigureAwait(false);
+        }, keypadFollowsNumLock: true).ConfigureAwait(false);
         if (response.Error)
         {
             throw new InvalidOperationException(response.Msg);

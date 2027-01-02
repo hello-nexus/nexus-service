@@ -58,9 +58,11 @@ public sealed class SystemActions
     /// (non-service) Windows run use the local inputter directly, since they
     /// already execute in the user's own session.
     /// </summary>
-    public async Task<ApiResponse> SendKeysAsync(SendKeysBody body, Nexus.Service.Auth.LoopbackPeerInfo? caller = null)
+    /// <param name="keypadFollowsNumLock">Deck hotkeys only; see <see cref="InputterBody.KeypadFollowsNumLock"/>.</param>
+    public async Task<ApiResponse> SendKeysAsync(SendKeysBody body, Nexus.Service.Auth.LoopbackPeerInfo? caller = null, bool keypadFollowsNumLock = false)
     {
         var input = BuildKeyStrokes(body);
+        input.KeypadFollowsNumLock = keypadFollowsNumLock;
         if (input.Strokes.Count == 0)
         {
             return ApiResponse.Fail("key or strokes required");
