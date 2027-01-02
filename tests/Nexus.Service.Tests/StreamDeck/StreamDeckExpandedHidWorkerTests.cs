@@ -202,8 +202,10 @@ public sealed class StreamDeckExpandedHidWorkerTests : IDisposable
         Assert.True(SpinWait.SpinUntil(() => { worker.AnimateGalleonRings(); return !ring.MeterShowing; }, TimeSpan.FromSeconds(5)));
 
         var afterMeter = writes.SkipWhile(w => !w.Lit).ToList();
-        Assert.Contains(afterMeter, w => !w.Lit);
         Assert.All(afterMeter, w => Assert.True(w.MeterShowing));
+        var idle = afterMeter.TakeLast(galleon.EncoderRingLeds).ToList();
+        Assert.Equal(galleon.EncoderRingLeds, idle.Count);
+        Assert.All(idle, w => Assert.False(w.Lit));
     }
 
     [Fact]
