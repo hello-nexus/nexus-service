@@ -181,6 +181,7 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
                 _curve is null ? null : _curve.OnSystemResumed,
                 _aio is null ? null : _aio.OnSystemResumed,
                 _ryujin is null ? null : _ryujin.OnSystemResumed,
+                work => _ = Task.Run(work),
                 _ibp is null ? null : _ibp.OnSystemResumed);
         }
     }
@@ -193,11 +194,14 @@ public sealed partial class PowerEventListener : IHostedService, IDisposable
         return dials is null ? galleon.FirstConnected : Task.WhenAny(galleon.FirstConnected, dials.FirstConnected);
     }
 
-    /// <summary>The SystemEvents resume runs every handler, a resume with no suspend before it (critical battery) included, except the Galleon handlers when the native path already ran them for this wake.</summary>
-    internal static void RunSystemEventsPeripheralResume(GalleonResumeGate gate, Action? galleon, Action? galleonDials, Action? curve, Action? aio, Action? ryujin, Action? ibp = null)
+    /// <summary>The SystemEvents resume runs every handler, a resume with no suspend before it (critical battery) included, except the Galleon handlers when the native path already ran them for this wake.
+    /// The Galleon handlers can wait on the hub lock, so they go through <paramref name="dispatch"/>, off the shared SystemEvents thread.</summary>
+    internal static void RunSystemEventsPeripheralResume(GalleonResumeGate gate, Action? galleon, Action? galleonDials, Action? curve, Action? aio, Action? ryujin, Action<Action> dispatch, Action? ibp = null)
     {
         var galleonDue = gate.TakeForSystemEvents();
-        RunPeripheralResume(galleonDue ? galleon : null, galleonDue ? galleonDials : null, curve, aio, ryujin, ibp);
+        RunPeripheralResume(null, null, curve, aio, ryujin, ibp);
+        if (galleonDue && (galleon is not null || galleonDials is not null))
+            dispatch(() => RunPeripheralResume(galleon, galleonDials, curve: null, aio: null));
     }
 
     internal static void RunPeripheralResume(
